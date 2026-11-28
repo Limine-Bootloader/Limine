@@ -97,12 +97,11 @@ def limine_reqs_hostile(t):
     pointing outside the image or off 8 bytes, or holding more requests than
     the bootloader keeps, is refused."""
     cases = reqs_cases(t)
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, image, _) in enumerate(cases):
         files[f'/boot/r{i:02}.elf'] = image
-        entries += entry(f'R{i:02}', path=f'boot():/boot/r{i:02}.elf')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files, kernel_variant=None)
-    msgs = panics_in_turn(t, m, [f'R{i:02}' for i in range(len(cases))])
+        entries.append(entry(f'R{i:02}', path=f'boot():/boot/r{i:02}.elf'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files, kernel_variant=None)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
 

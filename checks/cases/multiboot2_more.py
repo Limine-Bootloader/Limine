@@ -56,8 +56,8 @@ def mb2_more_errors(t):
         (entry('M3', protocol='multiboot2', path='boot():/boot/wrapped'), past),
     ]
     files = {'/boot/elf': elf, '/boot/short': patched(elf, info + 4, '<I', 4), '/boot/wrapped': wrapped}
-    m, _ = boot_entry(t, 'timeout: no\n' + ''.join(text for text, _ in cases), files=files, kernel_variant=None)
-    msgs = panics_in_turn(t, m, [f'M{i}' for i in range(len(cases))])
+    msgs = panics_in_turn(t, [text for text, _ in cases],
+                          lambda config: boot_entry(t, config, files=files, kernel_variant=None)[0])
     for (text, want), got in zip(cases, msgs):
         t.check(got == want, f'{text.split()[0]}: {got!r}, want {want!r}')
 
@@ -132,10 +132,10 @@ def mb2_relocation_search_segments(t):
     page = {'p_type': PT_LOAD, 'p_offset': 0, 'p_filesz': 0, 'p_memsz': 0x1000, 'p_flags': 4, 'p_align': 0x1000}
     extra = [dict(page, p_vaddr=0x400000 + i * 0x1000, p_paddr=0x400000 + i * 0x1000) for i in range(10000)]
     far = dict(page, p_vaddr=0x20300000, p_paddr=0x20300000)
-    m, _ = boot_entry(t, 'timeout: no\n' + entry('K', protocol='multiboot2', path='boot():/boot/k.elf'),
-                      files={'/boot/k.elf': e.with_phdrs(e.phdrs + extra + [far])}, kernel_variant=None)
-    t.expect_eq(panics_in_turn(t, m, ['K']), ['multiboot2: Could not find viable load address for executable'],
-                'the search given up on')
+    files = {'/boot/k.elf': e.with_phdrs(e.phdrs + extra + [far])}
+    msgs = panics_in_turn(t, [entry('K', protocol='multiboot2', path='boot():/boot/k.elf')],
+                          lambda config: boot_entry(t, config, files=files, kernel_variant=None)[0])
+    t.expect_eq(msgs, ['multiboot2: Could not find viable load address for executable'], 'the search given up on')
 
 
 @check(ports=X86_PORTS, tags=['multiboot2'])

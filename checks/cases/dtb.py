@@ -102,14 +102,13 @@ def dtb_path_errors(t):
         ('wrong version', good[:20] + (1).to_bytes(4, 'big') + good[24:],
          "dtb: Invalid device tree blob at `boot():/boot/d3.dtb`: 'FDT_ERR_BADVERSION'"),
     ]
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, data, _) in enumerate(cases):
         path = 'boot():/boot/missing.dtb' if data is None else f'boot():/boot/d{i}.dtb'
         if data is not None:
             files[f'/boot/d{i}.dtb'] = data
-        entries += entry(f'D{i}', path='boot():/boot/kernel.elf', extra=f'dtb_path: {path}')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files)
-    msgs = panics_in_turn(t, m, [f'D{i}' for i in range(len(cases))])
+        entries.append(entry(f'D{i}', path='boot():/boot/kernel.elf', extra=f'dtb_path: {path}'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
 
@@ -231,12 +230,11 @@ def dtb_harts_riscv_errors(t):
         ('a 32-bit BSP', tree(t, 'x', cpus=riscv_cpus([(0, riscv_hart(0, base='rv32i'))])),
          'unsupported cpu: rv32i'),
     ]
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, data, _) in enumerate(cases):
         files[f'/boot/d{i}.dtb'] = data
-        entries += entry(f'D{i}', path='boot():/boot/kernel.elf', extra=f'dtb_path: boot():/boot/d{i}.dtb')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files)
-    msgs = panics_in_turn(t, m, [f'D{i}' for i in range(len(cases))])
+        entries.append(entry(f'D{i}', path='boot():/boot/kernel.elf', extra=f'dtb_path: boot():/boot/d{i}.dtb'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
 

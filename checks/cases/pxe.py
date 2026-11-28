@@ -200,12 +200,10 @@ def pxe_tftp_errors(t):
     cases = [('tftp(10.0.2.300):/m.bin', 'tftp: Invalid ipv4 address: 10.0.2.300'), ('tftp():/missing.bin', None)]
     if not t.port.is_uefi:
         cases.append((f'tftp():{long_name}', None))
-    config = 'timeout: no\n' + ''.join(
-        entry(f'E{i}', path='boot():/boot/kernel.elf', cmdline='x', modules=[(path, None)])
-        for i, (path, _) in enumerate(cases))
-    m = pxe_boot(t, {'/limine.conf': config}, {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')),
-                                               '/m.bin': b'module\n', long_name: b'long\n'})
-    msgs = panics_in_turn(t, m, [f'E{i}' for i in range(len(cases))], timeout=120)
+    entries = [entry(f'E{i}', path='boot():/boot/kernel.elf', cmdline='x', modules=[(path, None)])
+               for i, (path, _) in enumerate(cases)]
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), '/m.bin': b'module\n', long_name: b'long\n'}
+    msgs = panics_in_turn(t, entries, lambda config: pxe_boot(t, {'/limine.conf': config}, files), timeout=120)
     for (path, want), got in zip(cases, msgs):
         want = want or f'limine: Failed to open module with path `{path}`. Is the path correct?'
         t.expect_eq(got, want, path)

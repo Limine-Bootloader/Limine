@@ -131,11 +131,10 @@ def pe_hostile(t):
     """Spoilt images end in the panic for what is wrong with them, never a
     crash, and the menu comes back."""
     cases = hostile_images(payload_arch(t.port))
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, image, _) in enumerate(cases):
         files[f'/boot/h{i:02}.pe'] = image
-        entries += entry(f'H{i:02}', path=f'boot():/boot/h{i:02}.pe')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files)
-    msgs = panics_in_turn(t, m, [f'H{i:02}' for i in range(len(cases))])
+        entries.append(entry(f'H{i:02}', path=f'boot():/boot/h{i:02}.pe'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')

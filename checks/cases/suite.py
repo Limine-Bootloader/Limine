@@ -1,6 +1,10 @@
+import os
+import signal
 import time
 
 from harness.api import check
+from harness.ports import ALL_PORTS
+from cases._common import boot_entry, entry, panics_in_turn
 
 # The suite's own workings.
 
@@ -13,3 +17,33 @@ def budget_per_machine(t):
     t.machine(start=False)
     left = t.deadline - time.monotonic()
     t.check(left > 90 * t.port.timeout_scale, f'budget left once a machine started: {left:.0f}s')
+
+
+def stalled(m):
+    """m, made to stall just after every other key it is sent, which edk2's
+    USB keyboard driver takes for the key being held, and repeats."""
+    send_key = m.send_key
+    sent = [0]
+
+    def stalling(*keys, **kwargs):
+        send_key(*keys, **kwargs)
+        sent[0] += 1
+        if sent[0] % 2 == 1:
+            time.sleep(0.02)
+            os.kill(m.proc.pid, signal.SIGSTOP)
+            time.sleep(1.5)
+            os.kill(m.proc.pid, signal.SIGCONT)
+
+    m.send_key = stalling
+    return m
+
+
+@check(ports=ALL_PORTS, tags=['suite', 'menu'])
+def panics_in_turn_stalled(t):
+    """panics_in_turn() boots each entry it means, and reads the panic of
+    that entry, however late the guest takes its keys in [intent]."""
+    paths = [f'boot():/missing{i}' for i in range(3)]
+    msgs = panics_in_turn(t, [entry(f'E{i}', path=path) for i, path in enumerate(paths)],
+                          lambda config: stalled(boot_entry(t, config, kernel_variant=None)[0]))
+    t.expect_eq(msgs, [f'limine: Failed to open executable with path `{path}`. Is the path correct?'
+                       for path in paths], 'the panics')
