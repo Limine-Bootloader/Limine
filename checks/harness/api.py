@@ -333,6 +333,7 @@ class Context:
                 time.sleep(SETTLE_INTERVAL)
                 again = poll()
                 if again is not None and settled(last, again):
+                    m.keys_taken()
                     return again
             if m.exited():
                 raise CheckTimeout(f'QEMU exited while waiting for {desc}')
@@ -356,6 +357,7 @@ class Context:
         while True:
             scr = self.serial_terminal(m, cols, rows).screen()
             if scr.find(needle):
+                m.keys_taken()
                 return scr
             if m.exited():
                 raise CheckTimeout(f'QEMU exited while waiting for {needle!r} on the serial line')

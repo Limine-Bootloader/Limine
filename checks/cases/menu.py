@@ -4,6 +4,7 @@ from harness.api import check
 from harness import efivars
 from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS
+from harness.qemu import char_keys, key_cost
 from harness.report import unescape
 from cases._common import countdown_start, countdown_stopped, kernel_file, limine_version, screen_text
 
@@ -54,6 +55,53 @@ def wait_menu(t, m, needle='ARROWS', timeout=30):
 
 def booted_cmdline(t, m, timeout=60):
     return unescape(t.kernel_report(m, timeout=timeout)['cmdline'])
+
+
+def editor_cursor(scr):
+    """(x, y) of the editor's cursor, the one cell drawn on other than the
+    screen's background, or None."""
+    bg = scr.cell(0, 0).bg
+    cells = [(x, y) for y in range(scr.rows) for x in range(scr.cols) if scr.cell(x, y).bg not in (bg, None)]
+    return cells[0] if len(cells) == 1 else None
+
+
+def cursor_between(scr, before, after=''):
+    """Whether the editor's cursor follows before on its row, and after
+    follows from it."""
+    pos = editor_cursor(scr)
+    if pos is None:
+        return False
+    x, y = pos
+    row = scr.row_text(y)
+    return row[:x].endswith(before) and row[x:].startswith(after)
+
+
+def wait_cursor(t, m, before, after=''):
+    """Wait for the editor's cursor to follow before on its row, and after
+    to follow from it."""
+    return t.wait_screen(m, lambda s: cursor_between(s, before, after),
+                         desc=f'the cursor between {before!r} and {after!r}')
+
+
+def type_in(t, m, text, before=''):
+    """Type text into the editor, its cursor following before on its row, a
+    group of characters QEMU's keyboards queue at a time, each seen typed in
+    before the next."""
+    line, cost, group = before, 0, ''
+    for i, c in enumerate(text):
+        need = key_cost(*char_keys(c))
+        # A group never ends on a new line, which shows no text to wait for.
+        if c == '\n' and i + 1 < len(text):
+            need += key_cost(*char_keys(text[i + 1]))
+        if group and cost + need > m.keys_room():
+            m.type_text(group)
+            wait_cursor(t, m, line)
+            cost, group = 0, ''
+        group += c
+        cost += key_cost(*char_keys(c))
+        line = '' if c == '\n' else line + c
+    m.type_text(group)
+    wait_cursor(t, m, line)
 
 
 def entry_cells(scr, name):
@@ -111,7 +159,7 @@ def menu_directories(t):
     """Enter expands a collapsed directory and collapses an expanded one."""
     m = boot_menu(t, tree_menu())
     wait_menu(t, m)
-    m.press('down', 'down', 'down', 'down')
+    m.press('end', 'up')
     scr = t.wait_text(m, 'ENTER Expand')
     t.check(scr.find('[+] Collapsed'), 'on the collapsed directory')
     m.press('ret')
@@ -156,7 +204,7 @@ def menu_left_keys(t):
               + menu_entry(2, 'After', 'after', 'the after comment') + menu_entry(1, 'Last', 'last'))
     m = boot_menu(t, config)
     wait_menu(t, m)
-    m.press('down', 'down', 'down', 'down', 'down')
+    m.press('end', 'up')
     t.wait_text(m, 'the after comment')
     m.press('left')
     m.type_text('h')
@@ -241,7 +289,8 @@ def menu_editor(t):
     t.check('F10/CTRL+X Boot' in screen_text(scr), '[intent] editor key help')
     # The cursor starts on the first line; down to cmdline, then to its end.
     m.press('down', 'down', 'end')
-    m.type_text(' edited')
+    wait_cursor(t, m, 'cmdline: original')
+    type_in(t, m, ' edited', 'cmdline: original')
     t.wait_text(m, 'cmdline: original edited')
     m.press('f10')
     t.expect_eq(booted_cmdline(t, m), 'original edited', 'the edited entry booted')
@@ -262,11 +311,24 @@ def menu_editor_keys(t):
     wait_menu(t, m)
     m.press('e')
     t.wait_text(m, 'cmdline: abcdef')
-    m.press('down', 'down', 'end', 'up')
+    m.press('down', 'down', 'end')
+    wait_cursor(t, m, KERNEL)
+    m.press('up')
     m.type_text('X')
-    m.press('home', *['right'] * len('cmdline: '), 'delete', 'right', 'backspace')
+    wait_cursor(t, m, 'cmdline: abcdefX')
+    m.press('home')
+    wait_cursor(t, m, '', 'cmdline: abcdefX')
+    for before in ('cmd', 'cmdlin', 'cmdline: '):
+        m.press('right', 'right', 'right')
+        wait_cursor(t, m, before)
+    m.press('delete')
+    wait_cursor(t, m, 'cmdline: ', 'bcdefX')
+    m.press('right', 'backspace')
+    wait_cursor(t, m, 'cmdline: ', 'cdefX')
     m.type_text('Y')
+    wait_cursor(t, m, 'cmdline: Y', 'cdefX')
     m.press('end', 'left', 'left')
+    wait_cursor(t, m, 'cmdline: Ycde', 'fX')
     m.type_text('Z')
     t.wait_text(m, 'cmdline: YcdeZfX')
     m.press(('ctrl', 'x'))
@@ -282,7 +344,8 @@ def menu_editor_discard(t):
     m.press('e')
     t.wait_text(m, 'cmdline: original')
     m.press('down', 'down', 'end')
-    m.type_text(' edited')
+    wait_cursor(t, m, 'cmdline: original')
+    type_in(t, m, ' edited', 'cmdline: original')
     t.wait_text(m, 'cmdline: original edited')
     m.press('esc')
     wait_menu(t, m)
@@ -313,6 +376,7 @@ def menu_keyboard_layout(t):
         m.press(edit)
         t.wait_text(m, 'cmdline: x')
         m.press('down', 'down', 'end')
+        wait_cursor(t, m, 'cmdline: x')
         m.type_text(typed)
         t.wait_text(m, f'cmdline: x{expect}')
         m.stop()
@@ -331,7 +395,7 @@ def menu_remember_last_entry(t):
     disk = t.boot_disk(tree)
     m = t.boot(disk)
     t.wait_text(m, 'Booting automatically')
-    m.press('down', 'down', 'down', 'down', 'down', 'ret')
+    m.press('end', 'ret')
     t.expect_eq(booted_cmdline(t, m), 'last', 'Last chosen')
     m.stop()
     stored = efivars.read(m.workdir + '/vars.fd')

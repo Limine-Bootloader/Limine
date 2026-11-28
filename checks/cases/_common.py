@@ -178,6 +178,7 @@ def wait_panic(t, m, timeout=60, **decode):
             time.sleep(SETTLE_INTERVAL)
             again, again_scr = shown_panic(t, m, **decode)
             if again == msg:
+                m.keys_taken()
                 return again, again_scr
         if m.exited() or time.monotonic() > deadline:
             t.fail('no panic; screen:\n' + (screen_text(scr) if scr is not None else '(none)'))
@@ -243,10 +244,12 @@ def press_until(t, m, key, done, timeout=60):
     while True:
         look, scr = menu_look(t, m)
         if look is not None and done(look):
+            m.keys_taken()
             return look, scr
         if look is None or look[0] != 'menu':
             left = True
         elif left and not look[1]:
+            m.keys_taken()
             m.press(key)
             left = False
         if m.exited() or time.monotonic() > deadline:
