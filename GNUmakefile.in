@@ -284,7 +284,7 @@ uninstall:
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(docdir))/CONFIG.md'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(docdir))/FAQ.md'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(docdir))/USAGE.md'
-	-rmdir '$(call SHESCAPE,$(DESTDIR)$(docdir))'
+	rmdir '$(call SHESCAPE,$(DESTDIR)$(docdir))' 2>/dev/null || :
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(mandir))/man1/limine.1'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(bindir))/limine'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine/limine-bios.sys'
@@ -296,7 +296,7 @@ uninstall:
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine/BOOTLOONGARCH64.EFI'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine/BOOTX64.EFI'
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine/BOOTIA32.EFI'
-	-rmdir '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine'
+	rmdir '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine' 2>/dev/null || :
 
 $(call MKESCAPE,$(BUILDDIR))/stage1.stamp: $(STAGE1_FILES) $(call MKESCAPE,$(BUILDDIR))/common-bios/stage2.bin.limlz
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/decompressor-build'
