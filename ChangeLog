@@ -1,3 +1,26 @@
+2026-11-28  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 12.11.3 ***
+
+    Noteworthy changes compared to the previous release, 12.11.2:
+
+    Bug fixes:
+        - UEFI: Fix chainloading on firmware that refuses the memory-mapped
+          device path Limine gives an EFI image, such as the ThinkPad T430's,
+          where every `efi` entry failed with `efi: LoadImage failure`. The
+          image's full device path, its partition's followed by its own, is
+          tried next, unless the refusal was on Secure Boot grounds.
+
+    Miscellaneous:
+        - `configure` says why the target compiler does not work for a port:
+          that it cannot compile for the port's architecture, that it targets
+          another one, or that it rejects CFLAGS_FOR_TARGET or the flags the
+          port is built with.
+        - `make uninstall` no longer reports errors for the directories it
+          keeps or finds already gone.
+        - Update freestanding-lgrt.
+        - Miscellaneous improvements.
+
 2026-11-27  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 12.11.2 ***
