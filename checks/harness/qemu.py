@@ -210,6 +210,29 @@ def key_cost(*keys):
     return sum(4 if k in _PREFIXED else 2 for k in keys)
 
 
+# Keys as bytes on the serial line, all but Delete single bytes that a host
+# stalling the guest cannot split, arrows and the like as the Ctrl+<letter>
+# Limine reads in their place.
+_SERIAL_KEYS = {'ret': '\r', 'spc': ' ', 'tab': '\t', 'backspace': '\b', 'esc': '\x1b', 'home': '\x01',
+                'end': '\x05', 'up': '\x10', 'down': '\x0e', 'left': '\x02', 'right': '\x06', 'f10': '\x18',
+                'delete': '\x1b[3~'}
+_SERIAL_KEYS.update({qcode: c for c, qcode in _QCODES.items() if qcode not in _SERIAL_KEYS})
+_SERIAL_SHIFTED = {_QCODES.get(base, base): c for c, base in _SHIFTED.items()}
+
+
+def serial_keys(*keys):
+    """What the serial line carries for pressing keys (qcodes) together."""
+    *mods, key = keys
+    if not mods and (key in _SERIAL_KEYS or len(key) == 1):
+        return _SERIAL_KEYS.get(key, key).encode()
+    letter = len(key) == 1 and key.isalpha()
+    if mods == ['shift'] and (key in _SERIAL_SHIFTED or letter):
+        return _SERIAL_SHIFTED.get(key, key.upper()).encode()
+    if mods == ['ctrl'] and letter:
+        return bytes([ord(key) & 0x1f])
+    raise ValueError(f'no serial line bytes for {keys}')
+
+
 class Machine:
     """One QEMU instance, paused at creation until start() connects it all."""
 
@@ -231,6 +254,8 @@ class Machine:
         # The scancode bytes of the keys sent since a check last saw them
         # take effect.
         self.keys_unseen = 0
+        # Whether keys go to the serial line rather than the keyboard.
+        self.keys_on_serial = False
 
     def start(self):
         os.makedirs(self.workdir, exist_ok=True)
@@ -321,6 +346,9 @@ class Machine:
                 raise ValueError(f'{keys}: more keys than QEMU queues for a stalled guest; wait for those '
                                  'sent to take effect first')
             self.keys_unseen += cost
+        if self.keys_on_serial:
+            self.streams['serial'].write(serial_keys(*keys))
+            return
         args = {'keys': [{'type': 'qcode', 'data': k} for k in keys]}
         if hold_ms is not None:
             args['hold-time'] = hold_ms
