@@ -339,15 +339,26 @@ limine_ld_lists_flag() {
     LC_ALL=C $LD_FOR_TARGET --help 2>/dev/null | $EGREP -q '(^|[[[:space:]]])-?'"$1"'([[[:space:],=@<:@]]|$)'
 }
 
-# Run CC_FOR_TARGET with the Clang target of the port being checked and
-# CFLAGS_FOR_TARGET, as the build does, keeping its diagnostics, untranslated,
-# in limine_diagnostics.
-limine_cc_run() {
-    printf '%s\n' "$CC_FOR_TARGET $limine_target $CFLAGS_FOR_TARGET $*" >&AS_MESSAGE_LOG_FD
-    limine_diagnostics="$(LC_ALL=C $CC_FOR_TARGET $limine_target $CFLAGS_FOR_TARGET "$@" 2>&1 >/dev/null)"
+# Run CC_FOR_TARGET with the Clang target of the port being checked, as the
+# build does, keeping its diagnostics, untranslated, in limine_diagnostics.
+limine_cc_exec() {
+    printf '%s\n' "$CC_FOR_TARGET $limine_target $*" >&AS_MESSAGE_LOG_FD
+    limine_diagnostics="$(LC_ALL=C $CC_FOR_TARGET $limine_target "$@" 2>&1 >/dev/null)"
     limine_status=$?
     test -z "$limine_diagnostics" || printf '%s\n' "$limine_diagnostics" >&AS_MESSAGE_LOG_FD
     return $limine_status
+}
+
+# The same, with CFLAGS_FOR_TARGET first, as the build has them.
+limine_cc_run() {
+    limine_cc_exec $CFLAGS_FOR_TARGET "$@"
+}
+
+# Print why the last run of CC_FOR_TARGET failed: its first diagnostic that is
+# not a warning or a note, or else its exit status.
+limine_why_failed() {
+    printf '%s\n' "$limine_diagnostics" | $AWK 'NF == 0 || /(warning|note):/ { next } { print; exit }' | $GREP . \
+        || echo "it exited with status $limine_status"
 }
 
 # Print an extended regular expression for the name of a flag, up to any "=",
@@ -368,13 +379,17 @@ limine_flag_is_named() {
     printf '%s\n' "$limine_diagnostics" | $EGREP -q '(error|warning|note):.*[[^[:alnum:]]]('"$limine_names"')([[^-[:alnum:]]]|$)'
 }
 
-# LIMINE_PORT_FLAGS(VAR, port, Clang triple architecture, C flags, linker flags,
-#                   checks)
+# LIMINE_PORT_FLAGS(VAR, port, Clang triple architecture, architecture macro,
+#                   architecture flags, C flags, linker flags, checks)
 # Sets <VAR>_CFLAGS and <VAR>_LDFLAGS for a port if BUILD_<VAR> enables it,
 # placing CFLAGS_FOR_TARGET after the Clang target and before the C flags, and
 # LDFLAGS_FOR_TARGET before the linker flags. The checks see all the flags so
 # far, placed as in the build. CC_FOR_TARGET is first checked to work with
-# them, as the checks would otherwise blame a missing feature.
+# them, as the checks would otherwise blame a missing feature, and to define
+# the architecture macro, given as its name, with its value where that matters
+# (e.g. "__riscv_xlen 64"). The architecture flags are those of the C flags
+# that pick the architecture (e.g. -m32, with which x86-64 compilers build for
+# i686).
 AC_DEFUN([LIMINE_PORT_FLAGS], [
     $1_CFLAGS=""
     $1_LDFLAGS=""
@@ -383,14 +398,47 @@ AC_DEFUN([LIMINE_PORT_FLAGS], [
         limine_target=""
         AS_IF([test "x$CC_FOR_TARGET_IS_CLANG" = "xyes"],
             [limine_target="-target $3-unknown-none-elf"])
-        $1_CFLAGS="$4"
-        $1_LDFLAGS="$5"
+        $1_CFLAGS="$6"
+        $1_LDFLAGS="$7"
+        limine_flags_error=""
+        limine_working_cflags="$CFLAGS_FOR_TARGET $$1_CFLAGS"
         AC_MSG_CHECKING([whether $CC_FOR_TARGET works for $2])
         AS_IF([limine_cc_run $$1_CFLAGS -c -x c /dev/null -o /dev/null],
             [AC_MSG_RESULT([yes])],
             [AC_MSG_RESULT([no])
-             limine_error="$(printf '%s\n' "$limine_diagnostics" | $EGREP -i 'error|sorry' | head -n 1)"
-             AC_MSG_ERROR([$CC_FOR_TARGET does not work for $2: $limine_error])])
+             limine_flags_error="$(limine_why_failed)"
+             # Tell whether the compiler or the flags given are at fault,
+             # rather than the port's own flags.
+             AS_IF([limine_cc_exec -c -x c /dev/null -o /dev/null], [],
+                 [limine_error="$(limine_why_failed)"
+                  AS_IF([test -n "$limine_target"],
+                      [AC_MSG_ERROR([$CC_FOR_TARGET cannot compile for $3-unknown-none-elf: $limine_error])],
+                      [AC_MSG_ERROR([$CC_FOR_TARGET does not work: $limine_error])])])
+             AS_IF([limine_cc_run -c -x c /dev/null -o /dev/null], [],
+                 [limine_error="$(limine_why_failed)"
+                  AC_MSG_ERROR([$CC_FOR_TARGET does not work with the given CFLAGS_FOR_TARGET: $limine_error])])
+             limine_working_cflags="$CFLAGS_FOR_TARGET"
+             # Keep the architecture flags, alone where the flags given clash
+             # with them, as -mcmodel=medium does with -m32.
+             m4_ifnblank([$5],
+                 [limine_working_cflags="$CFLAGS_FOR_TARGET $5"
+                  AS_IF([limine_cc_exec $limine_working_cflags -c -x c /dev/null -o /dev/null], [],
+                      [limine_working_cflags="$5"])])])
+        # Checked with the flags that work, as some pick the architecture.
+        AC_MSG_CHECKING([whether $CC_FOR_TARGET targets $3 for $2])
+        AS_IF([$CC_FOR_TARGET $limine_target $limine_working_cflags -dM -E -x c /dev/null 2>/dev/null |
+               $EGREP -q '^.define $4( |$)'],
+            [AC_MSG_RESULT([yes])],
+            [AC_MSG_RESULT([no])
+             limine_hint=""
+             AS_IF([test "x$CC_FOR_TARGET_IS_CLANG" = "xno"],
+                 [limine_hint=": use Clang, or a cross compiler for $3 with TOOLCHAIN_FOR_TARGET"])
+             limine_machine="$($CC_FOR_TARGET $limine_target $CFLAGS_FOR_TARGET -dumpmachine 2>/dev/null)"
+             AS_IF([test -n "$limine_machine"],
+                 [AC_MSG_ERROR([$CC_FOR_TARGET targets $limine_machine and not $3$limine_hint])],
+                 [AC_MSG_ERROR([$CC_FOR_TARGET does not target $3$limine_hint])])])
+        AS_IF([test -n "$limine_flags_error"],
+            [AC_MSG_ERROR([$CC_FOR_TARGET does not take the flags $2 is built with: $limine_flags_error])])
         # Go by the macro for ELF targets, as GNU as cannot write an object to
         # standard output. Clang is given an ELF target, and before version 17
         # did not define the macro for all of them.
@@ -401,7 +449,7 @@ AC_DEFUN([LIMINE_PORT_FLAGS], [
                 [AC_MSG_RESULT([no])
                  AC_MSG_ERROR([$CC_FOR_TARGET does not emit ELF objects for $2])])
         ])
-        $6
+        $8
         $1_CFLAGS="${limine_target:+$limine_target }\$(CFLAGS_FOR_TARGET) $$1_CFLAGS"
         $1_LDFLAGS="\$(LDFLAGS_FOR_TARGET) $$1_LDFLAGS"
     ])
@@ -485,7 +533,7 @@ limine_x86_mflags=""
 AS_IF([test "x$CC_FOR_TARGET_IS_CLANG" = "xno"],
     [limine_x86_mflags="-mstack-protector-guard=global"])
 
-LIMINE_PORT_FLAGS([BIOS], [the x86 BIOS port], [i686],
+LIMINE_PORT_FLAGS([BIOS], [the x86 BIOS port], [i686], [__i386__], [-m32],
     [$limine_cflags -fno-PIC -m32 -march=i686 -mno-mmx${limine_x86_mflags:+ $limine_x86_mflags}],
     [$limine_ldflags -m elf_i386 -static --build-id=sha1], [
     LIMINE_X86_CHECKS([BIOS])
@@ -494,7 +542,7 @@ LIMINE_PORT_FLAGS([BIOS], [the x86 BIOS port], [i686],
     LIMINE_CHECK_LDFLAG([BIOS], [-no-pie])
 ])
 
-LIMINE_PORT_FLAGS([UEFI_IA32], [the IA-32 UEFI port], [i686],
+LIMINE_PORT_FLAGS([UEFI_IA32], [the IA-32 UEFI port], [i686], [__i386__], [-m32],
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -m32 -march=i686 -mno-mmx -malign-double${limine_x86_mflags:+ $limine_x86_mflags}],
     [$limine_ldflags -m elf_i386 -pie -z text --hash-style=gnu], [
     LIMINE_X86_CHECKS([UEFI_IA32])
@@ -510,7 +558,7 @@ LIMINE_PORT_FLAGS([UEFI_IA32], [the IA-32 UEFI port], [i686],
          AC_MSG_ERROR([$CC_FOR_TARGET does not align 64 bit types to 8 bytes])])
 ])
 
-LIMINE_PORT_FLAGS([UEFI_X86_64], [the x86-64 UEFI port], [x86_64],
+LIMINE_PORT_FLAGS([UEFI_X86_64], [the x86-64 UEFI port], [x86_64], [__x86_64__], [-m64],
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -m64 -march=x86-64 -mno-mmx -mno-sse -mno-red-zone${limine_x86_mflags:+ $limine_x86_mflags}],
     [$limine_ldflags -m elf_x86_64 -pie -z text --hash-style=gnu], [
     LIMINE_X86_CHECKS([UEFI_X86_64])
@@ -521,7 +569,7 @@ LIMINE_PORT_FLAGS([UEFI_X86_64], [the x86-64 UEFI port], [x86_64],
 ])
 
 # The UEFI AArch64 binding has x18 left unused (UEFI 2.11 section 2.3.6.4).
-LIMINE_PORT_FLAGS([UEFI_AARCH64], [the aarch64 UEFI port], [aarch64],
+LIMINE_PORT_FLAGS([UEFI_AARCH64], [the aarch64 UEFI port], [aarch64], [__aarch64__], [],
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -mcpu=generic -march=armv8-a+nofp+nosimd -mlittle-endian -mcmodel=small -ffixed-x18],
     [$limine_ldflags -m aarch64elf -pie -z text --hash-style=gnu], [
     LIMINE_CHECK_CFLAG([UEFI_AARCH64], [-fno-stack-clash-protection])
@@ -537,7 +585,7 @@ LIMINE_PORT_FLAGS([UEFI_AARCH64], [the aarch64 UEFI port], [aarch64],
 ])
 
 # The ABI is given first, as the instruction set is checked against it.
-LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64],
+LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64], [__riscv_xlen 64], [],
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -mabi=lp64],
     [$limine_ldflags -m elf64lriscv -pie -z text --hash-style=gnu], [
     LIMINE_CHECK_CFLAG([UEFI_RISCV64], [-fno-stack-clash-protection])
@@ -566,6 +614,7 @@ LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64],
 # -msoft-float, unlike -mfpu=none, also overrides a -mdouble-float or
 # -msingle-float in CFLAGS_FOR_TARGET, which take effect wherever they appear.
 LIMINE_PORT_FLAGS([UEFI_LOONGARCH64], [the loongarch64 UEFI port], [loongarch64],
+    [__loongarch_grlen 64], [],
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -mabi=lp64s -march=loongarch64 -msoft-float],
     [$limine_ldflags -m elf64loongarch -pie -z text --hash-style=gnu], [
     LIMINE_CHECK_CFLAG([UEFI_LOONGARCH64], [-fno-stack-clash-protection])
