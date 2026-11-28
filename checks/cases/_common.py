@@ -194,35 +194,90 @@ def entry_selected(scr, name):
     return scr.cell(x + 1, y).bg != scr.cell(0, y).bg
 
 
-def select_entry(t, m, index, name, timeout=60):
-    """Select the menu's entry index, named name, pressing again where a
-    press went missing, as one sent faster than a slowed guest takes them in
-    can."""
+# The last entry of each menu that menu_config() makes, never booted. Only
+# End selects it, so the menu showing it selected tells that every key sent
+# before has been taken in.
+SENTINEL = 'Sentinel'
+# Digit keys boot the menu's first 9 entries.
+MENU_DIGITS = 9
+
+
+def menu_config(entries):
+    """A menu of entries, config text, of at most MENU_DIGITS, for
+    menu_boot() to boot from."""
+    return 'timeout: no\n' + ''.join(entries) + entry(SENTINEL)
+
+
+def screen_look(t, m):
+    """What m's screen shows: ('panic', its message), ('menu', whether the
+    sentinel is selected), or None."""
+    msg, scr = shown_panic(t, m)
+    if msg is not None:
+        return 'panic', msg
+    if scr is not None and scr.find('ARROWS'):
+        return 'menu', entry_selected(scr, SENTINEL)
+    return None
+
+
+def menu_look(t, m):
+    """screen_look() where the next one agrees, or None."""
+    look = screen_look(t, m)
+    # One taken while the screen is redrawn can hold rows half drawn.
+    time.sleep(SETTLE_INTERVAL)
+    return look if screen_look(t, m) == look else None
+
+
+def press_until(t, m, key, done, timeout=60):
+    """Press key until m's screen settles on a look that done() takes, and
+    return that look. The key goes again only once the screen has left the
+    menu and come back to it with the sentinel unselected, so that each
+    press is taken in before the next: QEMU's PS/2 and USB keyboards drop
+    what overflows their queues, which a burst does while the host stalls
+    the guest, and edk2's USB keyboard driver repeats a key whose release it
+    sees late, as such a guest can."""
     deadline = time.monotonic() + timeout * t.port.timeout_scale
+    look = menu_look(t, m)
+    left = look is None or look[0] != 'menu'
+    m.press(key)
     while True:
-        m.press('home', *['down'] * index, delay=0.05)
-        settled = time.monotonic() + 2 * t.port.timeout_scale
-        while time.monotonic() < settled:
-            try:
-                if entry_selected(t.screen(m, 'poll'), name):
-                    return
-            except Exception:
-                pass
-            time.sleep(0.2)
+        look = menu_look(t, m)
+        if look is not None and done(look):
+            return look
+        if look is None or look[0] != 'menu':
+            left = True
+        elif left and not look[1]:
+            m.press(key)
+            left = False
         if m.exited() or time.monotonic() > deadline:
-            t.fail(f'the menu never showed {name} selected')
+            t.fail(f'pressing {key} left the screen at {look!r}')
+        time.sleep(0.2)
 
 
-def panics_in_turn(t, m, names, timeout=60):
-    """Boot each of the menu's first entries, named names, in turn, a key
-    taking the menu back after each panic; return the panic messages."""
+def menu_sync(t, m, timeout=60):
+    """Take a menu that menu_config() made, or one of its panics, to the menu
+    with the sentinel selected."""
+    press_until(t, m, 'end', lambda look: look == ('menu', True), timeout)
+
+
+def menu_boot(t, m, index, timeout=60):
+    """Boot the entry index of a menu that menu_config() made with its digit
+    key, which selects and boots it at once, and return the panic message. A
+    repeat of the key can only boot the same entry again, or take the menu
+    back from its panic."""
+    menu_sync(t, m, timeout)
+    return press_until(t, m, str(index + 1), lambda look: look[0] == 'panic', timeout)[1]
+
+
+def panics_in_turn(t, entries, boot, timeout=60):
+    """Boot each of entries, menu entries as config text, in turn, from the
+    menus of machines that boot(config) starts; return the panic messages."""
     msgs = []
-    for i, name in enumerate(names):
+    for first in range(0, len(entries), MENU_DIGITS):
+        group = entries[first:first + MENU_DIGITS]
+        m = boot(menu_config(group))
         t.wait_text(m, 'ARROWS', timeout)
-        select_entry(t, m, i, name, timeout)
-        m.press('ret')
-        msgs.append(wait_panic(t, m, timeout)[0])
-        m.press('ret')
+        msgs += [menu_boot(t, m, i, timeout) for i in range(len(group))]
+        m.stop()
     return msgs
 
 

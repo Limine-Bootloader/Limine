@@ -4,7 +4,7 @@ from harness.api import check
 from harness.elf import PT_LOAD, ElfFile, ElfImage
 from harness.ports import X86_PORTS
 from harness.report import unescape
-from cases._common import boot_entry, entry, panics_in_turn, read, select_entry, wait_panic
+from cases._common import boot_entry, entry, menu_boot, menu_config, menu_sync, panics_in_turn, read
 from cases.multiboot import (boot_mb1, boot_mb2, mb1_kernel, mb1_report, mb2_kernel, mb2_report)
 
 # Spoilt ELF kernels for Multiboot 1 and 2, each failing one check of
@@ -63,12 +63,11 @@ def hostile_images(e, proto):
 
 
 def run_hostile(t, cases, proto):
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, image, _) in enumerate(cases):
         files[f'/boot/k{i:02}.elf'] = image
-        entries += entry(f'K{i:02}', protocol=proto, path=f'boot():/boot/k{i:02}.elf')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files, kernel_variant=None)
-    msgs = panics_in_turn(t, m, [f'K{i:02}' for i in range(len(cases))])
+        entries.append(entry(f'K{i:02}', protocol=proto, path=f'boot():/boot/k{i:02}.elf'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files, kernel_variant=None)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
 
@@ -170,19 +169,17 @@ def mb2_elf_segments_sorted(t):
     over [intent]."""
     files = {'/boot/a.elf': overlapping_segments(mb2_kernel(t), False),
              '/boot/d.elf': overlapping_segments(mb2_kernel(t), True)}
-    config = ('timeout: no\n' + entry('A', protocol='multiboot2', path='boot():/boot/a.elf')
-              + entry('D', protocol='multiboot2', path='boot():/boot/d.elf'))
+    config = menu_config([entry('A', protocol='multiboot2', path='boot():/boot/a.elf'),
+                          entry('D', protocol='multiboot2', path='boot():/boot/d.elf')])
     m, _ = boot_entry(t, config, files=files, kernel_variant=None)
+    t.wait_text(m, 'ARROWS', 60)
     taken = []
     for i, name in enumerate(('A', 'D')):
-        t.wait_text(m, 'ARROWS', 60)
-        select_entry(t, m, i, name)
+        menu_sync(t, m)
         start = time.monotonic()
-        m.press('ret')
-        msg, _ = wait_panic(t, m)
+        msg = menu_boot(t, m, i)
         taken.append(time.monotonic() - start)
         t.expect_eq(msg, 'elf: Overlapping loadable segments', f'{name}: the panic')
-        m.press('ret')
     t.check(taken[1] < 4 * taken[0] + 2 * t.port.timeout_scale,
             f'descending in {taken[1]:.1f}s, ascending in {taken[0]:.1f}s')
 

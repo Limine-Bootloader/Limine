@@ -76,15 +76,14 @@ def limine_hostile_requests(t):
     cases = [('no executable path', None, 'limine: Executable path not specified')]
     cases += internal_module_cases(t)
     cases.append(('129 requests', too_many_requests(t), 'limine: Maximum requests exceeded'))
-    files, entries = {}, ''
+    files, entries = {}, []
     for i, (_, image, _) in enumerate(cases):
         if image is None:
-            entries += entry(f'L{i:02}')
+            entries.append(entry(f'L{i:02}'))
             continue
         files[f'/boot/l{i:02}.elf'] = image
-        entries += entry(f'L{i:02}', path=f'boot():/boot/l{i:02}.elf')
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files=files, kernel_variant=None)
-    msgs = panics_in_turn(t, m, [f'L{i:02}' for i in range(len(cases))])
+        entries.append(entry(f'L{i:02}', path=f'boot():/boot/l{i:02}.elf'))
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files=files, kernel_variant=None)[0])
     for (what, _, want), got in zip(cases, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
 

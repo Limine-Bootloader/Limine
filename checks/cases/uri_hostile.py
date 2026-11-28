@@ -40,9 +40,8 @@ CASES = [
 @check(ports=ALL_PORTS, tags=['uri', 'hostile'], timeout=600)
 def uri_hostile(t):
     """Each bad module URI ends in a panic that names what is wrong."""
-    entries = ''.join(entry(f'U{i:02}', path='boot():/boot/kernel.elf', modules=[(uri, None)])
-                      for i, (_, uri, _) in enumerate(CASES))
-    m, _ = boot_entry(t, 'timeout: no\n' + entries, files={'/boot/m': b'module\n'})
-    msgs = panics_in_turn(t, m, [f'U{i:02}' for i in range(len(CASES))])
+    entries = [entry(f'U{i:02}', path='boot():/boot/kernel.elf', modules=[(uri, None)])
+               for i, (_, uri, _) in enumerate(CASES)]
+    msgs = panics_in_turn(t, entries, lambda config: boot_entry(t, config, files={'/boot/m': b'module\n'})[0])
     for (what, _, want), got in zip(CASES, msgs):
         t.check(got == want, f'{what}: {got!r}, want {want!r}')
