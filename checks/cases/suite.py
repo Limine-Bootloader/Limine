@@ -5,6 +5,7 @@ import time
 from harness.api import check
 from harness.ports import ALL_PORTS
 from cases._common import boot_entry, entry, panics_in_turn
+from cases.menu import boot_menu, tree_menu, wait_menu
 
 # The suite's own workings.
 
@@ -47,3 +48,22 @@ def panics_in_turn_stalled(t):
                           lambda config: stalled(boot_entry(t, config, kernel_variant=None)[0]))
     t.expect_eq(msgs, [f'limine: Failed to open executable with path `{path}`. Is the path correct?'
                        for path in paths], 'the panics')
+
+
+@check(ports=['bios'], tags=['suite'])
+def key_queue_guarded(t):
+    """Keys past what QEMU's keyboards queue for a stalled guest are refused,
+    but for keys that may be lost, until those sent are seen taking effect
+    [intent]."""
+    m = boot_menu(t, tree_menu())
+    wait_menu(t, m)
+    m.press('down', 'down', 'down')
+    try:
+        m.press('down')
+        refused = False
+    except ValueError:
+        refused = True
+    t.check(refused, 'a fourth Down refused')
+    m.press('down', may_drop=True)
+    t.wait_text(m, 'ARROWS')
+    m.press('down')

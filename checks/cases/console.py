@@ -131,7 +131,7 @@ def console_quiet(t):
     while not limine_shown(t, m):
         t.require('B LIMINE-TEST' not in m.stream(t.kernel_channel).text() and time.monotonic() < deadline,
                   'a key pressed during the timeout stopped it')
-        m.press('left')
+        m.press('left', may_drop=True)
         time.sleep(0.5)
     scr = t.wait_text(m, 'ARROWS')
     t.check('the first comment' in screen_text(scr), 'the menu shown, the default entry selected')

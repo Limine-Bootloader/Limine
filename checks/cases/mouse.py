@@ -189,6 +189,7 @@ def mouse_editor(t):
     m.mouse_click()
     time.sleep(0.3)
     m.type_text('E')
+    t.wait_text(m, 'cmdline: abcdefE')
     p.move(x + len('cmdline: ab'), y)
     m.mouse_click()
     time.sleep(0.3)
