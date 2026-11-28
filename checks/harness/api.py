@@ -52,7 +52,8 @@ class CheckDef:
 
 
 def check(ports=None, tags=(), timeout=180, name=None):
-    """Register a check function, run once per port in ports."""
+    """Register a check function, run once per port in ports, and stopped
+    timeout seconds after its start or its latest machine's."""
     def wrap(func):
         REGISTRY.append(CheckDef(func, list(ports or PORTS), list(tags), timeout, name or func.__name__))
         return func
@@ -67,7 +68,7 @@ class Context:
     """Everything one check run gets: its port, a work directory, and
     helpers that build media, start machines and record failures."""
 
-    def __init__(self, env, port, workdir, coverage=None):
+    def __init__(self, env, port, workdir, coverage=None, budget=180):
         self.env = env
         self.port = port
         self.workdir = workdir
@@ -78,7 +79,15 @@ class Context:
         self.soft_failures = []
         self.notes = []
         self.counter = 0
+        self.budget = budget
+        self.restart_budget()
         os.makedirs(workdir, exist_ok=True)
+
+    def restart_budget(self):
+        """Give the check its budget afresh. Each wait has a timeout of its
+        own, so the budget is only there to stop a check that hangs, and a
+        slow host taking longer over each of many machines is not one."""
+        self.deadline = time.monotonic() + self.budget * self.port.timeout_scale
 
     # Results
 
@@ -212,6 +221,7 @@ class Context:
         spec = MachineSpec(self.port, drives=list(drives), **kwargs)
         m = build_machine(self.env, spec, mdir, coverage=self.coverage)
         self.machines.append(m)
+        self.restart_budget()
         if start:
             m.start()
         return m
