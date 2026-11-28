@@ -66,16 +66,15 @@ def run_one(env, check, port, coverage, keep):
     workdir = os.path.join(env.outdir, check.full_name, port)
     if os.path.exists(workdir):
         shutil.rmtree(workdir)
-    ctx = api.Context(env, PORTS[port], workdir, coverage=coverage)
+    ctx = api.Context(env, PORTS[port], workdir, coverage=coverage, budget=check.timeout)
     start = time.monotonic()
     status, detail = 'PASS', ''
-    deadline = [start + check.timeout * PORTS[port].timeout_scale]
     done = threading.Event()
 
     def watchdog():
         while not done.wait(1):
-            if time.monotonic() > deadline[0]:
-                ctx.soft_failures.append(f'check exceeded its {check.timeout}s budget')
+            if time.monotonic() > ctx.deadline:
+                ctx.soft_failures.append(f'check exceeded its {check.timeout}s budget for one machine')
                 ctx.stop_all()
                 return
 
