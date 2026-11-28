@@ -7,6 +7,7 @@ from harness.ports import ALL_PORTS, UEFI_PORTS
 from harness.report import unescape
 from cases._common import (check_file, check_report_clean, entry, kernel_file, panics_in_turn, read, screen_text,
                            wait_panic)
+from cases.chainload import probe, probe_report
 from cases.multiboot import mb2_kernel, mb2_report, mb2_tags
 
 # Booting over the network, as USAGE.md's BIOS/PXE and UEFI/PXE sections and
@@ -121,6 +122,23 @@ def pxe_mb2_network_tag(t):
     op, yiaddr, cookie, options = dhcp_message(bytes.fromhex(r['network']))
     t.expect_eq((op, yiaddr, cookie), (2, CLIENT, '63825363'), '[spec: RFC 2131] a BOOTREPLY to us, DHCP magic cookie')
     t.expect_eq(options.get(53), bytes([DHCPACK]), '[spec: RFC 2132] message type DHCPACK')
+
+
+@check(ports=UEFI_PORTS, tags=['pxe', 'chainload'])
+def pxe_efi_chainload(t):
+    """An EFI image read off the server is chainloaded from memory, with the
+    cmdline as its load options, the network device Limine booted from as its
+    device, and its path on the server as its file path."""
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
+                                    cmdline='name:netprobe info')
+    m = pxe_boot(t, {'/limine.conf': config}, {'/EFI/probe/probe.efi': probe(t)})
+    r = probe_report(t, m, timeout=120)
+    t.expect_eq(r['options'], 'name:netprobe info', 'load options carry the cmdline')
+    t.expect_eq(unescape(r['file_path']), '\\EFI\\probe\\probe.efi', 'FilePath rooted at the server')
+    device = unescape(r['device_path'])
+    t.check('MAC(' in device, f'device path {device} is the network device')
+    loaded = unescape(r['loaded_image_device_path'])
+    t.check(loaded.startswith('MemoryMapped('), f'LoadImage() given the image in memory: {loaded}')
 
 
 @check(ports=ALL_PORTS, tags=['pxe'])

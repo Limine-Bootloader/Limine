@@ -1,7 +1,7 @@
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
-from harness.report import unescape
+from harness.report import Report, unescape
 from cases._common import entry, wait_panic
 
 EFI_ARCH = {'uefi-ia32': 'ia32', 'uefi-x86-64': 'x86_64', 'uefi-aarch64': 'aarch64',
@@ -54,10 +54,57 @@ def efi_chainload(t):
     device = unescape(r['device_path'])
     t.check(disk.parts[0].guid.lower() in device.lower(),
             f'device path {device} is the boot partition {disk.parts[0].guid}')
-    t.expect_eq(unescape(r['loaded_image_device_path']), device + '/\\EFI\\probe\\probe.efi',
-                'LoadImage() given the full path, not a memory-mapped one')
+    loaded = unescape(r['loaded_image_device_path'])
+    t.check(loaded.startswith('MemoryMapped('), f'LoadImage() given the image in memory: {loaded}')
     parent = unescape(r['parent_file_path'])
     t.check(parent.upper().endswith('\\EFI\\BOOT\\' + t.port.efi_name), f'parent image is Limine: {parent}')
+
+
+def efi_error(t, code):
+    """An error status as the port's firmware gives it: the code with the top
+    bit of a native word set (UEFI 2.11 appendix D)."""
+    return format((1 << (31 if t.port.limine_arch == 'ia-32' else 63)) | code, 'x')
+
+
+def load_image_calls(t, m):
+    """What each LoadImage() call after the probe started Limine was given,
+    and returned, as loadimagefail reports them."""
+    text = m.stream(t.kernel_channel).text()
+    return Report(text, begin='B CHAIN-RETURN-PENDING').multi.get('loadimage', [])
+
+
+@check(ports=UEFI_PORTS, tags=['chainload'])
+def efi_chainload_memmap_refused(t):
+    """Firmware refusing a memory-mapped device path, as the ThinkPad T430's
+    does with EFI_INVALID_PARAMETER, is given the image's full path instead:
+    its partition's, then its own, as firmware gives the images it loads."""
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
+                                    cmdline='name:inner info')
+    m = probe_then_limine(t, 'loadimagefail:80000002', config, {'/EFI/probe/probe.efi': probe(t)})
+    r = probe_report(t, m)
+    t.expect_eq(r['name'], 'inner', 'the image ran')
+    t.expect_eq(load_image_calls(t, m), [f'memmap:{efi_error(t, 2)}', 'file:0'],
+                'the full path tried once the memory-mapped one is refused')
+    device = unescape(r['device_path'])
+    t.expect_eq(unescape(r['loaded_image_device_path']), device + '/\\EFI\\probe\\probe.efi',
+                'LoadImage() given the partition and the path from its root')
+    t.expect_eq(unescape(r['file_path']), '\\EFI\\probe\\probe.efi', 'FilePath rooted at the partition')
+
+
+@check(ports=UEFI_PORTS, tags=['chainload'])
+def efi_chainload_refusal_stands(t):
+    """A refusal on Secure Boot grounds, EFI_SECURITY_VIOLATION or
+    EFI_ACCESS_DENIED, stands: the image is not tried by its full path, whose
+    policy could be laxer."""
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
+                                    cmdline='name:inner info')
+    for name, code in (('EFI_SECURITY_VIOLATION', 26), ('EFI_ACCESS_DENIED', 15)):
+        status = efi_error(t, code)
+        m = probe_then_limine(t, f'loadimagefail:{status}', config, {'/EFI/probe/probe.efi': probe(t)})
+        msg, _ = wait_panic(t, m)
+        t.expect_eq(msg, f'efi: LoadImage failure (0x{status})', f'{name} reported')
+        t.expect_eq(load_image_calls(t, m), [f'memmap:{status}'], f'{name} not retried')
+        m.stop()
 
 
 def shown_utf16(text, extra_units=()):

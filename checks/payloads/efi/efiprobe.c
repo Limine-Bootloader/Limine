@@ -172,6 +172,15 @@ static uint64_t parse_hex(const char *s, const char **end) {
     return v;
 }
 
+static efi_status parse_status(const char *s, const char **end) {
+    efi_status status = (efi_status)parse_hex(s, end);
+    if (sizeof(efi_status) == 8 && (uint64_t)status >> 31 == 1) {
+        // Written as a 32-bit error code: give it a 64-bit status's error bit.
+        status = (efi_status)(((uint64_t)status & 0x7fffffff) | ((uint64_t)1 << 63));
+    }
+    return status;
+}
+
 static bool parse_guid(const char *s, struct efi_guid *g) {
     // xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
     if (slen(s) < 36) {
@@ -887,11 +896,7 @@ static void cmd_chain(char *arg) {
 
 static efi_status cmd_exit(char *arg) {
     const char *e;
-    size_t status = (size_t)parse_hex(arg, &e);
-    if (sizeof(size_t) == 8 && (uint64_t)status >> 31 == 1) {
-        // Written as a 32-bit error code: give it a 64-bit status's error bit.
-        status = (size_t)(((uint64_t)status & 0x7fffffff) | ((uint64_t)1 << 63));
-    }
+    efi_status status = parse_status(arg, &e);
     if (*e == '@') {
         e++;
         size_t n = slen(e);
@@ -1420,6 +1425,58 @@ static void cmd_ebsfail(char *arg) {
     out("K ebsfail=0\n");
 }
 
+static efi_image_load real_load_image;
+static efi_status loadimagefail_status;
+
+static const char *devpath_kind(struct efi_device_path_protocol *dp) {
+    if (dp == NULL) {
+        return "none";
+    }
+    if (dp->type == EFI_HARDWARE_DEVICE_PATH && dp->sub_type == EFI_HW_MEMMAP_DP) {
+        return "memmap";
+    }
+    while (!efi_is_device_path_end_type(dp) && efi_device_path_node_length(dp) >= 4) {
+        if (dp->type == EFI_MEDIA_DEVICE_PATH && dp->sub_type == EFI_MEDIA_FILEPATH_DP) {
+            return "file";
+        }
+        dp = efi_next_device_path_node(dp);
+    }
+    return "other";
+}
+
+static efi_status EFI_API failing_load_image(
+    bool boot_policy,
+    efi_handle parent,
+    struct efi_device_path_protocol *dp,
+    void *source,
+    size_t source_size,
+    efi_handle *image
+) {
+    const char *kind = devpath_kind(dp);
+    efi_status s = loadimagefail_status;
+    if (!sprefix(kind, "memmap")) {
+        s = real_load_image(boot_policy, parent, dp, source, source_size, image);
+    }
+    // On a line of its own, after whatever the caller printed.
+    out("\nK loadimage=%s:%x\n", kind, (uint64_t)s);
+    return s;
+}
+
+// LoadImage() refusing a memory-mapped device path with a status (hex), as
+// the ThinkPad T430's firmware does with EFI_INVALID_PARAMETER; each call is
+// reported as loadimage=KIND:STATUS, KIND being memmap, file, other, or none:
+// loadimagefail:STATUS.
+static void cmd_loadimagefail(char *arg) {
+    loadimagefail_status = parse_status(arg, NULL);
+    real_load_image = bs->load_image;
+    bs->load_image = failing_load_image;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K loadimagefail=0\n");
+}
+
 // An OS loader's own memory type, UEFI 2.11 section 7.2.1, which no firmware
 // allocation shares.
 #define MEMATTR_TYPE 0x80000000
@@ -1651,6 +1708,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_wdfail();
         } else if (sprefix(tok, "ebsfail:")) {
             cmd_ebsfail(tok + 8);
+        } else if (sprefix(tok, "loadimagefail:")) {
+            cmd_loadimagefail(tok + 14);
         } else if (sprefix(tok, "faketcg2:")) {
             cmd_faketcg2(tok + 9);
         } else if (sprefix(tok, "fakedisk:")) {

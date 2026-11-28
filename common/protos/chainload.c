@@ -426,14 +426,11 @@ static struct efi_device_path_protocol *build_relative_efi_file_path(struct file
     return device_path;
 }
 
-// Some firmware, such as the ThinkPad T430's, fails LoadImage() with
-// EFI_INVALID_PARAMETER when given a memory-mapped device path, so an image on
-// a partition is given its full path, as firmware gives the images it loads.
 static struct efi_device_path_protocol *build_full_efi_file_path(
     efi_handle part_handle,
     struct efi_device_path_protocol *file_path
 ) {
-    if (part_handle == 0) {
+    if (part_handle == NULL) {
         return NULL;
     }
 
@@ -563,16 +560,24 @@ noreturn void chainload(char *config, char *cmdline) {
     memdev_path[1].header.length[0] = sizeof(struct efi_device_path_protocol);
     memdev_path[1].header.length[1] = sizeof(struct efi_device_path_protocol) >> 8;
 
-    struct efi_device_path_protocol *load_path =
-        build_full_efi_file_path(efi_part_handle, efi_file_path);
-    if (load_path == NULL) {
-        load_path = (struct efi_device_path_protocol *)memdev_path;
-    }
+    struct efi_device_path_protocol *memmap_path = (struct efi_device_path_protocol *)memdev_path;
 
     efi_handle new_handle = 0;
 
-    status = gBS->load_image(0, efi_image_handle, load_path, ptr, image_size, &new_handle);
-    if (status) {
+    // Firmware picks the policy it verifies an image by from its device path,
+    // and one for a file on a disk can be stricter than one for memory, so
+    // the full path is tried only when the memory-mapped one fails, as on the
+    // ThinkPad T430's firmware. A refusal on Secure Boot grounds stands.
+    status = gBS->load_image(0, efi_image_handle, memmap_path, ptr, image_size, &new_handle);
+    if (status != EFI_SUCCESS && status != EFI_SECURITY_VIOLATION && status != EFI_ACCESS_DENIED) {
+        struct efi_device_path_protocol *full_path = build_full_efi_file_path(
+            efi_part_handle, efi_file_path
+        );
+        if (full_path != NULL) {
+            status = gBS->load_image(0, efi_image_handle, full_path, ptr, image_size, &new_handle);
+        }
+    }
+    if (status != EFI_SUCCESS) {
         panic(false, "efi: LoadImage failure (%X)", (uint64_t)status);
     }
 
