@@ -177,7 +177,7 @@ def mb2_elf_segments_sorted(t):
     for i, name in enumerate(('A', 'D')):
         menu_sync(t, m)
         start = time.monotonic()
-        msg = menu_boot(t, m, i)
+        msg, _ = menu_boot(t, m, i)
         taken.append(time.monotonic() - start)
         t.expect_eq(msg, 'elf: Overlapping loadable segments', f'{name}: the panic')
     t.check(taken[1] < 4 * taken[0] + 2 * t.port.timeout_scale,

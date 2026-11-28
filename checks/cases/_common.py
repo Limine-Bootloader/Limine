@@ -209,40 +209,41 @@ def menu_config(entries):
 
 
 def screen_look(t, m):
-    """What m's screen shows: ('panic', its message), ('menu', whether the
-    sentinel is selected), or None."""
+    """What m's screen shows, ('panic', its message), ('menu', whether the
+    sentinel is selected), or None, and the decoded screen."""
     msg, scr = shown_panic(t, m)
     if msg is not None:
-        return 'panic', msg
+        return ('panic', msg), scr
     if scr is not None and scr.find('ARROWS'):
-        return 'menu', entry_selected(scr, SENTINEL)
-    return None
+        return ('menu', entry_selected(scr, SENTINEL)), scr
+    return None, scr
 
 
 def menu_look(t, m):
-    """screen_look() where the next one agrees, or None."""
-    look = screen_look(t, m)
+    """screen_look(), its look None unless the next one agrees."""
+    look, _ = screen_look(t, m)
     # One taken while the screen is redrawn can hold rows half drawn.
     time.sleep(SETTLE_INTERVAL)
-    return look if screen_look(t, m) == look else None
+    again, scr = screen_look(t, m)
+    return (look if again == look else None), scr
 
 
 def press_until(t, m, key, done, timeout=60):
     """Press key until m's screen settles on a look that done() takes, and
-    return that look. The key goes again only once the screen has left the
+    return that look and the screen. The key goes again only once the screen has left the
     menu and come back to it with the sentinel unselected, so that each
     press is taken in before the next: QEMU's PS/2 and USB keyboards drop
     what overflows their queues, which a burst does while the host stalls
     the guest, and edk2's USB keyboard driver repeats a key whose release it
     sees late, as such a guest can."""
     deadline = time.monotonic() + timeout * t.port.timeout_scale
-    look = menu_look(t, m)
+    look, _ = menu_look(t, m)
     left = look is None or look[0] != 'menu'
     m.press(key)
     while True:
-        look = menu_look(t, m)
+        look, scr = menu_look(t, m)
         if look is not None and done(look):
-            return look
+            return look, scr
         if look is None or look[0] != 'menu':
             left = True
         elif left and not look[1]:
@@ -261,11 +262,12 @@ def menu_sync(t, m, timeout=60):
 
 def menu_boot(t, m, index, timeout=60):
     """Boot the entry index of a menu that menu_config() made with its digit
-    key, which selects and boots it at once, and return the panic message. A
-    repeat of the key can only boot the same entry again, or take the menu
-    back from its panic."""
+    key, which selects and boots it at once, and return the panic message and
+    the screen. A repeat of the key can only boot the same entry again, or
+    take the menu back from its panic."""
     menu_sync(t, m, timeout)
-    return press_until(t, m, str(index + 1), lambda look: look[0] == 'panic', timeout)[1]
+    look, scr = press_until(t, m, str(index + 1), lambda look: look[0] == 'panic', timeout)
+    return look[1], scr
 
 
 def panics_in_turn(t, entries, boot, timeout=60):
@@ -276,7 +278,7 @@ def panics_in_turn(t, entries, boot, timeout=60):
         group = entries[first:first + MENU_DIGITS]
         m = boot(menu_config(group))
         t.wait_text(m, 'ARROWS', timeout)
-        msgs += [menu_boot(t, m, i, timeout) for i in range(len(group))]
+        msgs += [menu_boot(t, m, i, timeout)[0] for i in range(len(group))]
         m.stop()
     return msgs
 

@@ -4,7 +4,7 @@ from harness.api import check
 from harness.media import HostFile
 from harness.ports import ALL_PORTS, UEFI_PORTS
 from harness.screen import Font
-from cases._common import screen_text, wait_panic
+from cases._common import menu_boot, menu_config, screen_text, wait_panic
 from cases.menu import (KERNEL, boot_menu, booted_cmdline, entry_cells, menu_entry, nothing_booted, tree_menu,
                         wait_menu)
 
@@ -99,18 +99,13 @@ def menu_protocol_errors(t):
     if not t.port.is_x86:
         cases += [('/MB1\n    protocol: multiboot1\n', 'Unsupported protocol specified.'),
                   ('/MB2\n    protocol: multiboot2\n', 'Unsupported protocol specified.')]
-    m = boot_menu(t, 'timeout: no\n' + ''.join(text for text, _ in cases)
-                  + f'/Foreign\n    protocol: {foreign}\n')
+    m = boot_menu(t, menu_config([text for text, _ in cases]) + f'/Foreign\n    protocol: {foreign}\n')
     t.check('Foreign' not in screen_text(wait_menu(t, m)), f'the {foreign} entry not listed')
     for i, (text, want) in enumerate(cases):
-        wait_menu(t, m)
-        m.press('home', *['down'] * i, delay=0.05)
-        m.press('ret')
-        msg, scr = wait_panic(t, m)
+        msg, scr = menu_boot(t, m, i)
         t.expect_eq(msg, want, text.split('\n')[0])
         if 'multiboot' in text:
             t.check('is not available on non-x86 architectures' in screen_text(scr), 'says why')
-        m.press('ret')
 
 
 def editor_entry(cmdline, extra=''):
