@@ -281,4 +281,8 @@ def build_machine(env, spec, workdir, coverage=None):
     m = Machine(workdir, argv, chardevs, sockdir, timeout_scale=port.timeout_scale,
                 nudge=spec.tpm_socket is not None)
     m.firmware = code if port.is_uefi else None
+    # edk2's USB keyboard driver repeats a key whose release it sees half a
+    # second after its press, as a host stalling the guest has it do; its
+    # terminal driver repeats nothing it takes in on the serial line.
+    m.keys_on_serial = port.machine == 'virt' and spec.keyboard
     return m

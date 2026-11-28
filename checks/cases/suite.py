@@ -4,7 +4,7 @@ import time
 
 from harness.api import check
 from harness.ports import ALL_PORTS
-from cases._common import boot_entry, entry, panics_in_turn
+from cases._common import boot_entry, entry, entry_selected, panics_in_turn
 from cases.menu import boot_menu, tree_menu, wait_menu
 
 # The suite's own workings.
@@ -21,8 +21,8 @@ def budget_per_machine(t):
 
 
 def stalled(m):
-    """m, made to stall just after every other key it is sent, which edk2's
-    USB keyboard driver takes for the key being held, and repeats."""
+    """m, made to stall just after every other key it is sent, as a loaded
+    host can."""
     send_key = m.send_key
     sent = [0]
 
@@ -67,3 +67,25 @@ def key_queue_guarded(t):
     m.press('down', may_drop=True)
     t.wait_text(m, 'ARROWS')
     m.press('down')
+
+
+@check(ports=ALL_PORTS, tags=['suite', 'menu'])
+def keys_not_repeated(t):
+    """A key a check sends is taken in once, however long the host stalls
+    the guest just as it is [intent]: where the keyboard is a USB one, whose
+    edk2 driver repeats a key it sees released late, keys go over the serial
+    line."""
+    m = boot_menu(t, tree_menu())
+    wait_menu(t, m)
+    for _ in range(3):
+        m.press('home')
+        t.wait_screen(m, lambda s: entry_selected(s, 'First'), desc='First selected')
+        m.send_key('down')
+        time.sleep(0.02)
+        os.kill(m.proc.pid, signal.SIGSTOP)
+        time.sleep(1.5)
+        os.kill(m.proc.pid, signal.SIGCONT)
+        t.wait_screen(m, lambda s: not entry_selected(s, 'First'), desc='the selection moved')
+        # A repeat would come at the guest's next timer tick.
+        time.sleep(t.port.timeout_scale)
+        t.check(entry_selected(t.screen(m), 'Dir'), 'Down moved the selection once')
