@@ -6,6 +6,26 @@
 // x0: image and entry point, x1: file end, x2: allocation end, x3: DTB.
 linux_aarch64_enter:
     msr daifset, #0xf
+
+    // Disable the MMU and data cache before cleaning and invalidating the
+    // kernel range so speculative fills cannot reload stale lines over MMU-off
+    // writes. Keep everything register-only from here on.
+    mrs x5, currentel
+    cmp x5, #8
+    b.ne .Lel1
+    mrs x5, sctlr_el2
+    bic x5, x5, #1
+    bic x5, x5, #4
+    msr sctlr_el2, x5
+    b .Lmmu_off
+.Lel1:
+    mrs x5, sctlr_el1
+    bic x5, x5, #1
+    bic x5, x5, #4
+    msr sctlr_el1, x5
+.Lmmu_off:
+    isb
+
     mrs x4, ctr_el0
 
     // Dirty or stale BSS lines can hide writes made with the MMU off.
@@ -27,7 +47,7 @@ linux_aarch64_enter:
 
 .Licache:
     cmp x0, x1
-    b.hs .Ldisable_mmu
+    b.hs .Lenter
     ubfx x5, x4, #14, #2
     cmp x5, #3
     b.ne .Lic_all
@@ -49,25 +69,11 @@ linux_aarch64_enter:
     dsb sy
     isb
 
-.Ldisable_mmu:
-    // Keep the transition register-only so it cannot load through stale lines.
+.Lenter:
     mov x4, x0
     mov x0, x3
     mov x1, xzr
     mov x2, xzr
     mov x3, xzr
-    mrs x5, currentel
-    cmp x5, #8
-    b.ne .Lel1
-    mrs x5, sctlr_el2
-    bic x5, x5, #1
-    msr sctlr_el2, x5
-    b .Lenter
-.Lel1:
-    mrs x5, sctlr_el1
-    bic x5, x5, #1
-    msr sctlr_el1, x5
-.Lenter:
-    isb
     br x4
 .size linux_aarch64_enter, . - linux_aarch64_enter
