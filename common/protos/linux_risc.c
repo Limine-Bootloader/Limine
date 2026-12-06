@@ -10,9 +10,11 @@
 #include <lib/term.h>
 #include <lib/config.h>
 #include <lib/print.h>
+#include <lib/rng_seed.h>
 #include <lib/uri.h>
 #include <lib/tpm.h>
 #include <mm/pmm.h>
+#include <sys/cpu.h>
 #include <sys/idt.h>
 #include <lib/fb.h>
 #include <lib/acpi.h>
@@ -146,12 +148,16 @@ _Static_assert(sizeof(struct linux_efi_screen_info) == 0xc0, "linux_efi_screen_i
 struct boot_param {
     void *kernel_base;
     size_t kernel_size;
+    size_t kernel_alloc_size;
     void *module_base;
     size_t module_size;
     uint64_t module_limit;
     char *cmdline;
     void *dtb;
     struct linux_efi_boot_memmap *memmap;
+    struct linux_efi_screen_info *screen_info;
+    struct linux_efi_memreserve *memreserve;
+    struct linux_efi_initrd *initrd_table;
 };
 
 #if defined(__riscv)
@@ -307,7 +313,7 @@ static void prepare_device_tree_blob(struct boot_param *p) {
     }
 }
 
-static void add_framebuffer(struct fb_info *fb) {
+static void add_framebuffer(struct boot_param *p, struct fb_info *fb) {
     struct linux_efi_screen_info *table;
 
     // Memory of this type is preserved until ACPI is enabled (UEFI 2.11
@@ -348,6 +354,8 @@ static void add_framebuffer(struct fb_info *fb) {
     if (ret != EFI_SUCCESS) {
         panic(true, "linux: failed to install screen info configuration table: '%X'", (uint64_t)ret);
     }
+
+    p->screen_info = table;
 }
 
 static void prepare_efi_tables(struct boot_param *p, char *config) {
@@ -373,7 +381,7 @@ static void prepare_efi_tables(struct boot_param *p, char *config) {
 
         // TODO(qookie): Let the user pick a framebuffer if there's > 1
         if (fbs_count > 0) {
-            add_framebuffer(&fbs[0]);
+            add_framebuffer(p, &fbs[0]);
         }
     }
 
@@ -395,6 +403,8 @@ static void prepare_efi_tables(struct boot_param *p, char *config) {
         if (ret != EFI_SUCCESS) {
             panic(true, "linux: failed to install memory reservation table: '%X'", (uint64_t)ret);
         }
+
+        p->memreserve = memreserve_table;
     }
 
     if (p->module_base) {
@@ -413,6 +423,8 @@ static void prepare_efi_tables(struct boot_param *p, char *config) {
         if (ret != EFI_SUCCESS) {
             panic(true, "linux: failed to install initrd");
         }
+
+        p->initrd_table = initrd_table;
     }
 
     {
@@ -560,6 +572,70 @@ static void prepare_mmap(struct boot_param *p) {
     }
 }
 
+#if defined(__aarch64__)
+static void clean_range(const void *ptr, size_t len) {
+    if (ptr == NULL || len == 0) {
+        return;
+    }
+
+    uintptr_t base = (uintptr_t)ptr;
+    uintptr_t end = CHECKED_ADD(base, len, return);
+    clean_dcache_poc(base, end);
+}
+
+// Clean everything the kernel may read before enabling its MMU, and clean and
+// invalidate the whole image_size span so dirty BSS lines from allocation
+// cannot evict over MMU-off writes or shadow them once the MMU is enabled.
+static void clean_handoff_aarch64(struct boot_param *p) {
+    clean_inval_dcache_poc(
+        (uintptr_t)p->kernel_base,
+        (uintptr_t)p->kernel_base + p->kernel_alloc_size
+    );
+    inval_icache_pou((uintptr_t)p->kernel_base, (uintptr_t)p->kernel_base + p->kernel_size);
+
+    clean_range(p->module_base, p->module_size);
+    clean_range(p->dtb, fdt_totalsize(p->dtb));
+    clean_range(efi_mmap, efi_mmap_size);
+    clean_range(p->memmap, sizeof(struct linux_efi_boot_memmap) + efi_mmap_size);
+    clean_range(p->screen_info, sizeof(struct linux_efi_screen_info));
+    clean_range(p->memreserve, sizeof(struct linux_efi_memreserve));
+    clean_range(p->initrd_table, sizeof(struct linux_efi_initrd));
+    clean_range(gST, sizeof(struct efi_system_table));
+
+    if (gST->configuration_table == NULL || gST->number_of_table_entries == 0) {
+        return;
+    }
+
+    size_t tables_size = CHECKED_MUL(
+        gST->number_of_table_entries, sizeof(struct efi_configuration_table), return
+    );
+    clean_range(gST->configuration_table, tables_size);
+
+    struct efi_guid rng_guid = RNG_SEED_TABLE_GUID;
+    struct efi_guid tpm_guid = LINUX_EFI_TPM_EVENT_LOG_GUID;
+
+    for (size_t i = 0; i < gST->number_of_table_entries; i++) {
+        struct efi_configuration_table *entry = &gST->configuration_table[i];
+        if (entry->vendor_table == NULL) {
+            continue;
+        }
+
+        if (memcmp(&entry->vendor_guid, &rng_guid, sizeof(struct efi_guid)) == 0) {
+            uint32_t seed_size;
+            memcpy(&seed_size, entry->vendor_table, sizeof(uint32_t));
+            size_t len = offsetof(struct rng_seed_table, seed)
+                       + MIN((size_t)seed_size, RNG_SEED_MAX);
+            clean_range(entry->vendor_table, len);
+        } else if (memcmp(&entry->vendor_guid, &tpm_guid, sizeof(struct efi_guid)) == 0) {
+            struct linux_efi_tpm_event_log hdr;
+            memcpy(&hdr, entry->vendor_table, sizeof(struct linux_efi_tpm_event_log));
+            size_t len = sizeof(struct linux_efi_tpm_event_log) + (size_t)hdr.size;
+            clean_range(entry->vendor_table, len);
+        }
+    }
+}
+#endif // defined(__aarch64__)
+
 noreturn static void jump_to_kernel(struct boot_param *p) {
 #if defined(__riscv)
     printv("linux: bsp hart %U, device tree blob at %p\n", (uint64_t)bsp_hartid, p->dtb);
@@ -576,9 +652,7 @@ noreturn static void jump_to_kernel(struct boot_param *p) {
 
     void (*kernel_entry)(uint64_t dtb, uint64_t res0, uint64_t res1, uint64_t res2) = p->kernel_base;
 
-    // Clean caches for the loaded kernel image
-    clean_dcache_poc((uintptr_t)p->kernel_base, (uintptr_t)p->kernel_base + p->kernel_size);
-    inval_icache_pou((uintptr_t)p->kernel_base, (uintptr_t)p->kernel_base + p->kernel_size);
+    clean_handoff_aarch64(p);
 
     asm ("msr daifset, 0xF");
 
@@ -720,6 +794,8 @@ noreturn void linux_load(char *config, char *cmdline) {
             panic(true, "linux: Kernel size overflow"));
     }
 #endif
+
+    p.kernel_alloc_size = kernel_alloc_size;
 
     size_t kernel_region_size = ALIGN_UP(CHECKED_ADD(text_offset, kernel_alloc_size, panic(true, "linux: Kernel size overflow")), 4096, panic(true, "linux: Alignment overflow"));
 

@@ -316,6 +316,25 @@ static inline void clean_dcache_poc(uintptr_t start, uintptr_t end) {
     asm volatile ("dsb sy\n\tisb");
 }
 
+// Clean and invalidate D-Cache to Point of Coherency
+static inline void clean_inval_dcache_poc(uintptr_t start, uintptr_t end) {
+    size_t dsz = dcache_line_size();
+
+    uintptr_t addr = start & ~(dsz - 1);
+    while (addr < end) {
+        asm volatile ("dc civac, %0" :: "r"(addr) : "memory");
+        addr += dsz;
+    }
+
+    asm volatile (
+        "dsb sy\n\t"
+        "isb"
+        :
+        :
+        : "memory"
+    );
+}
+
 // Invalidate I-Cache to Point of Unification
 static inline void inval_icache_pou(uintptr_t start, uintptr_t end) {
     if (!is_icache_pipt()) {
