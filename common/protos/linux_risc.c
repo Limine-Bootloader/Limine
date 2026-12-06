@@ -651,6 +651,8 @@ noreturn static void jump_to_kernel(struct boot_param *p) {
 #elif defined(__aarch64__)
     printv("linux: device tree blob at %p\n", p->dtb);
 
+    asm volatile ("msr daifset, #0xf" ::: "memory");
+
     clean_handoff_aarch64(p);
 
     uintptr_t image = (uintptr_t)p->kernel_base;
