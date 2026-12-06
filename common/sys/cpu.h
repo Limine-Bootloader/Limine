@@ -305,24 +305,15 @@ static inline bool is_icache_pipt(void) {
 
 // Clean D-Cache to Point of Coherency
 static inline void clean_dcache_poc(uintptr_t start, uintptr_t end) {
+    if (start >= end) {
+        return;
+    }
+
     size_t dsz = dcache_line_size();
 
     uintptr_t addr = start & ~(dsz - 1);
     while (addr < end) {
         asm volatile ("dc cvac, %0" :: "r"(addr) : "memory");
-        addr += dsz;
-    }
-
-    asm volatile ("dsb sy\n\tisb");
-}
-
-// Clean and invalidate D-Cache to Point of Coherency
-static inline void clean_inval_dcache_poc(uintptr_t start, uintptr_t end) {
-    size_t dsz = dcache_line_size();
-
-    uintptr_t addr = start & ~(dsz - 1);
-    while (addr < end) {
-        asm volatile ("dc civac, %0" :: "r"(addr) : "memory");
         addr += dsz;
     }
 
@@ -337,21 +328,28 @@ static inline void clean_inval_dcache_poc(uintptr_t start, uintptr_t end) {
 
 // Invalidate I-Cache to Point of Unification
 static inline void inval_icache_pou(uintptr_t start, uintptr_t end) {
-    if (!is_icache_pipt()) {
-        asm volatile ("ic ialluis" ::: "memory");
-        asm volatile ("dsb sy\n\tisb");
+    if (start >= end) {
         return;
     }
 
-    size_t isz = icache_line_size();
-
-    uintptr_t addr = start & ~(isz - 1);
-    while (addr < end) {
-        asm volatile ("ic ivau, %0" :: "r"(addr) : "memory");
-        addr += isz;
+    if (is_icache_pipt()) {
+        size_t isz = icache_line_size();
+        uintptr_t addr = start & ~(isz - 1);
+        while (addr < end) {
+            asm volatile ("ic ivau, %0" :: "r"(addr) : "memory");
+            addr += isz;
+        }
+    } else {
+        asm volatile ("ic ialluis" ::: "memory");
     }
 
-    asm volatile ("dsb sy\n\tisb");
+    asm volatile (
+        "dsb sy\n\t"
+        "isb"
+        :
+        :
+        : "memory"
+    );
 }
 
 static inline int current_el(void) {

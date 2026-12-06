@@ -573,6 +573,10 @@ static void prepare_mmap(struct boot_param *p) {
 }
 
 #if defined(__aarch64__)
+noreturn void linux_aarch64_enter(
+    uintptr_t image, uintptr_t file_end, uintptr_t alloc_end, uintptr_t dtb
+);
+
 static void clean_range(const void *ptr, size_t len) {
     if (ptr == NULL || len == 0) {
         return;
@@ -583,16 +587,7 @@ static void clean_range(const void *ptr, size_t len) {
     clean_dcache_poc(base, end);
 }
 
-// Clean everything the kernel may read before enabling its MMU, and clean and
-// invalidate the whole image_size span so dirty BSS lines from allocation
-// cannot evict over MMU-off writes or shadow them once the MMU is enabled.
-static void clean_handoff_aarch64(struct boot_param *p) {
-    clean_inval_dcache_poc(
-        (uintptr_t)p->kernel_base,
-        (uintptr_t)p->kernel_base + p->kernel_alloc_size
-    );
-    inval_icache_pou((uintptr_t)p->kernel_base, (uintptr_t)p->kernel_base + p->kernel_size);
-
+static void clean_handoff_aarch64(const struct boot_param *p) {
     clean_range(p->module_base, p->module_size);
     clean_range(p->dtb, fdt_totalsize(p->dtb));
     clean_range(efi_mmap, efi_mmap_size);
@@ -601,6 +596,12 @@ static void clean_handoff_aarch64(struct boot_param *p) {
     clean_range(p->memreserve, sizeof(struct linux_efi_memreserve));
     clean_range(p->initrd_table, sizeof(struct linux_efi_initrd));
     clean_range(gST, sizeof(struct efi_system_table));
+
+    // SetVirtualAddressMap() can update the table, and the map is an identity map.
+    const struct efi_runtime_services *runtime = gST->runtime_services;
+    if (runtime != NULL) {
+        clean_range(runtime, runtime->hdr.header_size);
+    }
 
     if (gST->configuration_table == NULL || gST->number_of_table_entries == 0) {
         return;
@@ -650,42 +651,12 @@ noreturn static void jump_to_kernel(struct boot_param *p) {
 #elif defined(__aarch64__)
     printv("linux: device tree blob at %p\n", p->dtb);
 
-    void (*kernel_entry)(uint64_t dtb, uint64_t res0, uint64_t res1, uint64_t res2) = p->kernel_base;
-
     clean_handoff_aarch64(p);
 
-    asm ("msr daifset, 0xF");
-
-    // Disable MMU. A load issued after this takes the Device-nGnRnE attribute
-    // and need not return what was written cacheably, so the handoff registers
-    // are read here and nothing is read from memory again.
-    if (current_el() == 2) {
-        uint64_t sctlr;
-        asm volatile ("mrs %0, sctlr_el2" : "=r"(sctlr));
-        sctlr &= ~1;
-        asm volatile ("msr sctlr_el2, %0\n\t"
-                      "isb\n\t"
-                      "mov x0, %1\n\t"
-                      "mov x1, xzr\n\t"
-                      "mov x2, xzr\n\t"
-                      "mov x3, xzr\n\t"
-                      "br %2"
-                      :: "r"(sctlr), "r"((uint64_t)p->dtb), "r"(kernel_entry)
-                      : "x0", "x1", "x2", "x3", "memory");
-    } else {
-        uint64_t sctlr;
-        asm volatile ("mrs %0, sctlr_el1" : "=r"(sctlr));
-        sctlr &= ~1;
-        asm volatile ("msr sctlr_el1, %0\n\t"
-                      "isb\n\t"
-                      "mov x0, %1\n\t"
-                      "mov x1, xzr\n\t"
-                      "mov x2, xzr\n\t"
-                      "mov x3, xzr\n\t"
-                      "br %2"
-                      :: "r"(sctlr), "r"((uint64_t)p->dtb), "r"(kernel_entry)
-                      : "x0", "x1", "x2", "x3", "memory");
-    }
+    uintptr_t image = (uintptr_t)p->kernel_base;
+    linux_aarch64_enter(
+        image, image + p->kernel_size, image + p->kernel_alloc_size, (uintptr_t)p->dtb
+    );
 #elif defined(__loongarch__)
     struct linux_header *header = p->kernel_base;
 
