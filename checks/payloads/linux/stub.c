@@ -223,6 +223,13 @@ static const uint8_t *efi_dtb;
 static void dump_efi(uint64_t systab) {
     const uint8_t *st = (const uint8_t *)(uintptr_t)systab;
     fact_hex("efi.signature", *(const uint64_t *)st);
+#if defined(__aarch64__)
+    const uint8_t *runtime = (const uint8_t *)(uintptr_t)*(const uint64_t *)(st + 88);
+    if (runtime != NULL) {
+        fact_hex("efi.runtime_signature", *(const uint64_t *)runtime);
+        fact_hex("efi.runtime_header_size", *(const uint32_t *)(runtime + 12));
+    }
+#endif
     uint64_t count = *(const uint64_t *)(st + 104);
     const uint8_t *tables = (const uint8_t *)(uintptr_t)*(const uint64_t *)(st + 112);
     fact_hex("efi.table_count", count);

@@ -65,6 +65,11 @@ def check_common(t, r, cmdline, modules):
         t.expect_eq(unescape(r['cmdline']), cmdline, 'command line in a1')
     t.check('efi.signature' in r and int(r['efi.signature'], 16) == 0x5453595320494249,
             'EFI system table reachable')
+    if arch == 'aarch64':
+        t.expect_eq(int(r['efi.runtime_signature'], 16), 0x56524553544e5552,
+                    'EFI runtime services table reachable')
+        t.check(int(r['efi.runtime_header_size'], 16) > 24,
+                'EFI runtime header covers service pointers')
     tables = r.multi.get('efi.table', [])
     if modules:
         image = initrd_image(modules)
@@ -134,6 +139,8 @@ def linux_aarch64_el2(t):
     r = stub_report(t, m)
     t.expect_eq(int(r['el'], 16), 2, 'entered at EL2')
     t.expect_eq(r['mmu'], '0x0', 'MMU off')
+    t.expect_eq(int(r['daif'], 16), 0x3c0, 'all exceptions masked')
+    t.expect_eq((r['x1'], r['x2'], r['x3']), ('0x0', '0x0', '0x0'), 'x1-x3 zero')
     check_common(t, r, 'x', [])
 
 
