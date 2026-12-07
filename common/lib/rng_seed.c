@@ -8,26 +8,13 @@
 #include <lib/libc.h>
 #include <lib/print.h>
 
-// Defined by Linux, not by the UEFI specification.
-#define RNG_SEED_TABLE_GUID \
-    { 0x1ce1e5bc, 0x7ceb, 0x42f2, { 0x81, 0xe5, 0x8a, 0xad, 0xf1, 0x80, 0xf5, 0x7b } }
 #define RNG_SEED_VAR_NAME L"RandomSeed"
-
-// Seed material past this many bytes goes unread.
-#define RNG_SEED_MAX ((size_t)1024)
 
 // 256 bits: the security level UEFI 2.11 section 37.5 requires of a DRBG
 // behind the RNG protocol. Ask for twice that, so that a raw source short of
 // full entropy still covers it.
 #define RNG_SEED_MIN_REQUEST ((size_t)32)
 #define RNG_SEED_REQUEST ((size_t)64)
-
-// UEFI is little-endian on every port (UEFI 2.11 section 1.9.1), so a native
-// store yields the little-endian count the table wants.
-struct rng_seed_table {
-    uint32_t size;
-    uint8_t seed[];
-};
 
 static void seed_wipe(void *buf, size_t size) {
     memset(buf, 0, size);

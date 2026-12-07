@@ -73,7 +73,19 @@ _Static_assert(sizeof(struct screen_info) == 0x40, "screen_info layout");
 noreturn void linux_load(char *config, char *cmdline);
 
 #if defined(UEFI)
+
+#define LINUX_EFI_TPM_EVENT_LOG_GUID \
+    { 0xb7799cb0, 0xeca2, 0x4943, { 0x96, 0x67, 0x1f, 0xae, 0x07, 0xb7, 0x47, 0xfa } }
+
+struct linux_efi_tpm_event_log {
+    uint32_t size;
+    uint32_t final_events_preboot_size;
+    uint8_t version;
+    uint8_t log[];
+} __attribute__((packed));
+
 void linux_install_efi_tpm_event_log(void);
+
 #endif
 
 #endif
