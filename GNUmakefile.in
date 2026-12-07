@@ -219,9 +219,12 @@ check-payloads:
 			$(if $(BUILD_UEFI_X86_64),uefi-x86-64) $(if $(BUILD_UEFI_AARCH64),uefi-aarch64) \
 			$(if $(BUILD_UEFI_RISCV64),uefi-riscv64) $(if $(BUILD_UEFI_LOONGARCH64),uefi-loongarch64))'
 
+# The bytecode caches go too, which Python leaves beside the checks when their
+# code is run other than through checks/run-checks.
 .PHONY: check-clean
 check-clean:
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))/checks-build' '$(call SHESCAPE,$(BUILDDIR))/checks-results'
+	find '$(call SHESCAPE,$(SRCDIR))/checks' -type d -name __pycache__ -prune -exec rm -rf {} +
 
 .INTERMEDIATE: edk2-ovmf-bins.tar.gz
 edk2-ovmf-bins.tar.gz:
@@ -443,13 +446,18 @@ dist:
 	cd '$(call SHESCAPE,$(BUILDDIR))' && rm "$(DIST_OUTPUT).tar"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)"
 
+# Out of tree, configure makes man/man1 for limine.1, while in tree it holds
+# the source of the page too, and stays.
 .PHONY: distclean
 distclean: clean
-	rm -rf .cache compile_commands.json edk2-ovmf-bins config.log config.status GNUmakefile config.h man/man1/limine.1
+	rm -rf .cache compile_commands.json edk2-ovmf-bins edk2-ovmf-bins.tar.gz config.log config.status GNUmakefile config.h man/man1/limine.1
+	rmdir -p man/man1 2>/dev/null || :
 
+# Out of tree, make dist leaves its archives in the build directory.
 .PHONY: maintainer-clean
 maintainer-clean: distclean
 	cd '$(call SHESCAPE,$(SRCDIR))' && rm -rf flanterm stbi-hardened common/lib/stb_image.h pdgzip common/compress/pdgzip.c common/compress/pdgzip.h libfdt freestanding-c-hdrs freestanding-lgrt common/freestanding-lgrt.s2.c limine-protocol picoefi configure timestamps build-aux *'~' autom4te.cache aclocal.m4 *.tar*
+	rm -f *.tar*
 
 .PHONY: common-uefi-x86-64
 common-uefi-x86-64:

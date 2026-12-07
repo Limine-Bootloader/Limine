@@ -1,5 +1,8 @@
 .DELETE_ON_ERROR:
 
+# What the targets below leave goes with make clean too.
+clean: test-clean
+
 .PHONY: test-clean
 test-clean:
 	$(MAKE) -C '$(call SHESCAPE,$(SRCDIR))/test' -f test.mk clean
