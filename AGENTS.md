@@ -52,6 +52,14 @@ Breaking any of these gets a contribution rejected.
    button, to these rules before committing it. Then check it with
    `python3 .github/scripts/check_commit_messages.py --message-file FILE`,
    or a branch with `--range trunk..HEAD`, as CI does for a pull request.
+7. **Submit nothing unreviewable.** Completely unreviewed and/or
+   fully-automated submissions are rejected, and so is a major feature, or
+   any other change of many, many lines, in a practically unreviewable form.
+   Split such work into separate, digestible pull requests, each targeting
+   one part of it (preferred), or at the very least into such separate
+   commits in one pull request (discouraged, but not banned). Commits that
+   mix it all together are rejected, even where the whole is technically one
+   logical change.
 
 ## Unsupported environments
 
