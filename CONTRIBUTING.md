@@ -8,31 +8,18 @@ read it carefully before submitting contributions.
 
 AI-assisted contributions are allowed, subject to the following:
 
-- **A human must be in the loop at all times.** AI tools may assist, but a
-  human contributor must drive the work, review and understand every generated
-  change, and take full responsibility for it. Do not submit code you have not
-  read and understood.
-- **The assistance must be disclosed, in exactly this form.** Every commit
-  produced with material AI help *must* carry this trailer, one for each model
-  used, among the trailers that end its message:
+- **A human must be in the loop at all times.** AI tools may assist and write
+  the code, but a human contributor must drive the work and take full
+  responsibility for it.
+- **AI assistance must be disclosed when asked about.** A contributor directly
+  asked about the AI assistance behind a contribution must disclose it.
+- **No AI trailers.** Do not add a trailer that credits, names, or links to an
+  AI assistant, such as `Assisted-by:`, a `Co-authored-by:` naming one, or a
+  `Session:` linking to its session, nor any other trailer that an AI tool,
+  or the instructions it runs under, adds by itself. Nor add a "Generated
+  with" line, or any other credit for an AI assistant.
 
-  ```
-  Assisted-by: AGENT_NAME:MODEL_VERSION
-  ```
-
-  `AGENT_NAME` is the AI tool or harness, as it names itself (e.g. `Claude`,
-  `Codex`, `Antigravity`). `MODEL_VERSION` is the model's exact identifier, as
-  its provider names it, all lowercase, including any numeric, snapshot, or
-  version suffix (e.g. `claude-opus-5-5`, `gpt-6-astra`, `gemini-4-argon`).
-  Do not shorten it to the model family (e.g. `claude-opus`), and do not add
-  anything that is not part of it, such as a reasoning effort (e.g. `-high`)
-  or a context size (e.g. `[1m]`). A commit missing the trailer, or carrying
-  it in any other form, is not merged.
-- Do not add `Co-authored-by:` trailers, "Generated with" lines, or any other
-  credit for the AI assistant. The `Assisted-by:` trailer already serves that
-  purpose.
-
-Unreviewed, bulk, or fully-automated submissions are not accepted.
+Completely unreviewed and/or fully-automated submissions are not accepted.
 
 ## C standard
 
@@ -358,15 +345,12 @@ CI checks the commits of each pull request against these rules with
 - One logical change per commit. No "and" commits - split unrelated changes
   apart.
 - A commit message is exactly this, the body and the blank line before it left
-  out unless one is earned (see below), and the trailer present on any commit
-  made with AI help (see AI-assisted contributions):
+  out unless one is earned (see below):
 
   ```
   <area>: <Summary>
 
   <body, of at most 3 lines>
-
-  Assisted-by: AGENT_NAME:MODEL_VERSION
   ```
 
 - `<area>` names what the change is about, all lowercase but for a file name

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check commit messages against the "Commit conventions" of CONTRIBUTING.md.
+"""Check commit messages against the rules CONTRIBUTING.md sets for them.
 
 --range BASE..HEAD checks each commit in that range but for merges, as CI
 does for a pull request, and --message-file FILE checks the one message in
@@ -41,17 +41,26 @@ SCOPED_TYPE = re.compile(r'[A-Za-z]+\([^)]*\)!?:')
 BANG_TYPE = re.compile(r'[A-Za-z0-9_./-]+!:')
 REVERT = re.compile(r'(Revert|Reapply) ".+"')
 TRAILER = re.compile(r'([A-Za-z][A-Za-z0-9-]*): (\S.*)')
-ASSISTED = re.compile(r'(?P<agent>[A-Za-z0-9](?:[A-Za-z0-9 ._+-]*[A-Za-z0-9])?):(?P<model>\S+)')
-MODEL = re.compile(r'[a-z0-9]+(?:[._-][a-z0-9]+)*')
-EFFORT = re.compile(r'-(minimal|low|medium|high|xhigh)$')
 GENERATED = re.compile(r'(?i)\bgenerated (with|by)\b.*\b(ai|antigravity|chatgpt|claude|codex'
                        r'|copilot|cursor|gemini|windsurf)\b')
+URL_HOST = re.compile(r'(?i)\bhttps?://([a-z0-9.-]+)')
 
-# How AI assistants name themselves as co-authors, where people do not.
-AI_DOMAINS = ('anthropic.com', 'cursor.com', 'openai.com')
+# How AI assistants name themselves as co-authors, where people do not, and
+# where their sessions are.
+AI_DOMAINS = ('anthropic.com', 'chatgpt.com', 'claude.ai', 'claude.com', 'cursor.com',
+              'gemini.google.com', 'openai.com')
 AI_FIRST_WORDS = {'antigravity', 'chatgpt', 'codex', 'copilot', 'cursor', 'gemini', 'windsurf'}
 AI_BOT = re.compile(r'(?i)(claude|codex|copilot|cursor|devin|gemini|jules|openhands)[\w-]*\[bot\]')
 CLAUDE = re.compile(r'(?i)claude(?: (?:code|fable|haiku|opus|sonnet)\b.*)?')
+
+# What AI tools put in a trailer's key, where the trailers people use have
+# none of it, and in its value, as AGENT_NAME:MODEL_VERSION.
+AI_KEY_WORDS = {
+    'agent', 'ai', 'antigravity', 'chatgpt', 'claude', 'codex', 'copilot', 'cursor', 'gemini',
+    'llm', 'session', 'windsurf'
+}
+AGENT_MODEL = re.compile(r'(?i)(antigravity|chatgpt|claude|codex|copilot|cursor|gemini|windsurf)'
+                         r'[\w .-]*:\S')
 
 WIDTH = 72
 
@@ -86,6 +95,23 @@ def credits_ai(author):
             or any(domain == d or domain.endswith('.' + d) for d in AI_DOMAINS)
             or any(word in AI_FIRST_WORDS for word in name.lower().split()[:1])
             or CLAUDE.fullmatch(name.strip()) is not None)
+
+
+def links_ai(text):
+    """Whether text links to an AI assistant, such as to one of its sessions."""
+    return any(host == d or host.endswith('.' + d)
+               for host in (h.lower() for h in URL_HOST.findall(text)) for d in AI_DOMAINS)
+
+
+def names_ai(key, value):
+    """Whether a trailer, or a line shaped like one, credits, names, or links
+    to an AI assistant. Only a value naming a person is read as a name, so that
+    a word like "cursor" elsewhere is no AI."""
+    return (key.lower() == 'assisted-by'
+            or not AI_KEY_WORDS.isdisjoint(key.lower().split('-'))
+            or AGENT_MODEL.match(value) is not None
+            or links_ai(value)
+            or ((key.lower().endswith('-by') or '<' in value) and credits_ai(value)))
 
 
 def check_area(area, names, errors):
@@ -151,24 +177,19 @@ def check_subject(subject, names, errors, warnings):
         errors.append(f'the summary is not in the imperative mood: `{word}`')
 
 
-def check_trailers(trailers, errors):
-    for key, value in trailers:
-        if key.lower() == 'assisted-by':
-            if key != 'Assisted-by':
-                errors.append(f'`{key}:` is spelt `Assisted-by:`')
-            m = ASSISTED.fullmatch(value)
-            if m is None:
-                errors.append(f'`Assisted-by: {value}` is not '
-                              '`Assisted-by: AGENT_NAME:MODEL_VERSION`')
-            elif MODEL.fullmatch(m.group('model')) is None:
-                errors.append(f'`{m.group("model")}` is not a model\'s exact identifier, in '
-                              'lowercase and with nothing added to it')
-            elif EFFORT.search(m.group('model')) is not None:
-                errors.append(f'`{m.group("model")}` carries a reasoning effort, which is no '
-                              'part of a model\'s identifier')
-        elif key.lower() == 'co-authored-by' and credits_ai(value):
-            errors.append(f'`{key}: {value}` credits an AI assistant, which only '
-                          '`Assisted-by:` does')
+def check_ai(lines, errors):
+    """No line but the subject credits, names, or links to an AI assistant,
+    whether among the trailers or misplaced in the body."""
+    if any(GENERATED.search(line) for line in lines):
+        errors.append('a "Generated with" line credits an AI assistant')
+    for line in lines[1:]:
+        if GENERATED.search(line):
+            continue
+        trailer = TRAILER.fullmatch(line)
+        if trailer is not None and names_ai(*trailer.groups()):
+            errors.append(f'`{line}` credits an AI assistant, as no trailer may')
+        elif links_ai(line):
+            errors.append(f'`{line}` links to an AI assistant')
 
 
 def check_message(text, names):
@@ -177,25 +198,19 @@ def check_message(text, names):
     warnings = []
     if text.strip() == '':
         return ['the message is empty'], warnings
-    lines, body, trailers = parse(text)
+    lines, body, _ = parse(text)
 
     check_subject(lines[0], names, errors, warnings)
     if len(lines) > 1 and lines[1] != '':
         errors.append('no blank line follows the subject')
     if len(body) > 3:
         errors.append(f'the body is {len(body)} lines long, past the 3 it may be')
-    if any(TRAILER.fullmatch(line) and line.lower().startswith('assisted-by:') for line in body):
-        errors.append('the `Assisted-by:` trailer is not in the last paragraph, among the '
-                      'trailers')
     if not all(line.isascii() for line in [lines[0]] + body):
         errors.append('the subject or body has a non-ASCII character')
-    if any(GENERATED.search(line) for line in lines):
-        errors.append('a "Generated with" line credits an AI assistant, which only '
-                      '`Assisted-by:` does')
+    check_ai(lines, errors)
     for line in body:
         if len(line) > WIDTH:
             warnings.append(f'a body line is {len(line)} columns long, past about {WIDTH}')
-    check_trailers(trailers, errors)
     return errors, warnings
 
 
@@ -251,8 +266,8 @@ def main():
 
     noun = 'commit message' if len(messages) == 1 else 'commit messages'
     if failed != 0:
-        print(f'\nFailed: {failed} of {len(messages)} {noun}. See "Commit conventions" in '
-              'CONTRIBUTING.md.')
+        print(f'\nFailed: {failed} of {len(messages)} {noun}. See "AI-assisted contributions" '
+              'and "Commit conventions" in CONTRIBUTING.md.')
         return 1
     print(f'Passed: {len(messages)} {noun}.')
     return 0
