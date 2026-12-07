@@ -310,6 +310,7 @@ void stub_main(void) {
     fact_hex("x3", stub_regs[3]);
     fact_hex("el", stub_regs[4] >> 2);
     fact_hex("mmu", stub_regs[5] & 1);
+    fact_hex("dcache", (stub_regs[5] >> 2) & 1);
     fact_hex("daif", stub_regs[6]);
     uint64_t dtb = stub_regs[0];
 #elif defined(__riscv)
