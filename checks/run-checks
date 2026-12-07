@@ -1,6 +1,12 @@
 import os
 import sys
 
+# Bytecode cached beside the checks would litter the source tree, so none is
+# written however the suite is run: here, in the workers, or in the Python
+# programs the checks run.
+sys.dont_write_bytecode = True
+os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from harness.runner import main
