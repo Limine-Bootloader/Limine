@@ -107,6 +107,7 @@ def linux_handoff(t):
         t.check(int(r['x0'], 16) != 0, 'x0 holds the device tree')
         t.expect_eq((r['x1'], r['x2'], r['x3']), ('0x0', '0x0', '0x0'), 'x1-x3 zero')
         t.expect_eq(r['mmu'], '0x0', 'MMU off')
+        t.expect_eq(r['dcache'], '0x0', 'data cache off')
         t.expect_eq(int(r['daif'], 16), 0x3c0, 'all exceptions masked')
         t.expect_eq(int(r['el'], 16), 1, 'entered at EL1')
         t.expect_eq(base % (2 << 20), 0, 'image 2MiB aligned (text_offset 0)')
@@ -134,11 +135,12 @@ def linux_no_modules(t):
 
 @check(ports=['uefi-aarch64'], tags=['linux'])
 def linux_aarch64_el2(t):
-    """Firmware at EL2: Linux is entered there, MMU off."""
+    """Firmware at EL2: Linux is entered there, MMU and data cache off."""
     m = boot_linux(t, 'x', machine_opts=['virtualization=on'], cpu='max')
     r = stub_report(t, m)
     t.expect_eq(int(r['el'], 16), 2, 'entered at EL2')
     t.expect_eq(r['mmu'], '0x0', 'MMU off')
+    t.expect_eq(r['dcache'], '0x0', 'data cache off')
     t.expect_eq(int(r['daif'], 16), 0x3c0, 'all exceptions masked')
     t.expect_eq((r['x1'], r['x2'], r['x3']), ('0x0', '0x0', '0x0'), 'x1-x3 zero')
     check_common(t, r, 'x', [])
