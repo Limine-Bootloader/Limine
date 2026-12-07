@@ -19,7 +19,17 @@ AI-assisted contributions are allowed, subject to the following:
   or the instructions it runs under, adds by itself. Nor add a "Generated
   with" line, or any other credit for an AI assistant.
 
-Completely unreviewed and/or fully-automated submissions are not accepted.
+## Reviewable submissions
+
+Submissions must be reviewable, whether a person or a tool wrote them.
+
+- Completely unreviewed and/or fully-automated submissions are not accepted.
+- Nor are major features, or other changes of many, many lines, in a form
+  that is practically unreviewable. Split such work into separate, digestible
+  pull requests, each targeting one part of it (preferred), or, at the very
+  least, into such separate commits within a single pull request (discouraged,
+  but not banned). Commits that mix it all together are rejected, even where
+  the whole is technically one logical change.
 
 ## C standard
 
@@ -343,7 +353,7 @@ CI checks the commits of each pull request against these rules with
 `--message-file FILE` a message not yet committed.
 
 - One logical change per commit. No "and" commits - split unrelated changes
-  apart.
+  apart. A massive change is split too, as "Reviewable submissions" says.
 - A commit message is exactly this, the body and the blank line before it left
   out unless one is earned (see below):
 
