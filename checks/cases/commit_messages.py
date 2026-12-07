@@ -6,20 +6,19 @@ from harness.api import check
 from harness.env import SRCDIR
 
 # .github/scripts/check_commit_messages.py, which CI runs on the commits of a
-# pull request, held to the "Commit conventions" of CONTRIBUTING.md.
+# pull request, held to the rules CONTRIBUTING.md sets for commit messages.
 
 CHECKER = os.path.join(SRCDIR, '.github', 'scripts', 'check_commit_messages.py')
 
-TRAILER = '\n\nAssisted-by: Claude:claude-opus-5-5\n'
+TRAILER = '\n\nSigned-off-by: A Person <person@example.org>\n'
 
 FOLLOW = [
     'lib/pe: Verify the image\'s hash before loading it\n',
     'lib/pe: Verify the image\'s hash before loading it' + TRAILER,
     'protos/linux: Stop claiming framebuffer quirks can be skipped\n\n'
     'The flag asserts screen_info was not filled from firmware data, so\n'
-    'Linux skips its DMI framebuffer fixups. Ours comes from GOP.\n\n'
-    'Assisted-by: Codex:gpt-6-astra\nSigned-off-by: A Person <person@example.org>\n',
-    'sys/smp, sys/lapic: Enable AMD 8-bit APIC IDs\n\nAssisted-by: Antigravity:gemini-4-argon\n',
+    'Linux skips its DMI framebuffer fixups. Ours comes from GOP.' + TRAILER,
+    'sys/smp, sys/lapic: Enable AMD 8-bit APIC IDs\n',
     'checks: Cover revoked certificates\n',
     'docs/CONFIG.md: Say that global options must precede the first entry\n',
     'build: bootstrap: Bump PicoEFI\n',
@@ -32,7 +31,12 @@ FOLLOW = [
     'This reverts commit 0123456789abcdef0123456789abcdef01234567.\n',
     'misc: Drop the space between defined and its parenthesis' + TRAILER
     + 'Co-authored-by: Jane Doe <jane@example.org>\n'
-    'Co-authored-by: Claude Dupont <claude@example.org>\n'
+    'Co-authored-by: Claude Dupont <claude@example.org>\n',
+    # People's trailers that only look like an AI's.
+    'lib/term: Keep the cursor where the terminal has it\n\n'
+    'Fixes: 0123456789ab ("lib/term: Make ConOut\'s cursor follow the terminal\'s")\n'
+    'Link: https://github.com/Limine-Bootloader/Limine/issues/723\n'
+    'Reported-by: Claude Dupont <claude@example.org>\n'
 ]
 
 BREAK = [
@@ -53,28 +57,34 @@ BREAK = [
     ('lib/pe: Verify the image\'s hash before loading it\nIt was not.\n', 'no blank line'),
     ('lib/pe: Verify the image\'s hash\n\nOne.\nTwo.\nThree.\nFour.' + TRAILER,
      'the body is 4 lines long'),
-    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Antigravity:gemini-4-argon-high\n',
-     'reasoning effort'),
-    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:claude-opus-5[1m]\n',
-     'exact identifier'),
-    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:Claude-Opus-5-5\n',
-     'exact identifier'),
-    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: claude-opus-5-5\n',
-     'AGENT_NAME:MODEL_VERSION'),
-    ('lib/pe: Verify the image\'s hash\n\nAssisted-By: Claude:claude-opus-5-5\n',
-     'spelt `Assisted-by:`'),
+    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:claude-opus-5-5\n',
+     'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nAssisted-By: Antigravity:gemini-4-argon\n',
+     'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash' + TRAILER
      + 'Co-authored-by: Claude <noreply@anthropic.com>\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash' + TRAILER
      + 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nCo-authored-by: copilot-swe-agent[bot] '
      '<198982749+Copilot@users.noreply.github.com>\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER
+     + 'Session: https://claude.ai/code/session_0123456789abcdef\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nClaude-Session-Id: 0123456789abcdef\n',
+     'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nAI-Assisted: yes\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nGenerated-by: Codex:gpt-6-astra\n',
+     'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nHelped-by: Claude\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nLink: https://chatgpt.com/share/0123456789abcdef\n',
+     'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nhttps://claude.ai/code/session_0123456789abcdef\n',
+     'links to an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:claude-opus-5-5' + TRAILER,
+     'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\n'
      '\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n',
      '"Generated with"'),
     ('lib/pe: Verify the image\'s hash — always\n', 'non-ASCII'),
-    ('lib/pe: Verify the image\'s hash' + TRAILER
-     + '\nSigned-off-by: A Person <person@example.org>\n', 'not in the last paragraph'),
     ('\n', 'empty')
 ]
 
