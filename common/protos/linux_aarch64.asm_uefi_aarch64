@@ -7,6 +7,25 @@
 linux_aarch64_enter:
     msr daifset, #0xf
 
+    // Once the MMU is off, this routine is fetched Write-Through (Arm ARM
+    // DDI 0487M.d, D8.2.12.1), but firmware wrote it through the data cache,
+    // which UEFI 2.11 section 2.3.6 has on. Accesses with mismatched
+    // attributes need it cleaned to the PoC first (B2.11).
+    mrs x4, ctr_el0
+    ubfx x5, x4, #16, #4
+    mov x6, #4
+    lsl x5, x6, x5
+    sub x6, x5, #1
+    adr x7, linux_aarch64_enter
+    bic x7, x7, x6
+    adr x8, .Lend
+.Lcode_line:
+    dc cvac, x7
+    add x7, x7, x5
+    cmp x7, x8
+    b.lo .Lcode_line
+    dsb sy
+
     // Disable the MMU and data cache before cleaning and invalidating the
     // kernel range so speculative fills cannot reload stale lines over MMU-off
     // writes. Keep everything register-only from here on.
@@ -76,4 +95,5 @@ linux_aarch64_enter:
     mov x2, xzr
     mov x3, xzr
     br x4
+.Lend:
 .size linux_aarch64_enter, . - linux_aarch64_enter
