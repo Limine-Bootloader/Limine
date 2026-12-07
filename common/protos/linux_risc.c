@@ -53,7 +53,8 @@ struct linux_header {
     uint64_t res2;
     uint64_t res3;
     uint64_t res4;
-    // The document's magic, named as on riscv so that verify_kernel() is shared.
+    // The document's magic, named as on riscv so that verify_kernel() is
+    // shared.
     uint32_t magic2;
     uint32_t res5;
 };
@@ -444,7 +445,8 @@ static void prepare_efi_tables(struct boot_param *p, char *config) {
         size_t buff_size = sizeof(struct linux_efi_boot_memmap) + descs_size;
 
         // Memory of this type is preserved until ACPI is enabled (UEFI 2.11
-        // section 7.2), so the kernel cannot hand it out before reading the map.
+        // section 7.2), so the kernel cannot hand it out before reading the
+        // map.
         ret = gBS->allocate_pool(EFI_ACPI_RECLAIM_MEMORY, buff_size, (void **)&p->memmap);
         if (ret != EFI_SUCCESS) {
             panic(true, "linux: failed to allocate UEFI memory map");
@@ -574,7 +576,10 @@ static void prepare_mmap(struct boot_param *p) {
 
 #if defined(__aarch64__)
 noreturn void linux_aarch64_enter(
-    uintptr_t image, uintptr_t file_end, uintptr_t alloc_end, uintptr_t dtb
+    uintptr_t image,
+    uintptr_t file_end,
+    uintptr_t alloc_end,
+    uintptr_t dtb
 );
 
 static void clean_range(const void *ptr, size_t len) {
@@ -597,7 +602,8 @@ static void clean_handoff_aarch64(const struct boot_param *p) {
     clean_range(p->initrd_table, sizeof(struct linux_efi_initrd));
     clean_range(gST, sizeof(struct efi_system_table));
 
-    // SetVirtualAddressMap() can update the table, and the map is an identity map.
+    // SetVirtualAddressMap() can update the table, and the map is an identity
+    // map.
     const struct efi_runtime_services *runtime = gST->runtime_services;
     if (runtime != NULL) {
         clean_range(runtime, runtime->hdr.header_size);
