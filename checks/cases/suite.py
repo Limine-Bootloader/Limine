@@ -1,13 +1,34 @@
 import os
 import signal
+import subprocess
+import sys
 import time
 
 from harness.api import check
+from harness.env import SRCDIR
 from harness.ports import ALL_PORTS
 from cases._common import boot_entry, entry, entry_selected, panics_in_turn
 from cases.menu import boot_menu, tree_menu, wait_menu
 
 # The suite's own workings.
+
+
+@check(ports=['bios'], tags=['suite'])
+def no_bytecode_cached(t):
+    """Run other than through make check, which tells Python not to, the suite
+    still caches no bytecode beside its sources."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ('PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX')}
+    checks = os.path.join(SRCDIR, 'checks')
+    start = time.time_ns()
+    res = subprocess.run([sys.executable, os.path.join(checks, 'run-checks'), '--builddir',
+                          t.env.builddir, '--list'], env=env, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.PIPE)
+    t.require(res.returncode == 0, f'run-checks --list fails: {res.stderr.decode()}')
+    written = sorted(os.path.relpath(os.path.join(d, f), checks) for d, _, files in os.walk(checks)
+                     for f in files if f.endswith('.pyc')
+                     and os.stat(os.path.join(d, f)).st_mtime_ns >= start)
+    t.expect_eq(written, [], 'bytecode written beside the checks')
 
 
 @check(ports=['bios'], tags=['suite'], timeout=120)
