@@ -51,6 +51,85 @@ static char *menu_branding = NULL;
 
 int current_keyboard_layout = KEYBOARD_LAYOUT_UNKNOWN;
 
+// Horizontal and vertical anchoring both reduce to start, center, or end.
+#define MENU_PLACEMENT_START 0
+#define MENU_PLACEMENT_CENTER 1
+#define MENU_PLACEMENT_END 2
+
+static int menu_anchor_h = MENU_PLACEMENT_CENTER;
+static int menu_anchor_v = MENU_PLACEMENT_CENTER;
+static int64_t menu_offset_x = 0;
+static int64_t menu_offset_y = 0;
+
+static int64_t parse_signed_dec(const char *str) {
+    bool neg = false;
+
+    if (*str == '-' || *str == '+') {
+        neg = *str == '-';
+        str++;
+    }
+
+    int64_t val = 0;
+
+    while (isdigit((unsigned char)*str)) {
+        if (val <= (INT64_MAX - 9) / 10) {
+            val = val * 10 + (*str - '0');
+        }
+        str++;
+    }
+
+    return neg ? -val : val;
+}
+
+// The offsets nudge every anchored row, so that the branding, help, comment,
+// and countdown rows travel with the menu instead of drifting away from it.
+static size_t anchored_x(size_t width) {
+    // A line as wide as the screen starts at its left edge, and a wider one
+    // loses its tail to the wrap; neither can afford a margin.
+    if (width >= terms[0]->cols) {
+        return 0;
+    }
+
+    size_t max_x = terms[0]->cols - width;
+    size_t x;
+
+    switch (menu_anchor_h) {
+        case MENU_PLACEMENT_START: {
+            x = 0;
+            break;
+        }
+        case MENU_PLACEMENT_END: {
+            x = max_x;
+            break;
+        }
+        default: {
+            x = max_x / 2;
+            break;
+        }
+    }
+
+    // Bound the nudge before adding it, so that a large value cannot overflow.
+    int64_t limit = (int64_t)max_x;
+    int64_t delta = menu_offset_x;
+
+    if (delta > limit) {
+        delta = limit;
+    } else if (delta < -limit) {
+        delta = -limit;
+    }
+
+    int64_t off = (int64_t)x + delta;
+
+    if (off < 0) {
+        off = 0;
+    }
+    if (off > limit) {
+        off = limit;
+    }
+
+    return (size_t)off;
+}
+
 static void keyboard_layout_init(void) {
     char *layout = config_get_value(NULL, 0, "keyboard_layout");
     if (layout != NULL && strcasecmp(layout, "dvorak") == 0) {
@@ -229,7 +308,7 @@ static void print_secondary_help(size_t row, bool firmware_setup, bool uefi_shel
         }
     }
 
-    set_cursor_pos_helper((terms[0]->cols > len) ? (terms[0]->cols - len) / 2 : 0, row);
+    set_cursor_pos_helper(anchored_x(len), row);
 
     bool need_separator = false;
     if (firmware_setup) {
@@ -243,10 +322,103 @@ static void print_secondary_help(size_t row, bool firmware_setup, bool uefi_shel
     }
 }
 
+struct cell_interval {
+    uint32_t first;
+    uint32_t last;
+};
+
+// Unicode 17.0.0 East_Asian_Width W and F, the codepoints the terminal draws
+// two cells wide: a replacement glyph and a space. Taken from the same table
+// Flanterm uses, so a label is measured the width it is drawn.
+static const struct cell_interval wide_cells[] = {
+    { 0x1100, 0x115F }, { 0x231A, 0x231B }, { 0x2329, 0x232A },
+    { 0x23E9, 0x23EC }, { 0x23F0, 0x23F0 }, { 0x23F3, 0x23F3 },
+    { 0x25FD, 0x25FE }, { 0x2614, 0x2615 }, { 0x2630, 0x2637 },
+    { 0x2648, 0x2653 }, { 0x267F, 0x267F }, { 0x268A, 0x268F },
+    { 0x2693, 0x2693 }, { 0x26A1, 0x26A1 }, { 0x26AA, 0x26AB },
+    { 0x26BD, 0x26BE }, { 0x26C4, 0x26C5 }, { 0x26CE, 0x26CE },
+    { 0x26D4, 0x26D4 }, { 0x26EA, 0x26EA }, { 0x26F2, 0x26F3 },
+    { 0x26F5, 0x26F5 }, { 0x26FA, 0x26FA }, { 0x26FD, 0x26FD },
+    { 0x2705, 0x2705 }, { 0x270A, 0x270B }, { 0x2728, 0x2728 },
+    { 0x274C, 0x274C }, { 0x274E, 0x274E }, { 0x2753, 0x2755 },
+    { 0x2757, 0x2757 }, { 0x2795, 0x2797 }, { 0x27B0, 0x27B0 },
+    { 0x27BF, 0x27BF }, { 0x2B1B, 0x2B1C }, { 0x2B50, 0x2B50 },
+    { 0x2B55, 0x2B55 }, { 0x2E80, 0x2E99 }, { 0x2E9B, 0x2EF3 },
+    { 0x2F00, 0x2FD5 }, { 0x2FF0, 0x303E }, { 0x3041, 0x3096 },
+    { 0x3099, 0x30FF }, { 0x3105, 0x312F }, { 0x3131, 0x318E },
+    { 0x3190, 0x31E5 }, { 0x31EF, 0x321E }, { 0x3220, 0x3247 },
+    { 0x3250, 0xA48C }, { 0xA490, 0xA4C6 }, { 0xA960, 0xA97C },
+    { 0xAC00, 0xD7A3 }, { 0xF900, 0xFAFF }, { 0xFE10, 0xFE19 },
+    { 0xFE30, 0xFE52 }, { 0xFE54, 0xFE66 }, { 0xFE68, 0xFE6B },
+    { 0xFF01, 0xFF60 }, { 0xFFE0, 0xFFE6 },
+    { 0x16FE0, 0x16FE4 }, { 0x16FF0, 0x16FF6 },
+    { 0x17000, 0x18CD5 }, { 0x18CFF, 0x18D1E }, { 0x18D80, 0x18DF2 },
+    { 0x1AFF0, 0x1AFF3 }, { 0x1AFF5, 0x1AFFB },
+    { 0x1AFFD, 0x1AFFE }, { 0x1B000, 0x1B122 }, { 0x1B132, 0x1B132 },
+    { 0x1B150, 0x1B152 }, { 0x1B155, 0x1B155 }, { 0x1B164, 0x1B167 },
+    { 0x1B170, 0x1B2FB }, { 0x1D300, 0x1D356 }, { 0x1D360, 0x1D376 },
+    { 0x1F004, 0x1F004 }, { 0x1F0CF, 0x1F0CF }, { 0x1F18E, 0x1F18E },
+    { 0x1F191, 0x1F19A }, { 0x1F200, 0x1F202 }, { 0x1F210, 0x1F23B },
+    { 0x1F240, 0x1F248 }, { 0x1F250, 0x1F251 }, { 0x1F260, 0x1F265 },
+    { 0x1F300, 0x1F320 }, { 0x1F32D, 0x1F335 }, { 0x1F337, 0x1F37C },
+    { 0x1F37E, 0x1F393 }, { 0x1F3A0, 0x1F3CA }, { 0x1F3CF, 0x1F3D3 },
+    { 0x1F3E0, 0x1F3F0 }, { 0x1F3F4, 0x1F3F4 }, { 0x1F3F8, 0x1F43E },
+    { 0x1F440, 0x1F440 }, { 0x1F442, 0x1F4FC }, { 0x1F4FF, 0x1F53D },
+    { 0x1F54B, 0x1F54E }, { 0x1F550, 0x1F567 }, { 0x1F57A, 0x1F57A },
+    { 0x1F595, 0x1F596 }, { 0x1F5A4, 0x1F5A4 }, { 0x1F5FB, 0x1F64F },
+    { 0x1F680, 0x1F6C5 }, { 0x1F6CC, 0x1F6CC }, { 0x1F6D0, 0x1F6D2 },
+    { 0x1F6D5, 0x1F6D8 }, { 0x1F6DC, 0x1F6DF }, { 0x1F6EB, 0x1F6EC },
+    { 0x1F6F4, 0x1F6FC }, { 0x1F7E0, 0x1F7EB }, { 0x1F7F0, 0x1F7F0 },
+    { 0x1F90C, 0x1F93A }, { 0x1F93C, 0x1F945 }, { 0x1F947, 0x1F9FF },
+    { 0x1FA70, 0x1FA7C }, { 0x1FA80, 0x1FA8A }, { 0x1FA8E, 0x1FAC6 },
+    { 0x1FAC8, 0x1FAC8 }, { 0x1FACD, 0x1FADC }, { 0x1FADF, 0x1FAEA },
+    { 0x1FAEF, 0x1FAF8 }, { 0x20000, 0x2FFFD }, { 0x30000, 0x3FFFD }
+};
+
+// Whether the intervals above cover cp.
+static bool is_wide_cell(uint32_t cp) {
+    size_t lo = 0;
+    size_t hi = sizeof(wide_cells) / sizeof(wide_cells[0]) - 1;
+
+    if (cp < wide_cells[0].first || cp > wide_cells[hi].last) {
+        return false;
+    }
+
+    while (lo <= hi) {
+        size_t mid = lo + (hi - lo) / 2;
+
+        if (cp < wide_cells[mid].first) {
+            hi = mid - 1;
+        } else if (cp > wide_cells[mid].last) {
+            lo = mid + 1;
+        } else {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The codepoint len bytes at p encode.
+static uint32_t decode_codepoint(const uint8_t *p, size_t len) {
+    uint32_t cp;
+
+    if (len == 1) {
+        return p[0];
+    }
+
+    cp = p[0] & (0xff >> (len + 1));
+    for (size_t i = 1; i < len; i++) {
+        cp = (cp << 6) | (p[i] & 0x3f);
+    }
+
+    return cp;
+}
+
 // The cells s takes on the terminal: none for an escape sequence or a control
-// character, and one per character however many bytes UTF-8 gives it. *keep
-// gets the length of the leading part that takes the most cells up to max,
-// ending right after its last character.
+// character, and one or two per character however many bytes UTF-8 gives it.
+// *keep gets the length of the leading part that takes the most cells up to
+// max, ending right after its last character.
 static size_t display_width(const char *s, size_t max, size_t *keep) {
     const uint8_t *p = (const uint8_t *)s;
     size_t width = 0;
@@ -277,10 +449,11 @@ static size_t display_width(const char *s, size_t max, size_t *keep) {
             continue;
         }
 
+        size_t start = i - 1;
         while ((p[i] & 0xc0) == 0x80) {
             i++;
         }
-        width++;
+        width += is_wide_cell(decode_codepoint(&p[start], i - start)) ? 2 : 1;
         if (width <= max) {
             *keep = i;
         }
@@ -296,10 +469,11 @@ static void print_branding(void) {
     size_t keep;
     size_t width = display_width(menu_branding, max_width > 3 ? max_width - 3 : 0, &keep);
     if (width <= max_width) {
-        set_cursor_pos_helper((terms[0]->cols - width) / 2, y);
+        set_cursor_pos_helper(anchored_x(width), y);
         print("%s%s\e[0m", menu_branding_colour, menu_branding);
     } else {
-        set_cursor_pos_helper(1, y);
+        // keep counts bytes, not cells; a truncated line is max_width wide.
+        set_cursor_pos_helper(anchored_x(max_width), y);
         print("%s%S...\e[0m", menu_branding_colour, menu_branding, keep);
     }
 }
@@ -1668,10 +1842,10 @@ static void print_entry_comment(const struct menu_entry *entry, size_t row) {
     size_t width = display_width(comment, max_width > 3 ? max_width - 3 : 0, &keep);
     FOR_TERM(TERM->scroll_enabled = false);
     if (width <= max_width) {
-        set_cursor_pos_helper((terms[0]->cols - width) / 2, row);
+        set_cursor_pos_helper(anchored_x(width), row);
         print("\e[36m%s\e[0m", comment);
     } else {
-        set_cursor_pos_helper(1, row);
+        set_cursor_pos_helper(anchored_x(max_width), row);
         print("\e[36m%S...\e[0m", comment, keep);
     }
     FOR_TERM(TERM->scroll_enabled = true);
@@ -1832,6 +2006,50 @@ noreturn void _menu(bool first_run) {
     char *help_hidden_str = config_get_value(NULL, 0, "INTERFACE_HELP_HIDDEN");
     if (help_hidden_str != NULL) {
         help_hidden = strcmp(help_hidden_str, "yes") == 0;
+    }
+
+    char *anchor_str = config_get_value(NULL, 0, "INTERFACE_ANCHOR");
+    if (anchor_str != NULL) {
+        const char *p = anchor_str;
+
+        // The horizontal and vertical parts may come in either order.
+        while (*p != 0) {
+            while (*p == '_' || *p == ',' || *p == ' ') {
+                p++;
+            }
+
+            const char *token = p;
+
+            while (*p != 0 && *p != '_' && *p != ',' && *p != ' ') {
+                p++;
+            }
+
+            size_t token_len = (size_t)(p - token);
+
+            if (token_len == 4 && !strncasecmp(token, "left", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_START;
+            } else if (token_len == 5 && !strncasecmp(token, "right", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_END;
+            } else if (token_len == 6 && !strncasecmp(token, "center", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_CENTER;
+            } else if (token_len == 3 && !strncasecmp(token, "top", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_START;
+            } else if (token_len == 6 && !strncasecmp(token, "middle", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_CENTER;
+            } else if (token_len == 6 && !strncasecmp(token, "bottom", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_END;
+            }
+        }
+    }
+
+    char *offset_x_str = config_get_value(NULL, 0, "INTERFACE_OFFSET_X");
+    if (offset_x_str != NULL) {
+        menu_offset_x = parse_signed_dec(offset_x_str);
+    }
+
+    char *offset_y_str = config_get_value(NULL, 0, "INTERFACE_OFFSET_Y");
+    if (offset_y_str != NULL) {
+        menu_offset_y = parse_signed_dec(offset_y_str);
     }
 
     uint32_t help_rgb = 0x00aa00;
@@ -2143,7 +2361,7 @@ refresh:
         } else {
             msg = "[config file not found]";
         }
-        set_cursor_pos_helper((terms[0]->cols - strlen(msg)) / 2, (terms[0]->rows - 1) / 2);
+        set_cursor_pos_helper(anchored_x(strlen(msg)), (terms[0]->rows - 1) / 2);
         print("%s\n", msg);
     }
 
@@ -2152,7 +2370,7 @@ refresh:
                              &selected_menu_entry, &max_tree_len, &max_tree_height);
 
     if (max_entries != 0) {
-        size_t tree_prefix_len = (terms[0]->cols > max_tree_len + 3) ? (terms[0]->cols - max_tree_len - 3) / 2 : 1;
+        size_t tree_prefix_len = anchored_x(max_tree_len + 3);
         char *tree_prefix = ext_mem_alloc(tree_prefix_len + 1);
         memset(tree_prefix, ' ', tree_prefix_len);
 
@@ -2160,9 +2378,67 @@ refresh:
             max_tree_height = terms[0]->rows - 8 - header_offset;
         }
 
-        size_t tree_start = (terms[0]->rows - max_tree_height) / 2;
-        if (tree_start < 4 + header_offset) {
-            tree_start = 4 + header_offset;
+        size_t min_tree_start = 4 + header_offset;
+        size_t max_tree_start = min_tree_start;
+
+        // Leave the comment and countdown rows below the menu alone.
+        if (terms[0]->rows > 3 + max_tree_height) {
+            max_tree_start = terms[0]->rows - 3 - max_tree_height;
+        }
+
+        size_t tree_start;
+
+        switch (menu_anchor_v) {
+            case MENU_PLACEMENT_START: {
+                tree_start = min_tree_start;
+                break;
+            }
+            case MENU_PLACEMENT_END: {
+                tree_start = max_tree_start;
+                break;
+            }
+            default: {
+                tree_start = (terms[0]->rows - max_tree_height) / 2;
+                break;
+            }
+        }
+
+        // Where the anchor actually puts the menu; the offset is measured from
+        // that row, so that it cannot be swallowed by the clamp below.
+        if (tree_start < min_tree_start) {
+            tree_start = min_tree_start;
+        }
+        if (tree_start > max_tree_start) {
+            tree_start = max_tree_start;
+        }
+
+        int64_t lo = (int64_t)min_tree_start;
+        int64_t hi = (int64_t)max_tree_start;
+        int64_t delta = menu_offset_y;
+
+        // Bound the nudge before adding it, so that a large value cannot overflow.
+        if (delta > hi) {
+            delta = hi;
+        } else if (delta < -hi) {
+            delta = -hi;
+        }
+
+        int64_t off = (int64_t)tree_start + delta;
+
+        if (off < lo) {
+            off = lo;
+        }
+        if (off > hi) {
+            off = hi;
+        }
+        tree_start = (size_t)off;
+
+        // A scrolling list keeps a row of its own for the down arrow, so that the
+        // arrow cannot overwrite the last entry.
+        if (max_entries > terms[0]->rows - 8 - header_offset
+            && terms[0]->rows - 5 >= min_tree_start + max_tree_height - 1
+            && tree_start + max_tree_height - 1 > terms[0]->rows - 5) {
+            tree_start = terms[0]->rows - 4 - max_tree_height;
         }
         tree_row_start = tree_start;
         set_cursor_pos_helper(0, tree_start);
@@ -2179,12 +2455,12 @@ refresh:
 
         if (max_entries != 0) {
             if (tree_offset > 0) {
-                set_cursor_pos_helper((terms[0]->cols - 3) / 2, 3 + header_offset);
+                set_cursor_pos_helper(anchored_x(3), 3 + header_offset);
                 print(SERIAL_CONSOLE ? "^^^" : "↑↑↑");
             }
 
             if (tree_offset + (terms[0]->rows - 8 - header_offset) < max_entries) {
-                set_cursor_pos_helper((terms[0]->cols - 3) / 2, terms[0]->rows - 4);
+                set_cursor_pos_helper(anchored_x(3), terms[0]->rows - 4);
                 print(SERIAL_CONSOLE ? "vvv" : "↓↓↓");
             }
         }
@@ -2194,18 +2470,18 @@ refresh:
                 size_t primary_row = 1 + header_offset - (has_secondary_help ? 2 : 0);
                 if (selected_menu_entry->sub == NULL) {
                     if (editor_enabled) {
-                        set_cursor_pos_helper((terms[0]->cols - 37) / 2, primary_row);
+                        set_cursor_pos_helper(anchored_x(37), primary_row);
                         print("%sARROWS\e[0m Select    %sENTER\e[0m Boot    %sE\e[0m Edit",
                               interface_help_colour, interface_help_colour, interface_help_colour);
                     } else {
-                        set_cursor_pos_helper((terms[0]->cols - 27) / 2, primary_row);
+                        set_cursor_pos_helper(anchored_x(27), primary_row);
                         print("%sARROWS\e[0m Select    %sENTER\e[0m Boot",
                               interface_help_colour, interface_help_colour);
                     }
                 } else {
                     const char *action = selected_menu_entry->expanded ? "Collapse" : "Expand";
                     size_t len = 23 + strlen(action);
-                    set_cursor_pos_helper((terms[0]->cols - len) / 2, primary_row);
+                    set_cursor_pos_helper(anchored_x(len), primary_row);
                     print("%sARROWS\e[0m Select    %sENTER\e[0m %s",
                           interface_help_colour, interface_help_colour, action);
                 }
@@ -2236,7 +2512,7 @@ refresh:
             size_t timeout_len = format_timeout_ms(timeout_buf, timeout_ms);
             size_t msg_len = 28 + timeout_len;
             mouse_erase_pointer();
-            set_cursor_pos_helper((terms[0]->cols - msg_len) / 2, terms[0]->rows - 2);
+            set_cursor_pos_helper(anchored_x(msg_len), terms[0]->rows - 2);
             FOR_TERM(TERM->scroll_enabled = false);
             print("\e[2K%sBooting automatically in %s%s%s...\e[0m",
                   interface_help_colour, interface_help_colour_bright, timeout_buf, interface_help_colour);
@@ -2252,6 +2528,10 @@ refresh:
                 skip_timeout = true;
                 mouse_erase_pointer();
                 if (!quiet) {
+                    // Erase the message row itself: the countdown can end on the
+                    // last column, where the console has already moved the
+                    // cursor to the row below.
+                    set_cursor_pos_helper(0, terms[0]->rows - 2);
                     print("\e[2K");
                     FOR_TERM(TERM->double_buffer_flush(TERM));
                 }
