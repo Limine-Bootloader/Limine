@@ -1,5 +1,7 @@
 from harness.api import check
-from harness.ports import ALL_PORTS
+from harness.media import HostFile
+from harness.ports import ALL_PORTS, UEFI_PORTS
+from harness.screen import Font
 from cases._common import screen_text
 from cases.menu import boot_menu, booted_cmdline, menu_entry, tree_menu, wait_menu
 from cases.mouse import Pointer, default_mouse
@@ -85,6 +87,33 @@ def menu_placement_anchor_forms(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_align(t):
+    """interface_align lines the entries up against each other: left, center,
+    or right, and right mirrors the tree decorations so they branch outwards."""
+    def run(value=None):
+        extra = 'interface_anchor: left_top\n'
+        if value is not None:
+            extra += f'interface_align: {value}\n'
+        return require_block(t, boot_menu(t, placement_menu(extra)), str(value))
+
+    scr, left = run()
+    starts = [s[0] for s in entry_spans(scr)]
+    t.expect_eq(len(set(starts)), 1, '[intent] left (the default) starts every line at the same column')
+
+    scr, center = run('center')
+    mids = [(s[0] + s[1]) // 2 for s in entry_spans(scr)]
+    t.check(max(mids) - min(mids) <= 1, f'center puts every line at the same middle ({mids})')
+
+    scr, right = run('right')
+    ends = [s[1] for s in entry_spans(scr)]
+    t.check(max(ends) - min(ends) <= 1, f'right ends every line at the same column ({ends})')
+
+    text = screen_text(scr)
+    t.check('├' not in text and '└' not in text, '[intent] right aligned lines do not branch to the left')
+    t.check('┤' in text or '┘' in text or '<--' in text, '[intent] right aligned lines keep the branch on the right')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_placement_offsets(t):
     """interface_offset_x and interface_offset_y nudge the text block by that
     many cells, negative included, and stop at the edges of the screen."""
@@ -162,6 +191,84 @@ def menu_placement_scrolling_arrow(t):
     t.check(rows and rows[-1] < arrow[0], f'the last entry sits above the arrow ({rows[-1]} < {arrow[0]})')
 
 
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_long_label(t):
+    """A long label is cut to the row, so that every entry keeps the one row the
+    mouse hit test counts on: a click still boots the entry under it."""
+    mouse = default_mouse(t)
+
+    for align in ('center', 'right'):
+        m = boot_menu(t, label_menu(f'interface_anchor: left_top\ninterface_align: {align}\n'), mouse=mouse)
+        scr = wait_menu(t, m)
+        rows = [scr.find_one(f' {name} ')[1] for name in ('First', 'Shrt')]
+        t.expect_eq(rows[1] - rows[0], 2, f'{align}: three entries take three rows, none wrapped')
+
+        p = Pointer(t, m, scr, mouse)
+        p.park(p.point_at(scr, 'Shrt'))
+        p.point_at(scr, 'Shrt')
+        m.mouse_click()
+        t.expect_eq(booted_cmdline(t, m), 'shrt', f'{align}: the click booted the entry under it')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_utf8_align(t):
+    """Names are measured in cells, so a name with multi-byte characters ends
+    where an ASCII one of the same cell count ends."""
+    menu = ('timeout: no\ninterface_anchor: left_top\ninterface_align: right\n'
+            + menu_entry(1, 'Été', 'ete')
+            + menu_entry(1, 'ABC', 'abc'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ete = scr.find_one(' Été ')
+    abc = scr.find_one(' ABC ')
+    t.expect_eq(ete[0] + len(' Été '), abc[0] + len(' ABC '), '[intent] Été ends where ABC ends')
+    t.expect_eq(abc[1] - ete[1], 1, 'the two entries take one row each')
+
+
+# A label of East Asian wide characters: each one is drawn two cells wide, so
+# the label is twice as wide as its character count says.
+WIDE_LABEL = '界' * 80
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_wide_label(t):
+    """[intent] A double-width character takes two cells, so a label made of them
+    is cut to the row like any other, and the entries below keep the rows the
+    mouse hit test counts on: a click still boots the entry under it."""
+    mouse = default_mouse(t)
+    menu = ('timeout: no\ninterface_anchor: left_top\n'
+            + menu_entry(1, 'First', 'first')
+            + menu_entry(1, WIDE_LABEL, 'wide')
+            + menu_entry(1, 'Shrt', 'shrt')
+            + menu_entry(1, 'Second', 'second'))
+    m = boot_menu(t, menu, mouse=mouse)
+    scr = wait_menu(t, m)
+    rows = [scr.find_one(f' {name} ')[1] for name in ('First', 'Shrt', 'Second')]
+    t.expect_eq([rows[1] - rows[0], rows[2] - rows[1]], [2, 1],
+                'the four entries take four rows, none wrapped onto a second')
+
+    p = Pointer(t, m, scr, mouse)
+    p.park(p.point_at(scr, 'Shrt'))
+    p.point_at(scr, 'Shrt')
+    m.mouse_click()
+    t.expect_eq(booted_cmdline(t, m), 'shrt', 'the click booted the entry under it')
+    m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_align_right_top(t):
+    """[intent] Under a right_top anchor, right alignment pads a short line out to
+    the widest one, so that every row ends in the same column and none is left
+    short by the decorations it happens to carry."""
+    menu = ('timeout: no\ninterface_anchor: right_top\ninterface_align: right\n'
+            + menu_entry(1, 'ABCDEFGHI', 'long')
+            + menu_entry(1, 'Short', 'short'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ends = [s[1] for s in entry_spans(scr, ('ABCDEFGHI', 'Short'))]
+    t.expect_eq(ends[0], ends[1], 'right_top: the short and the long row end in the same column')
+    t.check(ends[0] >= scr.cols - 12, f'right_top: the rows end at the right edge ({ends[0]} of {scr.cols})')
+
+
 # The countdown is drawn by the same anchor, and on the text mode console the
 # cursor moves on when the row is full, so that an erase takes the wrong line.
 # It is the last thing the menu draws: only the screen can say whether it went.
@@ -188,6 +295,7 @@ def menu_placement_countdown_erase(t):
     t.check(scr.row_text(rows[0]).strip() == '',
             f'the countdown row is blank: {scr.row_text(rows[0])!r}')
 
+
 # 24 entries on a 37 row screen, with a branding line and the firmware actions
 # above them, leave the menu no room to be centered anywhere but the top.
 ENTRIES_24 = ''.join(menu_entry(1, f'Entry{i:02d}', f'e{i}') for i in range(24))
@@ -213,16 +321,128 @@ def menu_placement_offset_from_anchor(t):
 
 @check(ports=ALL_PORTS, tags=['menu'])
 def menu_placement_full_width_row(t):
-    """[intent] A menu too wide for the screen keeps no margin: its rows start in
-    the first column and are cut to the last one, so that they cannot wrap."""
+    """[intent] A menu too wide for the screen keeps its one-cell margin and is
+    cut to the last column, so that its rows cannot wrap."""
     menu = ('timeout: no\ninterface_resolution: 640x480\nterm_margin: 0\ninterface_anchor: left_top\n'
             + menu_entry(1, 'First', 'first')
             + menu_entry(1, LONG_LABEL, 'long')
             + menu_entry(1, 'Shrt', 'shrt'))
     scr = wait_menu(t, boot_menu(t, menu))
     left, top = scr.find_one(' First ')
-    t.expect_eq(left, 3, '[intent] the block starts in the first column, past the three decoration cells')
+    t.expect_eq(left, 4, '[intent] the block keeps its one-cell margin, past the three decoration cells')
     t.expect_eq(scr.find_one(' Shrt ')[1], top + 2, 'the three entries take three rows, none wrapped')
     long_row = scr.row_text(top + 1)
     t.check(long_row.rstrip().endswith('...'), f'the long label is cut: {long_row.rstrip()[-12:]!r}')
     t.check(len(long_row.rstrip()) >= scr.cols - 2, f'the cut row reaches the right edge ({len(long_row.rstrip())} of {scr.cols})')
+
+
+def click_below_label(t, label, globals_='', firmware=False):
+    mouse = default_mouse(t)
+    menu = ('timeout: no\n' + globals_
+            + menu_entry(1, 'First', 'first')
+            + menu_entry(1, label, 'long')
+            + menu_entry(1, 'Short', 'short')
+            + menu_entry(1, 'Second', 'second'))
+    m = boot_menu(t, menu, mouse=mouse)
+    scr = t.wait_text(m, 'ARROWS', firmware=firmware)
+    rows = [scr.find_one(f' {name} ')[1] for name in ('First', 'Short', 'Second')]
+    t.expect_eq([rows[1] - rows[0], rows[2] - rows[1]], [2, 1],
+                '[intent] four entries occupy four consecutive rows')
+    p = Pointer(t, m, scr, mouse)
+    if firmware:
+        # Limine's fallback terminal is 80x24, even when the firmware's
+        # framebuffer and the screenshot decoder expose a larger grid.
+        p.cols, p.rows = 80, 24
+    p.park(p.point_at(scr, 'Short'))
+    p.point_at(scr, 'Short')
+    m.mouse_click()
+    t.expect_eq(booted_cmdline(t, m), 'short', 'clicking Short boots Short, not Second')
+    m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=['menu'])
+def menu_placement_text_console_rows(t):
+    """[intent] Filling the last console column, whether by fitting or clipping
+    a label, keeps the next entry on the next row, not two rows down."""
+    for length in (75, 76):
+        click_below_label(t, 'A' * length, 'graphics: no\n', firmware=True)
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_tab_label(t):
+    """[intent] A tab advances from the label's actual column to the next tab
+    stop, and clipping it keeps the mouse hit test on the rendered rows."""
+    click_below_label(t, 'A\t' + 'Z' * 56, 'interface_resolution: 640x480\n')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_combining_align(t):
+    """[intent] A combining accent takes no cells, so it does not change the
+    right edge of the row containing it."""
+    menu = ('timeout: no\ninterface_anchor: right_top\ninterface_align: right\n'
+            + menu_entry(1, 'Cafe\u0301', 'cafe')
+            + menu_entry(1, 'Test', 'test'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    cafe = scr.find_one(' Cafe ')
+    test = scr.find_one(' Test ')
+    t.expect_eq(cafe[0], test[0], 'the four-cell names end in the same column')
+    t.expect_eq(test[1] - cafe[1], 1, 'the names occupy consecutive rows')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_wide_ellipsis(t):
+    """[intent] A wide glyph that cannot fit before an ellipsis leaves padding,
+    so that the ellipsis ends where a clipped ASCII label's does."""
+    menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_align: right\n'
+            + menu_entry(1, WIDE_LABEL, 'wide')
+            + menu_entry(1, 'A' * 80, 'ascii'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ends = scr.find('...')
+    t.require(len(ends) == 2, 'both labels end in an ellipsis')
+    t.expect_eq(ends[0][0], ends[1][0], 'both ellipses end in the same column')
+    t.expect_eq(ends[1][1] - ends[0][1], 1, 'the clipped rows stay consecutive')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_near_width_offset(t):
+    """[intent] Decorations are included once in the width, leaving room for a
+    small X offset when the rendered row is narrower than the screen."""
+    name = 'A' * 63
+
+    def position(offset):
+        menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_anchor: left_top\n'
+                f'interface_offset_x: {offset}\n' + menu_entry(1, name, 'long'))
+        scr = wait_menu(t, boot_menu(t, menu))
+        t.expect_eq(scr.cols, 71, 'the test exercises a 71-column screen')
+        return scr.find_one(name)[0]
+
+    t.expect_eq(position(1), position(0) + 1, 'one free column permits a one-cell offset')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_default_margin(t):
+    """[intent] An overlong expanded tree retains its default one-cell margin."""
+    menu = ('timeout: no\ninterface_resolution: 640x480\n'
+            + menu_entry(1, '+Dir')
+            + menu_entry(2, 'A' * 95, 'long')
+            + menu_entry(1, 'Short', 'short'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    t.expect_eq(scr.find_one('[-]')[0], 1, 'the default tree keeps its left margin')
+    directory_row = scr.find_one('[-]')[1]
+    t.expect_eq(scr.find_one(' Short ')[1], directory_row + 2, 'the child stays on one row')
+
+
+@check(ports=UEFI_PORTS, tags=['menu'])
+def menu_placement_exact_help_row(t):
+    """[intent] A help line exactly as wide as the console occupies one row,
+    starting in column zero without dropping its last character."""
+    from cases.uefi import probe_file
+
+    menu = ('timeout: no\ninterface_resolution: 640x480\nterm_font_spacing: 5\n'
+            + menu_entry(1, 'Only', 'only'))
+    m = boot_menu(t, menu, files={'/' + t.port.shell_name: HostFile(probe_file(t))})
+    scr = t.wait_text(m, 'ARROWS', font=Font(spacing=5))
+    help_text = 'S Firmware Setup    U UEFI Shell    B Blank Entry'
+    t.expect_eq(scr.cols, 49, 'the console is 49 columns wide')
+    t.require(scr.find(help_text), 'the entire help line is present on one row')
+    t.expect_eq(scr.find_one(help_text)[0], 0, 'the exact-fit help line starts in column zero')
