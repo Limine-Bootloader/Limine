@@ -603,8 +603,8 @@ static inline bool rdtsc_deadline_expired(uint64_t deadline) {
 
 static inline void stall(uint64_t us) {
     uint64_t ticks = (tsc_freq * us + 999999) / 1000000;
-    uint64_t next_stop = rdtsc() + ticks;
-    while (rdtsc() < next_stop);
+    uint64_t start = rdtsc();
+    while (rdtsc() - start < ticks) {}
 }
 
 static inline const char *current_arch(void) {

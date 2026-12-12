@@ -14,6 +14,7 @@
 #include <lib/acpi.h>
 #include <lib/misc.h>
 #include <sys/cpu.h>
+#include <tsc_stall.h>
 
 #define PS_PER_S ((uint64_t)1000000000000)
 #define US ((uint64_t)1000000)
@@ -31,6 +32,7 @@
 
 struct machine {
     uint64_t tsc_hz;
+    uint64_t tsc_offset;
     bool pm_timer;
     // Added to the PM timer's count, to have it wrap where wanted.
     uint32_t pm_offset;
@@ -127,7 +129,7 @@ uint64_t rdtsc(void) {
     }
     uint64_t tsc = scale(now, m.tsc_hz, PS_PER_S);
     now += RDTSC_TIME;
-    return tsc;
+    return tsc + m.tsc_offset;
 }
 
 uint32_t ind(uint16_t port) {
@@ -315,6 +317,13 @@ int main(void) {
 #else
     printf("K crystal=0\n");
 #endif
+
+    now = 0;
+    m = (struct machine){ .tsc_hz = 24000000 };
+    tsc_freq = m.tsc_hz;
+    m.tsc_offset = -scale(50 * US, tsc_freq, PS_PER_S);
+    stall(100);
+    printf("K stall.wrap_ps=%" PRIu64 "\n", now - RDTSC_TIME);
 
     run("pm.clean", (struct machine){ .tsc_hz = 2400000000, .pm_timer = true });
     run("pm.wrap", (struct machine){
