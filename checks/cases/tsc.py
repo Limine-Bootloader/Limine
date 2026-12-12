@@ -32,9 +32,15 @@ def build_cc(t):
 
 
 def simulate(t):
+    # Use the inline stall() with the simulated rdtsc() instead of the host's.
+    with open(os.path.join(SRCDIR, 'common', 'sys', 'cpu.h')) as f:
+        cpu = f.read()
+    start = cpu.index('static inline void stall(')
+    with open(t.path('tsc_stall.h'), 'w') as f:
+        f.write(cpu[start:cpu.index('\n}', start) + 2] + '\n')
     exe = t.path('tsc')
     res = subprocess.run(build_cc(t) + ['-std=gnu11', '-O2', '-DBIOS', '-I', os.path.join(SIM, 'stubs'),
-                                        os.path.join(SIM, 'tsc.c'),
+                                        '-I', t.workdir, os.path.join(SIM, 'tsc.c'),
                                         os.path.join(SRCDIR, 'common', 'sys', 'cpu.s2.c'), '-o', exe],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     t.require(res.returncode == 0, 'building the simulation failed:\n' + res.stdout.decode(errors='replace'))
@@ -61,6 +67,13 @@ def expect_close(t, r, prefix, tolerance):
     for key, found, wanted in runs:
         t.check(abs(found - wanted) <= wanted * tolerance,
                 f'{key}: {found} Hz, {(found - wanted) / wanted:+.4%} off {wanted} Hz')
+
+
+@check(ports=['bios'], tags=['tsc'])
+def tsc_stall_wrap(t):
+    """stall(100) waits the full 100us even if the TSC wraps halfway through [intent]."""
+    r = simulate(t)
+    t.expect_eq(r.int('stall.wrap_ps'), 100 * 10**6, 'stall duration in ps')
 
 
 @check(ports=['bios'], tags=['tsc'])
