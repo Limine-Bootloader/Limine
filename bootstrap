@@ -71,7 +71,7 @@ if ! test -f version; then
     clone_repo_commit \
         https://github.com/PicoEFI/PicoEFI.git \
         picoefi \
-        9065da08260729e932531110a5a7fb90c0022aa9
+        2e50ce3e169db63ae734321c865517266da7d856
 
     # 3.1.2-1-g3e311fe
     clone_repo_commit \
