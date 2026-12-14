@@ -12,23 +12,10 @@ BUILDDIR="$(pwd -P)"
 # '=' makes make recurse without bound. '*' and '?' work from make 3.82
 # onwards, but macOS still ships 3.81.
 AC_MSG_CHECKING([whether the source and build directory paths are usable])
-for bad_char in '"' "'" ':' '`' '#' '$' '&' ';' '|' '='; do
-    AS_CASE(["$SRCDIR"],
-        [*"$bad_char"*],
-        [AC_MSG_RESULT([no])
-         AC_MSG_ERROR([the source directory path contains '$bad_char'; move the source tree])])
-done
-
-for bad_char in "'" '%' ':' '#' '$' '&' ';' '|' '=' '*' '?'; do
-    AS_CASE(["$BUILDDIR"],
-        [*"$bad_char"*],
-        [AC_MSG_RESULT([no])
-         AC_MSG_ERROR([the build directory path contains '$bad_char'; use a different build directory])])
-done
-
-AS_IF([test "$(printf '%s' "$SRCDIR$BUILDDIR" | wc -l)" -gt 0],
-    [AC_MSG_RESULT([no])
-     AC_MSG_ERROR([the source or build directory path contains a newline; move the tree])])
+TCH_PATH_CHARACTER([the source directory path], ["$SRCDIR"],
+    ['"' "'" ':' '`' '#' '$' '&' ';' '|' '=' newline], [move the source tree])
+TCH_PATH_CHARACTER([the build directory path], ["$BUILDDIR"],
+    ["'" '%' ':' '#' '$' '&' ';' '|' '=' '*' '?' newline], [use a different build directory])
 AC_MSG_RESULT([yes])
 
 AC_SUBST([SRCDIR])
@@ -83,7 +70,8 @@ AC_ARG_VAR([STRIP], [strip command])
 TCH_GET_PROG([STRIP], [strip], [tool])
 
 AC_ARG_VAR([PYTHON3], [Python 3 command make check runs the checks with])
-AS_IF([test "x$PYTHON3" = "x"], [PYTHON3=python3])
+TCH_GET_PROG([PYTHON3], [python3], [], [no-err])
+: "${PYTHON3:=python3}"
 
 AC_CHECK_HEADERS([stdio.h stdlib.h stdint.h stddef.h stdbool.h stdarg.h string.h errno.h inttypes.h limits.h time.h],
     [], [AC_MSG_ERROR([required header not found])])
@@ -108,6 +96,8 @@ AC_ARG_VAR([OBJDUMP_FOR_TARGET], [objdump command for Limine])
 : "${OBJDUMP_FOR_TARGET=${TOOLCHAIN_FOR_TARGET}objdump}"
 AC_ARG_VAR([READELF_FOR_TARGET], [readelf command for Limine])
 : "${READELF_FOR_TARGET=${TOOLCHAIN_FOR_TARGET}readelf}"
+
+AC_ARG_VAR([NASM], [nasm command for Limine])
 
 TCH_GET_PROG([CC_FOR_TARGET])
 TCH_GET_PROG([LD_FOR_TARGET])
@@ -203,12 +193,6 @@ AS_IF([test "x$BUILD_UEFI_CD" != "xno"], [
 ])
 AC_SUBST([BUILD_UEFI_CD])
 
-AS_IF([test "x$NEED_NASM" = "xyes"], [
-    AC_CHECK_PROG([NASM_FOUND], [nasm], [yes])
-    AS_IF([test "x$NASM_FOUND" != "xyes"],
-        [AC_MSG_ERROR([nasm not found, please install nasm before configuring])])
-])
-
 
 BORROWED_CFLAGS=""
 for cflag in $CFLAGS; do
@@ -231,6 +215,12 @@ AC_ARG_VAR([NASMFLAGS_FOR_TARGET], [nasm flags for Limine])
 TCH_TOOLCHAIN([CC_FOR_TARGET], [CFLAGS_FOR_TARGET], [LD_FOR_TARGET], [LDFLAGS_FOR_TARGET],
     [use Clang, or a cross compiler for $tch_arch with TOOLCHAIN_FOR_TARGET],
     [OBJCOPY_FOR_TARGET OBJDUMP_FOR_TARGET READELF_FOR_TARGET], [ELF])
+AS_IF([test "x$NEED_NASM" = "xyes"], [
+    TCH_GET_PROG([NASM], [nasm])
+    # nasm 2.11 rejects the warnings that the build turns off, and puts no
+    # 64-bit code in the 32-bit objects of IA-32 code.
+    TCH_TOOL([NASM], [Limine], [NASM 2.12])
+])
 # The oldest versions that the build and its dependencies work with.
 TCH_COMPILER_VERSION([Limine], [5])
 LIMINE_PORTS_FLAGS

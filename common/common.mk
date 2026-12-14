@@ -226,7 +226,7 @@ endif
 # reach it through the files depending on it.
 override VARS := CC_FOR_TARGET CFLAGS_FOR_TARGET CPPFLAGS_FOR_TARGET LD_FOR_TARGET LDFLAGS_FOR_TARGET OBJCOPY_FOR_TARGET
 ifneq ($(filter $(TARGET),bios uefi-x86-64 uefi-ia32),)
-    override VARS += NASMFLAGS_FOR_TARGET
+    override VARS += NASM NASMFLAGS_FOR_TARGET
 endif
 override VARSFILES = $(foreach v,$(1),$(call MKESCAPE,$(BUILDDIR))/$(v))
 $(foreach v,$(VARS),$(eval $(call VARSFILES,$(v)): override RECORD := $$($(v))))
@@ -248,7 +248,7 @@ ifneq ($(filter $(TARGET),bios uefi-x86-64 uefi-ia32),)
     override NASM_OBJ_REL := $(filter-out $(C_FILES:.c=.o) $(S_FILES:.S=.o),$(OBJ_REL))
 endif
 $(addprefix $(call MKESCAPE,$(BUILDDIR))/,$(filter-out $(NASM_OBJ_REL),$(OBJ_REL))): $(call VARSFILES,CC_FOR_TARGET CFLAGS_FOR_TARGET CPPFLAGS_FOR_TARGET)
-$(addprefix $(call MKESCAPE,$(BUILDDIR))/,$(NASM_OBJ_REL)): $(call VARSFILES,NASMFLAGS_FOR_TARGET)
+$(addprefix $(call MKESCAPE,$(BUILDDIR))/,$(NASM_OBJ_REL)): $(call VARSFILES,NASM NASMFLAGS_FOR_TARGET)
 
 ifeq ($(TARGET),bios)
 
@@ -521,29 +521,29 @@ $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.S
 ifeq ($(TARGET),bios)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_bios_ia32
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-x86-64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86_64
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_x86_64
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-aarch64)
@@ -579,13 +579,13 @@ endif
 ifeq ($(TARGET),uefi-ia32)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_ia32
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
-	nasm '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
