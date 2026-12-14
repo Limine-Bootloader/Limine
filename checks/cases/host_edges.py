@@ -242,14 +242,49 @@ def host_uninstall_data_edges(t):
         t.check(code != 0 and 'Uninstall data index 1 failed to write, retrying...' in err,
                 f'and a second block, which first has to write the first back: {err!r}')
 
-    for name, target, message in (('unopenable', t.path('no-such-dir/undo.bin'), 'No such file or directory'),
-                                  ('full', '/dev/full', 'store_uninstall_data(): fwrite()')):
-        if target == '/dev/full' and not os.path.exists(target):
-            continue
+    hard = t.path('hard.img')
+    symbolic = t.path('symbolic.img')
+    os.link(disk, hard)
+    os.symlink(disk, symbolic)
+    for target in (disk, hard, symbolic):
+        write(t, 'mbr.img', before)
+        os.utime(disk, (1, 1))
         code, out, err = install(t, disk, f'--uninstall-data-file={target}')
-        t.check(code != 0 and 'Storing uninstall data to file' in err and message in err
+        t.check(code != 0 and os.stat(disk).st_mtime == 1 and read(disk) == before,
+                f'invalid backup refused before writing the disk: {target}: {err}')
+
+    missing = t.path('no-such-dir/undo.bin')
+    code, out, err = install(t, disk, f'--uninstall-data-file={missing}')
+    t.check(code != 0 and 'No such file or directory' in err and read(disk) == before,
+            f'cannot create backup, so the install is undone: {err}')
+
+    for image, args, message in (
+        (write(t, 'invalid.img', bytes(len(before))), (), 'valid partition table'),
+        (gpt_disk(t, 'wrong-type.img'), ('1',), 'not of BIOS boot partition type'),
+    ):
+        original = read(image)
+        for existing in (False, True):
+            target = image + '.undo'
+            if existing:
+                write(t, os.path.basename(target), b'keep')
+            code, out, err = install(t, image, *args, f'--uninstall-data-file={target}')
+            same = read(target) == b'keep' if existing else not os.path.exists(target)
+            t.check(code != 0 and message in err and same and read(image) == original,
+                    f'refused install leaves backup alone: {image}, existing={existing}: {err}')
+
+    backup = write(t, 'existing.bin', bytes(len(before)))
+    option = f'--uninstall-data-file={backup}'
+    code, out, err = install(t, disk, option)
+    t.require(code == 0 and 0 < os.stat(backup).st_size < len(before), err)
+    code, out, err = install(t, disk, '--uninstall', option)
+    t.check(code == 0 and read(disk) == before, f'restore from an existing file: {err}')
+
+    if os.path.exists('/dev/full'):
+        code, out, err = install(t, disk, '--uninstall-data-file=/dev/full')
+        t.check(code != 0 and 'Storing uninstall data to file' in err
+                and 'store_uninstall_data(): fwrite()' in err
                 and 'Install failed, undoing work...' in err and read(disk) == before,
-                f'{name}: uninstall data not saved, so the install undone: {err!r}')
+                f'uninstall data not saved, so the install undone: {err!r}')
 
 
 def mbr_with(entries=(), status=None, at=None):
