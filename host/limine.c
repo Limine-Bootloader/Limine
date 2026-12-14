@@ -2012,6 +2012,14 @@ static void version_usage(void) {
     printf("\n");
 }
 
+static int output_status(void) {
+    if (fflush(stdout) != 0 || ferror(stdout) != 0) {
+        fprintf(stderr, "error: Could not write to stdout.\n");
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
 static int version(int argc, char *argv[]) {
     bool version_only = false;
 
@@ -2029,14 +2037,14 @@ static int version(int argc, char *argv[]) {
 
     if (version_only) {
         puts(LIMINE_VERSION);
-        return EXIT_SUCCESS;
+        return output_status();
     }
 
     puts("Limine " LIMINE_VERSION);
     puts(LIMINE_COPYRIGHT);
     puts("Limine is distributed under the terms of the BSD-2-Clause license.");
     puts("There is ABSOLUTELY NO WARRANTY, to the extent permitted by law.");
-    return EXIT_SUCCESS;
+    return output_status();
 }
 
 static void general_usage(void) {
@@ -2055,7 +2063,7 @@ static void general_usage(void) {
 static int print_datadir(void) {
 #ifdef LIMINE_DATADIR
     puts(LIMINE_DATADIR);
-    return EXIT_SUCCESS;
+    return output_status();
 #else
     fprintf(stderr, "error: Cannot print datadir for `limine` built standalone.\n");
     return EXIT_FAILURE;

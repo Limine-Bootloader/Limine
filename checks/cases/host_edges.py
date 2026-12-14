@@ -1,5 +1,6 @@
 import os
 import struct
+import subprocess
 import uuid
 import zlib
 
@@ -118,6 +119,11 @@ def host_cli_edges(t):
     for args in (('help',), ('-h',)):
         code, out, err = limine(t, *args)
         t.check(code == 0 and 'Commands: ' in out, f'{args}: usage: {out!r}')
+    if os.path.exists('/dev/full'):
+        with open('/dev/full', 'wb') as full:
+            for args in (('version',), ('version', '--version-only'), ('--print-datadir',)):
+                res = subprocess.run([t.env.bin('limine'), *args], stdout=full, stderr=subprocess.PIPE)
+                t.check(res.returncode != 0, f'{args}: output failed')
     code, out, err = limine(t, 'version', '--version-only')
     t.check(code == 0 and out.count('\n') == 1 and not out.startswith('Limine'), f'--version-only: {out!r}')
     for args, ok in ((('version', '--help'), True), (('version', '-h'), True), (('version', '--bogus'), False)):
