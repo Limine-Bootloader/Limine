@@ -110,6 +110,9 @@ def host_cli_edges(t):
     """Each command's --help, and the arguments each refuses."""
     code, out, err = limine(t)
     t.check(code != 0 and out.startswith('usage: '), f'no command: usage: {out!r}')
+    for extra in ('--bogus', 'extra'):
+        code, out, err = limine(t, '--print-datadir', extra)
+        t.check(code != 0 and out.startswith('usage: '), f'--print-datadir {extra}: {out!r}')
     code, out, err = limine(t, 'frobnicate')
     t.check(code != 0 and out.startswith('usage: '), f'an unknown command: usage: {out!r}')
     for args in (('help',), ('-h',)):
