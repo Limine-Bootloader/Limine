@@ -4,8 +4,9 @@
 These are `defined(X)` with no space before its parenthesis, include guards
 shaped after their headers' paths, no `enum`s, `s0` for the RISC-V frame
 pointer, never `fp`, and in nasm sources, returns sized by prefixes rather than
-suffixes. The files git tracks in the work tree DIR are checked as they are on
-disk. The exit status is 1 when a file breaks a rule.
+suffixes and no comparisons outside the preprocessor. The files git tracks in
+the work tree DIR are checked as they are on disk. The exit status is 1 when a
+file breaks a rule.
 """
 
 import argparse
@@ -32,6 +33,7 @@ CONDITIONAL = re.compile(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)')
 NASM = re.compile(r'.*\.asm(_(bios_|uefi_)?(ia32|x86_64|x86))?')
 NASM_COMMENT_OR_LITERAL = re.compile(r";[^\n]*|'[^'\n]*'?|\"[^\"\n]*\"?|`(\\.|[^`\\\n])*`?")
 NASM_SIZED_RETURN = re.compile(r'\b(retf?[wdq])\b', re.I)
+NASM_COMPARISON = re.compile(r'(?<![<>=!])(<=?|>=?|==|!=|<>)(?![<>=])')
 PRAGMA_ONCE = re.compile(r'#\s*pragma\s+once\b')
 
 
@@ -88,13 +90,17 @@ def check_riscv_fp(path, text, code, errors):
 
 def check_nasm(path, text, errors):
     """Report what nasm releases that Limine builds with do not take: returns
-    sized by suffixes, which nasm only knows from 2.14 on."""
+    sized by suffixes, which nasm only knows from 2.14 on, and comparisons
+    outside the preprocessor, which it only takes from 2.15 on."""
     code = NASM_COMMENT_OR_LITERAL.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text)
     for i, line in enumerate(code.split('\n')):
         for m in NASM_SIZED_RETURN.finditer(line):
             errors.append((path, i + 1, f'`{m.group(1)}`, a size suffix that nasm before 2.14 '
                                         'does not know, where an `o16`, `o32`, or `o64` '
                                         'prefix sizes a return'))
+        if not line.lstrip().startswith('%') and NASM_COMPARISON.search(line):
+            errors.append((path, i + 1, 'a comparison outside the preprocessor, which nasm '
+                                        'before 2.15 does not take'))
 
 
 def check_guard(path, text, code, errors):
