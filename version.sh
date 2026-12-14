@@ -15,12 +15,7 @@ if ! test -e .git || ! git log -n1 --pretty='%h' >/dev/null 2>&1; then
     exit 0
 fi
 
-tmpfile="$(mktemp)"
+commit="$(git -c log.showSignature=false log -n1 --pretty='%h')"
+version="$(git describe --exact-match --tags "$commit" 2>/dev/null)" || version="g$commit"
 
-if ! git describe --exact-match --tags $(git -c log.showSignature=false log -n1 --pretty='%h') >"$tmpfile" 2>/dev/null; then
-    echo g$(git -c log.showSignature=false log -n1 --pretty='%h') >"$tmpfile"
-fi
-
-printf '%s' "$(sed 's/^v//g' <"$tmpfile")"
-
-rm -f "$tmpfile"
+printf '%s' "${version#v}"
