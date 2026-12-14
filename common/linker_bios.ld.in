@@ -66,6 +66,16 @@ SECTIONS
         s2_data_end = .;
     } :data_s2
 
+    /* The GOT, which some code loads addresses from, and some linkers always
+       create, with stage 2, so that the code of both stages can reach it. */
+    .got : {
+        *(.got)
+    } :data_s2
+
+    .got.plt : {
+        *(.got.plt)
+    } :data_s2
+
     .no_unwind.stage2 : {
         *.s2.o(.no_unwind)
     } :data_s2
@@ -112,10 +122,8 @@ SECTIONS
         bss_end = .;
     } :data_s3
 
-    /* Discard the GOT, which Limine never needs but some linkers create. */
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note .note.*)
-        *(.got .got.*)
     }
 }
