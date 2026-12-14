@@ -301,6 +301,19 @@ def menu_editor(t):
 EDITOR_ENTRY = '/Only\n    protocol: limine\n    cmdline: abcdef\n    path: boot():/boot/kernel.elf\n'
 
 
+@check(ports=['bios'], tags=['menu'])
+def menu_keypad(t):
+    """Num Lock selects digits and the decimal point on the keypad."""
+    m = boot_menu(t, 'timeout: no\n' + EDITOR_ENTRY)
+    wait_menu(t, m)
+    m.press('e')
+    t.wait_text(m, 'cmdline: abcdef')
+    m.press('down', 'end', 'num_lock', 'kp_1', 'kp_decimal')
+    wait_cursor(t, m, 'cmdline: abcdef1.')
+    m.press('num_lock', 'kp_7')
+    wait_cursor(t, m, '', 'cmdline: abcdef1.')
+
+
 @check(ports=ALL_PORTS, tags=['menu'])
 def menu_editor_keys(t):
     """The editor's keys [intent]: Up goes to the line above, as far along
