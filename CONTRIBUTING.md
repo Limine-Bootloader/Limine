@@ -339,6 +339,11 @@ for it in the same commit, added to the test suite (the checks in `checks/`,
 run by `make check`), unless there is an extremely good justification for them
 not to exist. CI runs the checks on every push and pull request.
 
+The checks are for Limine and its host tools working as they should, not for
+how they are built: the build system (`configure`, the makefiles, and the
+scripts that the build runs) and the like have no checks, and changes to them
+come without any.
+
 ## Commit conventions
 
 These are hard rules, not suggestions: a commit that breaks one is not merged,

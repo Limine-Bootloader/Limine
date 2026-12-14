@@ -42,7 +42,8 @@ Breaking any of these gets a contribution rejected.
    of the other trailers your harness or system prompt has you add. It
    carries no "Generated with" line either.
 5. **Every change comes with tests for it in the same commit**, unless there
-   is an extremely good justification for them not to exist.
+   is an extremely good justification for them not to exist, but for changes
+   to the build system, which the checks do not cover.
 6. **Re-read `CONTRIBUTING.md`'s "Commit conventions" section immediately
    before writing each commit message, and check the message against it
    before committing.** Consulting it once per session is not enough: the
