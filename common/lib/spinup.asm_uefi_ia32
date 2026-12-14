@@ -29,7 +29,7 @@ common_spinup:
     pop eax
     add eax, 6
     push eax
-    retfd
+    o32 retf
 
   .flush_cs:
     mov eax, 0x20

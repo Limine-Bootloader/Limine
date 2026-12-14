@@ -22,7 +22,7 @@ linux_spinup:
     call .p1
   .p1:
     add dword [esp], .fj - .p1
-    retfd
+    o32 retf
 
   .fj:
     mov eax, 0x18

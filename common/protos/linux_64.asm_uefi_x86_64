@@ -41,7 +41,7 @@ linux_spinup64:
     lea rbx, [rel .fj]
     push 0x10
     push rbx
-    retfq
+    o64 retf
 
   .fj:
     mov eax, 0x18

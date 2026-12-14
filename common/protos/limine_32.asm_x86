@@ -69,7 +69,7 @@ limine_spinup_32:
     call .p1
   .p1:
     add dword [esp], .mode64 - .p1
-    retfd
+    o32 retf
 
 bits 64
   .mode64:
@@ -94,7 +94,7 @@ bits 64
   .p2:
     add qword [rsp], .hh - .p2
     add qword [rsp], rax
-    retq
+    ret
   .hh:
 
     cmp dword [rsp+44], 1
