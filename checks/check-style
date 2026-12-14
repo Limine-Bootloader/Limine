@@ -2,9 +2,9 @@
 """Check code for the style rules of CONTRIBUTING.md that no older code breaks.
 
 These are `defined(X)` with no space before its parenthesis, include guards
-shaped after their headers' paths, and no `enum`s. The files git tracks in the
-work tree DIR are checked as they are on disk. The exit status is 1 when a
-file breaks a rule.
+shaped after their headers' paths, no `enum`s, and `s0` for the RISC-V frame
+pointer, never `fp`. The files git tracks in the work tree DIR are checked as
+they are on disk. The exit status is 1 when a file breaks a rule.
 """
 
 import argparse
@@ -25,6 +25,9 @@ COMMENT_OR_LITERAL = re.compile(
     r'//[^\n]*|/\*.*?(\*/|\Z)|"(\\.|[^"\\\n])*"?|\'(\\.|[^\'\\\n])*\'?', re.S)
 DEFINED_SPACE = re.compile(r'\bdefined\s+\(')
 ENUM = re.compile(r'\benum\b')
+RISCV_ASSEMBLY = re.compile(r'.*\.asm_(uefi_)?riscv64')
+RISCV_FP = re.compile(r'(?<![\w$.%])fp\b')
+CONDITIONAL = re.compile(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)')
 PRAGMA_ONCE = re.compile(r'#\s*pragma\s+once\b')
 
 
@@ -40,6 +43,43 @@ def guard_name(path):
     root = next((r for r in INCLUDE_ROOTS if path.startswith(r + '/')), os.path.dirname(path))
     return '__'.join(re.sub(r'[^A-Za-z0-9]', '_', part).upper()
                      for part in os.path.relpath(path, root or '.').split('/'))
+
+
+def riscv_lines(code):
+    """The numbers of the lines of C code, from 0, that only RISC-V builds
+    compile, going by the conditionals around them that name __riscv."""
+    branches, lines = [], set()
+    for i, line in enumerate(code.split('\n')):
+        m = CONDITIONAL.match(line)
+        if m is None:
+            if any(branches):
+                lines.add(i)
+            continue
+        kind, condition = m.groups()
+        riscv = kind in ('if', 'ifdef', 'elif') and '__riscv' in condition and '!' not in condition
+        if kind in ('if', 'ifdef', 'ifndef'):
+            branches.append(riscv)
+        elif kind == 'endif':
+            branches = branches[:-1]
+        elif branches:
+            branches[-1] = riscv
+    return lines
+
+
+def check_riscv_fp(path, text, code, errors):
+    """Report fp naming the RISC-V frame pointer, in the code of an assembly
+    source, or in the literals of C code that only RISC-V builds compile."""
+    if RISCV_ASSEMBLY.fullmatch(path):
+        found = [m.start() for m in RISCV_FP.finditer(code)]
+    else:
+        lines = riscv_lines(code)
+        found = [m.start() for m in COMMENT_OR_LITERAL.finditer(text)
+                 if m.group().startswith('"') and text.count('\n', 0, m.start()) in lines
+                 and RISCV_FP.search(m.group())]
+    for at in found:
+        errors.append((path, text.count('\n', 0, at) + 1,
+                       '`fp`, where `s0` names the frame pointer, as GNU as before 2.32 '
+                       'does not know `fp`'))
 
 
 def check_guard(path, text, code, errors):
@@ -71,6 +111,8 @@ def check_file(path, text):
                            'an `enum`, where macros and integers are used'))
     if HEADER.fullmatch(path):
         check_guard(path, text, code, errors)
+    if C_FILE.fullmatch(path) or RISCV_ASSEMBLY.fullmatch(path):
+        check_riscv_fp(path, text, code, errors)
     return errors
 
 

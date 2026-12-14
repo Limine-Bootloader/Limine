@@ -4,6 +4,6 @@
 .extern uefi_entry
 efi_main:
 .option norelax
-        mv      fp, zero
+        mv      s0, zero
         mv      ra, zero
         j       uefi_entry

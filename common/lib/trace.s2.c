@@ -55,7 +55,7 @@ void print_stacktrace(size_t *base_ptr) {
 #elif defined(__aarch64__)
             "mov %0, x29"
 #elif defined(__riscv)
-            "mv %0, fp;  addi %0, %0, -16"
+            "mv %0, s0;  addi %0, %0, -16"
 #elif defined(__loongarch64)
             "move %0, $fp;  addi.d %0, %0, -16"
 #endif

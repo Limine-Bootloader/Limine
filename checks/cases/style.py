@@ -34,7 +34,18 @@ FOLLOW = {
                                        '#define LIB__MACROS_AARCH64_ASM_H\n\n'
                                        '.macro NOTHING\n.endm\n\n#endif\n',
     'common/nasm.asm_x86': '; As defined (by the spec).\n',
-    'docs/NOTES.md': 'An enum is defined (here).\n'
+    'docs/NOTES.md': 'An enum is defined (here).\n',
+    'common/frames.c': '#if defined(__riscv)\n'
+                       'const char *a = "mv s0, zero"; // Not fp.\n'
+                       '#elif defined(__loongarch64)\n'
+                       'const char *b = "move $fp, $zero";\n'
+                       '#elif !defined(__riscv)\n'
+                       'const char *c = "fp";\n'
+                       '#endif\n'
+                       'const char *d = "fp";\n'
+                       'int fp;\n',
+    'common/frames.asm_riscv64': '        mv      s0, zero // Not fp.\n',
+    'common/frames.asm_aarch64': '        mov     fp, xzr\n'
 }
 
 # Files that break a rule, and the report each is expected to get.
@@ -72,7 +83,13 @@ BREAK = {
                                'common/lib/named_end.h:4: the include guard does not end with '
                                'a bare `#endif`'),
     'test/test.h': ('#ifndef TEST__TEST_H\n#define TEST__TEST_H\n\n#endif\n',
-                    'test/test.h: the include guard is not `#ifndef TEST_H`')
+                    'test/test.h: the include guard is not `#ifndef TEST_H`'),
+    'common/frame.asm_uefi_riscv64': ('        mv      fp, zero\n',
+                                      'common/frame.asm_uefi_riscv64:1: `fp`'),
+    'common/frame.c': ('#if defined(__x86_64__)\n#elif defined(__riscv)\n'
+                       '#if 1\n#endif\n'
+                       'void frame(void) {\n    asm volatile ("mv fp, zero");\n}\n#endif\n',
+                       'common/frame.c:6: `fp`')
 }
 
 
