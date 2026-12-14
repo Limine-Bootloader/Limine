@@ -2105,6 +2105,10 @@ int main(int argc, char *argv[]) {
     } else if (strcmp(argv[1], "enroll-config") == 0) {
         return enroll_config(argc - 1, &argv[1]);
     } else if (strcmp(argv[1], "--print-datadir") == 0) {
+        if (argc != 2) {
+            general_usage();
+            return EXIT_FAILURE;
+        }
         return print_datadir();
     } else if (strcmp(argv[1], "version") == 0
             || strcmp(argv[1], "--version") == 0) {
