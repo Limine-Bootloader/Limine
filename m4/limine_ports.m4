@@ -159,8 +159,7 @@ LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64], [riscv64-u
         [UEFI_RISCV64_CFLAGS="$UEFI_RISCV64_CFLAGS -march=rv64imac"
          TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-Wa,-misa-spec=2.2])])
     # Clang called this code model "small" before the ISA's own name.
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-mcmodel=medlow],
-        [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-mcmodel=small])])
+    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([UEFI_RISCV64], [-mcmodel=medlow -mcmodel=small])
     # UEFI 2.11 section 2.3.7.3 has code assume nothing of unaligned accesses.
     # Compilers without the flag never make them.
     TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-mstrict-align])
@@ -195,8 +194,7 @@ LIMINE_PORT_FLAGS([UEFI_LOONGARCH64], [the loongarch64 UEFI port], [loongarch64]
         [UEFI_LOONGARCH64_CFLAGS="$UEFI_LOONGARCH64_CFLAGS -fdirect-access-external-data"],
         [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mdirect-extern-access])])
     # Clang called this code model "small" before the ISA's own name.
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mcmodel=normal],
-        [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mcmodel=small])])
+    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([UEFI_LOONGARCH64], [-mcmodel=normal -mcmodel=small])
     TCH_PACK_RELATIVE_RELOCS([UEFI_LOONGARCH64])
     # Some linkers misalign or do not link code that is left to linker
     # relaxation to align, so build without relaxation where the test link
