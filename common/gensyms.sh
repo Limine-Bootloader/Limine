@@ -8,12 +8,21 @@ export LC_ALL
 # A set -o option the shell lacks would exit it, so try it in a subshell first.
 ( set -o pipefail ) 2>/dev/null && set -o pipefail
 
+TMP1=
+TMP2=
+TMP3=
+TMP4=
+
+# Some shells clean up at a signal only if they trap it. The handler of the
+# signals cleans up as well, as make passes a SIGTERM on to what a recipe runs,
+# which then gets it twice, and the second can cut the EXIT trap short.
+trap 'rm -f "$TMP1" "$TMP2" "$TMP3" "$TMP4"' EXIT
+trap 'rm -f "$TMP1" "$TMP2" "$TMP3" "$TMP4"; exit 1' HUP INT TERM
+
 TMP1="$(mktemp)"
 TMP2="$(mktemp)"
 TMP3="$(mktemp)"
 TMP4="$(mktemp)"
-
-trap 'rm -f "$TMP1" "$TMP2" "$TMP3" "$TMP4"' EXIT
 
 "$OBJDUMP_FOR_TARGET" -t "$1" | sort > "$TMP1"
 "$GREP" "F $4" < "$TMP1" | cut -d ' ' -f 1 > "$TMP2"
