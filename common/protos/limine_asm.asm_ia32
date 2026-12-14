@@ -225,7 +225,7 @@ bits 64
     call .p2
   .p2:
     add qword [rsp], .mode32 - .p2
-    retfq
+    o64 retf
 
 bits 32
   .mode32:

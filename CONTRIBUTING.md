@@ -313,6 +313,9 @@ the following.
   (i.e. `movq`, `outb`), in `asm` and in assembly sources alike.
 - On RISC-V, the frame pointer is `s0`, never `fp`, which GNU as only knows
   from 2.32 on, in `asm` and in assembly sources alike.
+- NASM sources size a return with an `o16`, `o32`, or `o64` prefix, never a
+  suffix (i.e. `o64 retf`, not `retfq`), as nasm only knows the suffixes from
+  2.14 on.
 - GNU assembler sources are run through the C preprocessor and comment with
   `//` and `/* */`. Labels and directives start at column 0, and instructions
   are indented 4 spaces, all in lowercase. Alignment uses `.balign` or
@@ -326,8 +329,8 @@ and integer suffixes.
 New or modified code follows the rules regardless.
 
 The checks hold all code to the rules that no older code breaks: `defined(X)`,
-include guards, no `enum`s, and `s0` on RISC-V. `checks/check-style` checks
-just these, without building anything.
+include guards, no `enum`s, `s0` on RISC-V, and the returns of NASM sources.
+`checks/check-style` checks just these, without building anything.
 
 ### Final style remarks
 

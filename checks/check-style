@@ -2,9 +2,10 @@
 """Check code for the style rules of CONTRIBUTING.md that no older code breaks.
 
 These are `defined(X)` with no space before its parenthesis, include guards
-shaped after their headers' paths, no `enum`s, and `s0` for the RISC-V frame
-pointer, never `fp`. The files git tracks in the work tree DIR are checked as
-they are on disk. The exit status is 1 when a file breaks a rule.
+shaped after their headers' paths, no `enum`s, `s0` for the RISC-V frame
+pointer, never `fp`, and in nasm sources, returns sized by prefixes rather than
+suffixes. The files git tracks in the work tree DIR are checked as they are on
+disk. The exit status is 1 when a file breaks a rule.
 """
 
 import argparse
@@ -28,6 +29,9 @@ ENUM = re.compile(r'\benum\b')
 RISCV_ASSEMBLY = re.compile(r'.*\.asm_(uefi_)?riscv64')
 RISCV_FP = re.compile(r'(?<![\w$.%])fp\b')
 CONDITIONAL = re.compile(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)')
+NASM = re.compile(r'.*\.asm(_(bios_|uefi_)?(ia32|x86_64|x86))?')
+NASM_COMMENT_OR_LITERAL = re.compile(r";[^\n]*|'[^'\n]*'?|\"[^\"\n]*\"?|`(\\.|[^`\\\n])*`?")
+NASM_SIZED_RETURN = re.compile(r'\b(retf?[wdq])\b', re.I)
 PRAGMA_ONCE = re.compile(r'#\s*pragma\s+once\b')
 
 
@@ -82,6 +86,17 @@ def check_riscv_fp(path, text, code, errors):
                        'does not know `fp`'))
 
 
+def check_nasm(path, text, errors):
+    """Report what nasm releases that Limine builds with do not take: returns
+    sized by suffixes, which nasm only knows from 2.14 on."""
+    code = NASM_COMMENT_OR_LITERAL.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text)
+    for i, line in enumerate(code.split('\n')):
+        for m in NASM_SIZED_RETURN.finditer(line):
+            errors.append((path, i + 1, f'`{m.group(1)}`, a size suffix that nasm before 2.14 '
+                                        'does not know, where an `o16`, `o32`, or `o64` '
+                                        'prefix sizes a return'))
+
+
 def check_guard(path, text, code, errors):
     name = guard_name(path)
     lines = [(i, line.strip()) for i, line in enumerate(code.split('\n')) if line.strip() != '']
@@ -113,6 +128,8 @@ def check_file(path, text):
         check_guard(path, text, code, errors)
     if C_FILE.fullmatch(path) or RISCV_ASSEMBLY.fullmatch(path):
         check_riscv_fp(path, text, code, errors)
+    if NASM.fullmatch(path):
+        check_nasm(path, text, errors)
     return errors
 
 
@@ -124,7 +141,8 @@ def read_tree(root):
     files = {}
     for name in names:
         path = os.path.join(root, name)
-        if (PREPROCESSED.fullmatch(name) or HEADER.fullmatch(name)) and os.path.isfile(path):
+        if ((PREPROCESSED.fullmatch(name) or HEADER.fullmatch(name) or NASM.fullmatch(name))
+                and os.path.isfile(path)):
             with open(path, 'rb') as f:
                 files[name] = f.read().decode('utf-8', 'replace')
     return files

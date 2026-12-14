@@ -45,7 +45,15 @@ FOLLOW = {
                        'const char *d = "fp";\n'
                        'int fp;\n',
     'common/frames.asm_riscv64': '        mv      s0, zero // Not fp.\n',
-    'common/frames.asm_aarch64': '        mov     fp, xzr\n'
+    'common/frames.asm_aarch64': '        mov     fp, xzr\n',
+    'common/returns.asm_x86_64': 'bits 64\n'
+                                 '    o64 retf ; Not retfq.\n'
+                                 '    iretq\n'
+                                 '    ret\n'
+                                 '%if A > B\n'
+                                 '%endif\n'
+                                 '    mov eax, (1 << 2) >> 1\n'
+                                 '    db "a > b", `retq`\n'
 }
 
 # Files that break a rule, and the report each is expected to get.
@@ -89,7 +97,11 @@ BREAK = {
     'common/frame.c': ('#if defined(__x86_64__)\n#elif defined(__riscv)\n'
                        '#if 1\n#endif\n'
                        'void frame(void) {\n    asm volatile ("mv fp, zero");\n}\n#endif\n',
-                       'common/frame.c:6: `fp`')
+                       'common/frame.c:6: `fp`'),
+    'common/far.asm_uefi_ia32': ('bits 32\n    push 0x10\n    retfd\n',
+                                 'common/far.asm_uefi_ia32:3: `retfd`'),
+    'stage1/near.asm': ('bits 64\nstart:\n    RETQ ; The same.\n',
+                        'stage1/near.asm:3: `RETQ`')
 }
 
 

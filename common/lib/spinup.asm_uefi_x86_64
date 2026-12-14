@@ -31,7 +31,7 @@ common_spinup:
 
     push 0x28
     push rbx
-    retfq
+    o64 retf
 .reload_cs:
     mov eax, 0x30
     mov ds, eax
@@ -82,7 +82,7 @@ common_spinup:
 
     push 0x18
     push rbx
-    retfq
+    o64 retf
 
 ; Runs in 32-bit mode (then paging off), so it executes from the below-4GiB
 ; copy: a 32-bit EIP cannot reach a >4GiB image.
