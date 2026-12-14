@@ -25,6 +25,7 @@
 /build
 /limine-protocol
 /picoefi
+/autoconf-toolchain-helper
 /freestanding-c-hdrs
 /flanterm
 /stbi-hardened
