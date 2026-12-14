@@ -3,6 +3,7 @@ import shutil
 import subprocess
 
 from harness.api import check
+from harness.env import SRCDIR
 
 # make install and make uninstall, run in the build tree into a DESTDIR of the
 # check's own.
@@ -16,6 +17,19 @@ def make(t, *args):
     res = subprocess.run([make_command, '-s', '--no-print-directory', '-C', t.env.builddir, *args],
                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return res.returncode, res.stdout.decode(errors='replace')
+
+
+@check(ports=['bios'], tags=['build'])
+def install_prefix_spaces(t):
+    """The host tool reports the configured data directory including spaces."""
+    prefix = t.path('with spaces')
+    subprocess.run([os.path.join(SRCDIR, 'configure'), '--prefix=' + prefix],
+                   cwd=t.workdir, check=True, stdout=subprocess.PIPE)
+    tool = t.path('bin/limine')
+    code, out = make(t, '-C', t.workdir, tool)
+    t.require(code == 0, out)
+    path = subprocess.check_output([tool, '--print-datadir']).decode().rstrip('\n')
+    t.expect_eq(path, os.path.join(prefix, 'share', 'limine'), 'data directory')
 
 
 def files_under(root):
