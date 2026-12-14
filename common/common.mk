@@ -37,6 +37,11 @@ $(call MKESCAPE,$(BUILDDIR))/libfdt/src/fdt_overlay.o: override CFLAGS_FOR_TARGE
 $(call MKESCAPE,$(BUILDDIR))/flanterm/src/flanterm_backends/fb.o: override CPPFLAGS_FOR_TARGET += \
     -DFLANTERM_FB_DISABLE_BUMP_ALLOC
 
+# PicoEFI's relocator runs before the relocations are applied, which the
+# stack protector's guard can be reached through.
+$(call MKESCAPE,$(BUILDDIR))/picoefi/src/%/reloc.o: override CFLAGS_FOR_TARGET += \
+    -fno-stack-protector
+
 override NASMFLAGS_FOR_TARGET += \
     -g \
     -Wall \

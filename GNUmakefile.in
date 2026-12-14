@@ -81,7 +81,7 @@ OBJDUMP_FOR_TARGET := @OBJDUMP_FOR_TARGET@
 export OBJDUMP_FOR_TARGET
 READELF_FOR_TARGET := @READELF_FOR_TARGET@
 export READELF_FOR_TARGET
-override CC_FOR_TARGET_IS_CLANG := @CC_FOR_TARGET_IS_CLANG@
+override CC_FOR_TARGET_IS_CLANG := @TCH_CC_FOR_TARGET_IS_CLANG@
 
 override WERROR_FLAG := @WERROR_FLAG@
 export WERROR_FLAG
@@ -422,6 +422,7 @@ dist:
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/flanterm/.git"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/flanterm/.gitignore"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/flanterm/.github"
+	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/autoconf-toolchain-helper/.git"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/freestanding-c-hdrs/.git"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/limine-protocol/.git"
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))'/"$(DIST_OUTPUT)/picoefi/.git"
@@ -461,7 +462,7 @@ distclean: clean
 # Out of tree, make dist leaves its archives in the build directory.
 .PHONY: maintainer-clean
 maintainer-clean: distclean
-	cd '$(call SHESCAPE,$(SRCDIR))' && rm -rf flanterm stbi-hardened common/lib/stb_image.h pdgzip common/compress/pdgzip.c common/compress/pdgzip.h libfdt freestanding-c-hdrs freestanding-lgrt common/freestanding-lgrt.s2.c limine-protocol picoefi configure timestamps build-aux *'~' autom4te.cache aclocal.m4 *.tar*
+	cd '$(call SHESCAPE,$(SRCDIR))' && rm -rf flanterm stbi-hardened common/lib/stb_image.h pdgzip common/compress/pdgzip.c common/compress/pdgzip.h libfdt autoconf-toolchain-helper freestanding-c-hdrs freestanding-lgrt common/freestanding-lgrt.s2.c limine-protocol picoefi configure timestamps build-aux *'~' autom4te.cache aclocal.m4 *.tar*
 	rm -f *.tar*
 
 .PHONY: common-uefi-x86-64

@@ -27,6 +27,9 @@ developers is listed. The notices further below give the full terms.
 
 ### Fetched by `./bootstrap`
 
+- [autoconf-toolchain-helper](https://github.com/osdev0/autoconf-toolchain-helper)
+(0BSD) provides the macros that `configure` checks the toolchain with.
+
 - [freestanding-lgrt](https://github.com/osdev0/freestanding-lgrt) (0BSD) is
 used to provide runtime libgcc-like routines. `./bootstrap` copies its
 `freestanding-lgrt.c` to `common/freestanding-lgrt.s2.c`.

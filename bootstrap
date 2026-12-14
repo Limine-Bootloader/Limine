@@ -46,6 +46,11 @@ clone_repo_commit() {
 
 if ! test -f version; then
     clone_repo_commit \
+        https://github.com/osdev0/autoconf-toolchain-helper.git \
+        autoconf-toolchain-helper \
+        4693b89f5ce85f91971a22dbc22fa2b021c5ad18
+
+    clone_repo_commit \
         https://github.com/osdev0/freestanding-c-hdrs.git \
         freestanding-c-hdrs \
         72a1e0986226ffbeb950c0cce9ba2ffb48ed422d
