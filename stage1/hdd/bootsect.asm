@@ -164,4 +164,6 @@ incbin STAGE2_PATH
 .size: equ $ - stage2
 .fullsize: equ $ - decompressor
 
-times -(stage2.fullsize > STAGE2_FIT_MAX) db 0
+; Fail where stage 2 does not fit, going by the sign of the room left, as
+; nasm before 2.15 has no comparisons outside the preprocessor.
+times -((STAGE2_FIT_MAX - stage2.fullsize) >> 63) db 0

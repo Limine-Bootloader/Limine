@@ -101,7 +101,9 @@ BREAK = {
     'common/far.asm_uefi_ia32': ('bits 32\n    push 0x10\n    retfd\n',
                                  'common/far.asm_uefi_ia32:3: `retfd`'),
     'stage1/near.asm': ('bits 64\nstart:\n    RETQ ; The same.\n',
-                        'stage1/near.asm:3: `RETQ`')
+                        'stage1/near.asm:3: `RETQ`'),
+    'stage1/fits.asm': ('times -(size > 512) db 0\n',
+                        'stage1/fits.asm:1: a comparison outside the preprocessor')
 }
 
 
