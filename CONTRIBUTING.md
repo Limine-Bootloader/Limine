@@ -311,6 +311,8 @@ the following.
 
 - On x86, every instruction that has an operand size takes its size suffix
   (i.e. `movq`, `outb`), in `asm` and in assembly sources alike.
+- On RISC-V, the frame pointer is `s0`, never `fp`, which GNU as only knows
+  from 2.32 on, in `asm` and in assembly sources alike.
 - GNU assembler sources are run through the C preprocessor and comment with
   `//` and `/* */`. Labels and directives start at column 0, and instructions
   are indented 4 spaces, all in lowercase. Alignment uses `.balign` or
@@ -324,8 +326,8 @@ and integer suffixes.
 New or modified code follows the rules regardless.
 
 The checks hold all code to the rules that no older code breaks: `defined(X)`,
-include guards, and no `enum`s. `checks/check-style` checks just these, without
-building anything.
+include guards, no `enum`s, and `s0` on RISC-V. `checks/check-style` checks
+just these, without building anything.
 
 ### Final style remarks
 

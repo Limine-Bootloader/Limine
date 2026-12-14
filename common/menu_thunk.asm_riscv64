@@ -17,6 +17,6 @@ menu:
         mv      sp, t1
         j       2f
 1:      sd      sp, (t0)
-2:      mv      fp, zero
+2:      mv      s0, zero
         mv      ra, zero
         j       _menu
