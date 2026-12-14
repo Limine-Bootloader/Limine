@@ -166,6 +166,13 @@ int getchar(void) {
 }
 
 int getchar_internal(uint8_t scancode, uint8_t ascii, uint32_t shift_state) {
+#if defined(BIOS)
+    // The keypad shares scan codes with the navigation keys.
+    if (scancode >= 0x47 && scancode <= 0x53
+     && ((ascii >= '0' && ascii <= '9') || ascii == '.')) {
+        return ascii;
+    }
+#endif
     switch (scancode) {
 #if defined(BIOS)
         case 0x44:
