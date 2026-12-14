@@ -1,10 +1,11 @@
 import glob
 import os
 import struct
+import subprocess
 
 from harness.api import check
 from harness.elf import ElfFile
-from harness.env import SRCDIR
+from harness.env import SRCDIR, which
 
 # What the build makes of Limine's own sources, read from the objects it
 # leaves: what a link or a boot only shows where the layout exposes it.
@@ -51,3 +52,40 @@ def build_assembly_data_aligned(t):
         for name, offset, align in global_data(os.path.join(builddir, obj)):
             t.check(offset % 8 == 0 and align >= 8,
                     f'{obj}: {name} at offset {offset:#x} in a section aligned to {align}')
+
+
+def section_bytes(path, name):
+    """The contents of a section of an ELF object."""
+    with open(path, 'rb') as f:
+        e = ElfFile(f.read())
+    _, off, size = e.section(name)
+    return e.data[off:off + size]
+
+
+def riscv_words(code):
+    """The 32-bit instructions of RISC-V code, stepping over compressed ones."""
+    at = 0
+    while at + 2 <= len(code):
+        if code[at] & 3 != 3:
+            at += 2
+            continue
+        yield code[at:at + 4]
+        at += 4
+
+
+@check(ports=['uefi-riscv64'], tags=['build'])
+def build_riscv_cbo_flush(t):
+    """The framebuffer flush, which is encoded by hand as no toolchain before
+    Zicbom can assemble it, is what Clang makes of cbo.flush (a0), a0 being
+    where the compiler is told to put each address."""
+    ref = t.path('cbo.o')
+    res = subprocess.run([which('clang'), '--target=riscv64-unknown-none-elf',
+                          '-march=rv64i_zicbom', '-c', '-x', 'assembler', '-', '-o', ref],
+                         input=b'cbo.flush (a0)\n', stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
+    t.require(res.returncode == 0, f'clang: {res.stdout.decode(errors="replace")}')
+    want = section_bytes(ref, '.text')
+    t.require(len(want) == 4, f'cbo.flush (a0) assembled to {want.hex()}')
+    obj = os.path.join(os.path.dirname(t.env.limine_elf(t.port.name)), 'common', 'lib', 'fb.o')
+    code = section_bytes(obj, '.text.fb_flush_riscv')
+    t.check(want in riscv_words(code), f'no {want.hex()} in fb_flush_riscv: {code.hex()}')

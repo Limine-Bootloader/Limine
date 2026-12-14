@@ -143,13 +143,14 @@ static bool fb_flush_aarch64(volatile void *base, size_t length) {
     return true;
 }
 #elif defined(__riscv)
-__attribute__((target("arch=+zicbom")))
 static bool fb_flush_riscv(volatile void *base, size_t length) {
     const size_t cbom_block_size = riscv_cbom_block_size();
     uintptr_t start = ALIGN_DOWN((uintptr_t)base, cbom_block_size);
     uintptr_t end = ALIGN_UP(CHECKED_ADD((uintptr_t)base, length, return false), cbom_block_size, return false);
     for (uintptr_t ptr = start; ptr < end; ptr += cbom_block_size) {
-        asm volatile("cbo.flush (%0)" :: "r"(ptr) : "memory");
+        // cbo.flush (a0), encoded by hand for toolchains that lack Zicbom.
+        register uintptr_t a0 asm ("a0") = ptr;
+        asm volatile (".4byte 0x0025200f" :: "r"(a0) : "memory");
     }
     asm volatile ("fence rw, rw" ::: "memory");
     return true;
