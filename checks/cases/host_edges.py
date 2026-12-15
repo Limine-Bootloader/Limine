@@ -1,4 +1,5 @@
 import os
+import shutil
 import struct
 import subprocess
 import uuid
@@ -124,6 +125,13 @@ def host_cli_edges(t):
             for args in (('version',), ('version', '--version-only'), ('--print-datadir',)):
                 res = subprocess.run([t.env.bin('limine'), *args], stdout=full, stderr=subprocess.PIPE)
                 t.check(res.returncode != 0, f'{args}: output failed')
+            stdbuf = shutil.which('stdbuf')
+            if stdbuf is not None:
+                # With no buffering, puts can fail even when fflush succeeds.
+                cmd = [stdbuf, '-o0', t.env.bin('limine'), 'version', '--version-only']
+                res = subprocess.run(cmd, stdout=full, stderr=subprocess.PIPE)
+                t.check(res.returncode != 0 and b'Could not write to stdout' in res.stderr,
+                        f'[intent] unbuffered output: exit {res.returncode}, {res.stderr!r}')
     code, out, err = limine(t, 'version', '--version-only')
     t.check(code == 0 and out.count('\n') == 1 and not out.startswith('Limine'), f'--version-only: {out!r}')
     for args, ok in ((('version', '--help'), True), (('version', '-h'), True), (('version', '--bogus'), False)):
