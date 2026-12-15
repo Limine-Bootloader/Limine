@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 #include <fs/file.h>
 
 #if defined(BIOS)
@@ -39,6 +42,10 @@ struct pxenv_get_file_size {
 
 #define TFTP_CLOSE 0x21
 
+#endif
+
+#if defined(UEFI)
+void tftp_cache_dhcp_ack(const union efi_pxe_base_code_packet *ack);
 #endif
 
 struct file_handle *tftp_open(struct volume *part, const char *server_addr, const char *name);
