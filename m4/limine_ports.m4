@@ -113,9 +113,6 @@ LIMINE_PORT_FLAGS([UEFI_X86_64], [the x86-64 UEFI port], [x86_64], [x86_64-unkno
     TCH_LINKER([UEFI_X86_64], [8])
     LIMINE_X86_CHECKS([UEFI_X86_64])
     TCH_PACK_RELATIVE_RELOCS([UEFI_X86_64])
-    # Older GCCs need this for ms_abi calls. Clang has no such flag.
-    AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xno"],
-        [UEFI_X86_64_CFLAGS="$UEFI_X86_64_CFLAGS -maccumulate-outgoing-args"])
     TCH_TEST_LINK([UEFI_X86_64], [script])
 ])
 
