@@ -1,3 +1,8 @@
+# GNU make before 3.81 takes this for an undefined variable.
+ifeq ($(or yes),)
+    $(error GNU make 3.81 or later is required)
+endif
+
 .SUFFIXES:
 .DELETE_ON_ERROR:
 
