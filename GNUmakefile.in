@@ -65,6 +65,7 @@ PYTHON3 := @PYTHON3@
 CC := @CC@
 CC_FOR_BUILD := @CC_FOR_BUILD@
 CFLAGS_FOR_BUILD := @CFLAGS_FOR_BUILD@
+LDFLAGS_FOR_BUILD := @LDFLAGS_FOR_BUILD@
 
 CPPFLAGS := @CPPFLAGS@
 CFLAGS := @CFLAGS@
@@ -154,7 +155,8 @@ $(call MKESCAPE,$(BINDIR))/limine-bios-hdd.h: $(call MKESCAPE,$(BINDIR))/limine-
 # The host utility and limlzpack depend on records of the variables they are
 # built with, named after them, which are compared here and remade when they
 # differ.
-override VARSFILES := $(addprefix host-build/,CC CFLAGS CPPFLAGS LDFLAGS LIBS) $(addprefix tools-build/,CC_FOR_BUILD CFLAGS_FOR_BUILD)
+override VARSFILES := $(addprefix host-build/,CC CFLAGS CPPFLAGS LDFLAGS LIBS) \
+    $(addprefix tools-build/,CC_FOR_BUILD CFLAGS_FOR_BUILD LDFLAGS_FOR_BUILD)
 override CHANGED_VARSFILES := $(foreach f,$(VARSFILES),$(shell printf '%s\n' '$(call SHESCAPE,$($(notdir $(f))))' | cmp -s - '$(call SHESCAPE,$(BUILDDIR))/$(f)' 2>/dev/null || echo $(f)))
 .PHONY: FORCE
 FORCE:
@@ -528,9 +530,12 @@ common-bios: $(call MKESCAPE,$(BUILDDIR))/tools-build/limlzpack
 common-bios-clean:
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))/common-bios'
 
-$(call MKESCAPE,$(BUILDDIR))/tools-build/limlzpack: $(call MKESCAPE,$(SRCDIR))/tools/limlzpack.c $(addprefix $(call MKESCAPE,$(BUILDDIR))/tools-build/,CC_FOR_BUILD CFLAGS_FOR_BUILD)
+$(call MKESCAPE,$(BUILDDIR))/tools-build/limlzpack: $(call MKESCAPE,$(SRCDIR))/tools/limlzpack.c \
+    $(addprefix $(call MKESCAPE,$(BUILDDIR))/tools-build/, \
+    CC_FOR_BUILD CFLAGS_FOR_BUILD LDFLAGS_FOR_BUILD)
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/tools-build'
-	$(CC_FOR_BUILD) $(CFLAGS_FOR_BUILD) -std=c99 -Wall -Wextra $(WERROR_FLAG) '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
+	$(CC_FOR_BUILD) $(CFLAGS_FOR_BUILD) -std=c99 -Wall -Wextra $(WERROR_FLAG) $(LDFLAGS_FOR_BUILD) \
+		'$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 .PHONY: decompressor-clean
 decompressor-clean:
