@@ -288,16 +288,23 @@ $(call MKESCAPE,$(BUILDDIR))/linker_nos2map.ld: linker_bios.ld.in $(call VARSFIL
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))'
 	$(CC_FOR_TARGET) -x c -E -P -undef -DLINKER_NOMAP -DLINKER_NOS2MAP linker_bios.ld.in -o '$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld'
 
+# The stages embed the build ID of a first link without debug information,
+# which holds the paths of the build, so that it does not change with them, and
+# the final link is given the same ID.
+override BIOS_BUILD_ID = \
+    --build-id=0x$$(od -A n -t x1 -j 16 -N 20 \
+        '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.bin' | tr -d ' \n')
+
 $(call MKESCAPE,$(BUILDDIR))/limine_nomap.elf: $(OBJ) linker_bios.ld.in $(call VARSFILES,LD_FOR_TARGET LDFLAGS_FOR_TARGET OBJCOPY_FOR_TARGET)
 	$(MAKE) -f common.mk '$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld'
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL)))' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) --strip-debug '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL)))' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld' -o '$(call SHESCAPE,$@)'
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s2.bin build-id.s2.o
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s3.bin build-id.s3.o
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL)))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) $(BIOS_BUILD_ID) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL)))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nos2map.ld' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/linker_nomap.ld: linker_bios.ld.in $(call VARSFILES,CC_FOR_TARGET)
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))'
@@ -305,14 +312,14 @@ $(call MKESCAPE,$(BUILDDIR))/linker_nomap.ld: linker_bios.ld.in $(call VARSFILES
 
 $(call MKESCAPE,$(BUILDDIR))/limine_nos3map.elf: $(OBJ) linker_bios.ld.in $(call MKESCAPE,$(BUILDDIR))/stage2.map.o $(call VARSFILES,LD_FOR_TARGET LDFLAGS_FOR_TARGET OBJCOPY_FOR_TARGET)
 	$(MAKE) -f common.mk '$(call SHESCAPE,$(BUILDDIR))/linker_nomap.ld'
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o))' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nomap.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) --strip-debug '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o))' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nomap.ld' -o '$(call SHESCAPE,$@)'
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s2.bin build-id.s2.o
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s3.bin build-id.s3.o
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nomap.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) $(BIOS_BUILD_ID) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker_nomap.ld' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/linker.ld: linker_bios.ld.in $(call VARSFILES,CC_FOR_TARGET)
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))'
@@ -320,14 +327,14 @@ $(call MKESCAPE,$(BUILDDIR))/linker.ld: linker_bios.ld.in $(call VARSFILES,CC_FO
 
 $(call MKESCAPE,$(BUILDDIR))/limine.elf: $(OBJ) linker_bios.ld.in $(call MKESCAPE,$(BUILDDIR))/stage2.map.o $(call MKESCAPE,$(BUILDDIR))/full.map.o $(call VARSFILES,LD_FOR_TARGET LDFLAGS_FOR_TARGET OBJCOPY_FOR_TARGET)
 	$(MAKE) -f common.mk '$(call SHESCAPE,$(BUILDDIR))/linker.ld'
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o full.map.o))' -T'$(call SHESCAPE,$(BUILDDIR))/linker.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) --strip-debug '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o full.map.o))' -T'$(call SHESCAPE,$(BUILDDIR))/linker.ld' -o '$(call SHESCAPE,$@)'
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s2.bin build-id.s2.o
 	$(OBJCOPY_FOR_TARGET) -O binary --only-section=.note.gnu.build-id '$(call SHESCAPE,$@)' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.bin'
 	cd '$(call SHESCAPE,$(BUILDDIR))' && \
 		$(OBJCOPY_FOR_TARGET) -I binary -B i386 -O elf32-i386 build-id.s3.bin build-id.s3.o
-	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o full.map.o))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker.ld' -o '$(call SHESCAPE,$@)'
+	$(LD_FOR_TARGET) $(LDFLAGS_FOR_TARGET) $(BIOS_BUILD_ID) '$(call OBJESCAPE,$(addprefix $(BUILDDIR)/,$(OBJ_REL) stage2.map.o full.map.o))' '$(call SHESCAPE,$(BUILDDIR))/build-id.s2.o' '$(call SHESCAPE,$(BUILDDIR))/build-id.s3.o' -T'$(call SHESCAPE,$(BUILDDIR))/linker.ld' -o '$(call SHESCAPE,$@)'
 
 endif
 
