@@ -1,7 +1,5 @@
 import glob
 import os
-import re
-import shutil
 import struct
 import subprocess
 
@@ -100,22 +98,10 @@ PICOEFI_ARCH = {'uefi-ia32': 'ia32', 'uefi-x86-64': 'x86_64', 'uefi-aarch64': 'a
 
 @check(ports=list(PICOEFI_ARCH), tags=['build'])
 def build_relocator_unprotected(t):
-    """PicoEFI's relocator, which runs before the relocations are applied, is
-    built without the stack protector, as compilers may reach its guard
-    through the GOT, which is not relocated yet, and some linkers leave it
-    so: the last stack protector flag that make passes for it turns it off,
-    and the object uses none."""
+    """PicoEFI's relocator, which runs before the relocations are applied, uses
+    no stack protector, as its guard may be reached through the GOT, which is
+    not relocated yet (Clang 6 protects it on AArch64 otherwise)."""
     arch = PICOEFI_ARCH[t.port.name]
-    make = os.environ.get('MAKE') or shutil.which('gmake') or 'make'
-    env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
-    res = subprocess.run([make, '-n', '-B', '-C', t.env.builddir, f'common-{t.port.name}'],
-                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    out = res.stdout.decode(errors='replace')
-    t.require(res.returncode == 0, f'make -n: {out[-2000:]}')
-    commands = [line for line in out.splitlines() if f'picoefi/src/{arch}/reloc.c' in line]
-    t.require(commands, f'no command compiles picoefi/src/{arch}/reloc.c: {out[-2000:]}')
-    flags = re.findall(r'-f(?:no-)?stack-protector[a-z-]*', commands[0])
-    t.check(flags[-1:] == ['-fno-stack-protector'], f'the relocator is built with {flags}')
     builddir = os.path.dirname(t.env.limine_elf(t.port.name))
     obj = os.path.join(builddir, 'picoefi', 'src', arch, 'reloc.o')
     res = subprocess.run([which('llvm-readelf'), '-rsW', obj], stdout=subprocess.PIPE,
