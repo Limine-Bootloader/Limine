@@ -51,7 +51,7 @@ jobs:
       - name: Download the GCC cross toolchain
         if: ${{ matrix.toolchain == 'gnu' }}
         run: |
-          curl -Lo gcc.tar.gz https://mirrors.edge.kernel.org/pub/tools/crosstool/files/bin/x86_64/${{ env.GCC_VERSION }}/x86_64-gcc-${{ env.GCC_VERSION }}-nolibc-${{ matrix.gnu_arch }}-linux.tar.gz
+          curl -Lo gcc.tar.gz https://cdn.kernel.org/pub/tools/crosstool/files/bin/x86_64/${{ env.GCC_VERSION }}/x86_64-gcc-${{ env.GCC_VERSION }}-nolibc-${{ matrix.gnu_arch }}-linux.tar.gz
           tar -xf gcc.tar.gz
           echo "$(pwd -P)/gcc-${{ env.GCC_VERSION }}-nolibc/${{ matrix.gnu_arch }}-linux/bin" >> "$GITHUB_PATH"
 
