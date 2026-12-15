@@ -303,8 +303,8 @@ EDITOR_ENTRY = '/Only\n    protocol: limine\n    cmdline: abcdef\n    path: boot
 
 @check(ports=['bios'], tags=['menu'])
 def menu_keypad(t):
-    """Num Lock selects digits and the decimal point on the keypad."""
-    m = boot_menu(t, 'timeout: no\n' + EDITOR_ENTRY)
+    """AZERTY remaps 1 and dot only outside the numeric keypad."""
+    m = boot_menu(t, 'timeout: no\nkeyboard_layout: azerty\n' + EDITOR_ENTRY)
     wait_menu(t, m)
     m.press('e')
     t.wait_text(m, 'cmdline: abcdef')
@@ -312,6 +312,8 @@ def menu_keypad(t):
     wait_cursor(t, m, 'cmdline: abcdef1.')
     m.press('num_lock', 'kp_7')
     wait_cursor(t, m, '', 'cmdline: abcdef1.')
+    m.press('end', '1', 'dot')
+    wait_cursor(t, m, 'cmdline: abcdef1.&:')
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
