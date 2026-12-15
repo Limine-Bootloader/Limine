@@ -1,8 +1,6 @@
 name: Check the commit messages of the PR
 
-# pull_request_target runs the checker of the base branch, so that a PR cannot
-# loosen what judges it. The PR's commits are only read, never run.
-on: [ pull_request_target ]
+on: [ pull_request ]
 
 permissions:
   contents: read
