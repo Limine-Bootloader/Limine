@@ -393,14 +393,25 @@ static struct volume *pxe_from_efi_handle(efi_handle handle) {
         return vol;
     }
 
-    if (!pxe_base_code->mode->dhcp_discover_valid) {
-        print("PXE somehow didn't use DHCP?\n");
-        return NULL;
-    }
-
     if (pxe_base_code->mode->using_ipv6) {
         print("Sorry, unsupported: PXE IPv6\n");
         return NULL;
+    }
+
+    if (pxe_base_code->mode->dhcp_discover_valid == 0) {
+        // U-Boot leaves started and dhcp_discover_valid zero on its PXE stub
+        // while exposing SNP on the same handle for the SNP TFTP fallback.
+        bool snp_fallback = false;
+        if (pxe_base_code->mode->started == 0) {
+            struct efi_guid snp_guid = EFI_SIMPLE_NETWORK_PROTOCOL_GUID;
+            struct efi_simple_network_protocol *snp = NULL;
+            efi_status snp_status = gBS->handle_protocol(handle, &snp_guid, (void **)&snp);
+            snp_fallback = snp_status == EFI_SUCCESS && snp != NULL;
+        }
+        if (!snp_fallback) {
+            print("PXE somehow didn't use DHCP?\n");
+            return NULL;
+        }
     }
 
     vol = pxe_bind_volume(handle, pxe_base_code);
