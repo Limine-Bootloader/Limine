@@ -215,9 +215,8 @@ TCH_TOOLCHAIN([CC_FOR_TARGET], [CFLAGS_FOR_TARGET], [LD_FOR_TARGET], [LDFLAGS_FO
     [OBJCOPY_FOR_TARGET OBJDUMP_FOR_TARGET READELF_FOR_TARGET], [ELF])
 AS_IF([test "x$NEED_NASM" = "xyes"], [
     TCH_GET_PROG([NASM], [nasm])
-    # nasm 2.11 rejects the warnings that the build turns off, and puts no
-    # 64-bit code in the 32-bit objects of IA-32 code.
-    TCH_TOOL([NASM], [Limine], [NASM 2.12])
+    # nasm before 2.12.02 rejects the warnings that the build turns off.
+    TCH_TOOL([NASM], [Limine], [NASM 2.12.02])
 ])
 # The oldest versions that the build and its dependencies work with.
 TCH_COMPILER_VERSION([Limine], [5])
