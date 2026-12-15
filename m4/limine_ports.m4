@@ -42,8 +42,7 @@ AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xno"],
 LIMINE_PORT_FLAGS([BIOS], [the x86 BIOS port], [i686], [i686-unknown-none-elf], [__i386__], [-m32],
     [$limine_cflags -fno-PIC -m32 -march=i686 -mno-80387 -mno-mmx${limine_x86_mflags:+ $limine_x86_mflags}],
     [$limine_ldflags -m elf_i386 -static --build-id=sha1], [
-    # LLD 7 takes no symbol map, which is not allocated, among read-only data.
-    TCH_LINKER([BIOS], [8])
+    TCH_LINKER([BIOS])
     LIMINE_X86_CHECKS([BIOS])
     # Some linkers produce a PIE by default, which the BIOS port cannot be
     # linked as.
