@@ -48,7 +48,7 @@ if ! test -f version; then
     clone_repo_commit \
         https://github.com/osdev0/autoconf-toolchain-helper.git \
         autoconf-toolchain-helper \
-        4693b89f5ce85f91971a22dbc22fa2b021c5ad18
+        0587728e901fa3bfe8043eba706a334b42e3709d
 
     clone_repo_commit \
         https://github.com/osdev0/freestanding-c-hdrs.git \
