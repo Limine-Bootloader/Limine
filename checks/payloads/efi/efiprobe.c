@@ -1393,6 +1393,17 @@ static void cmd_wdfail(void) {
     out("K wdfail=0\n");
 }
 
+static efi_set_timer real_set_timer;
+
+// Refuse just the menu's 937 ms wait, leaving firmware timers alone.
+static efi_status EFI_API failing_input_timer(efi_event event, uint32_t type, uint64_t ticks) {
+    if (type == EFI_TIMER_RELATIVE && ticks == 9370000) {
+        out("K settimerfail=1\n");
+        return EFI_DEVICE_ERROR;
+    }
+    return real_set_timer(event, type, ticks);
+}
+
 static efi_exit_boot_services real_exit_boot_services;
 static uint64_t ebs_failures, ebs_fragment_pages;
 
@@ -1833,6 +1844,16 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_smbios3(tok + 8);
         } else if (sprefix(tok, "wdfail")) {
             cmd_wdfail();
+        } else if (sprefix(tok, "settimerfail")) {
+            real_set_timer = bs->set_timer;
+            bs->set_timer = failing_input_timer;
+            bs->hdr.crc32 = 0;
+            uint32_t crc;
+            efi_status status = bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+            if (status != EFI_SUCCESS) {
+                return status;
+            }
+            bs->hdr.crc32 = crc;
         } else if (sprefix(tok, "ebsfail:")) {
             cmd_ebsfail(tok + 8);
         } else if (sprefix(tok, "loadimagefail:")) {

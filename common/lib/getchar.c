@@ -425,6 +425,20 @@ int pit_sleep_and_quit_on_keypress(int seconds) {
 #endif
 
 #if defined(UEFI)
+static efi_event start_input_timer(uint64_t milliseconds) {
+    efi_event timer;
+    efi_status status = gBS->create_event(EFI_EVT_TIMER, EFI_TPL_CALLBACK, NULL, NULL, &timer);
+    if (status != EFI_SUCCESS) {
+        return NULL;
+    }
+    uint64_t ticks = milliseconds > UINT64_MAX / 10000 ? UINT64_MAX : milliseconds * 10000;
+    if (gBS->set_timer(timer, EFI_TIMER_RELATIVE, ticks) != EFI_SUCCESS) {
+        gBS->close_event(timer);
+        return NULL;
+    }
+    return timer;
+}
+
 // The firmware's console can pass on what a terminal sent as one sequence over
 // several of its polls of the serial line, so the next key of a sequence is
 // waited for rather than taken to be missing. EFI_TIMEOUT if none comes.
@@ -434,17 +448,16 @@ static efi_status read_sequence_key(
     struct efi_simple_text_input_protocol *sproto,
     struct efi_key_data *kd
 ) {
-    efi_event events[2];
-    size_t which;
+    efi_event event = ext ? exproto->wait_for_key_ex : sproto->wait_for_key;
+    efi_event events[] = { event, start_input_timer(100) };
+    if (events[1] == NULL) {
+        return EFI_TIMEOUT;
+    }
 
-    events[0] = ext ? exproto->wait_for_key_ex : sproto->wait_for_key;
-    gBS->create_event(EFI_EVT_TIMER, EFI_TPL_CALLBACK, NULL, NULL, &events[1]);
-    // 100ms, in 100ns units.
-    gBS->set_timer(events[1], EFI_TIMER_RELATIVE, 1000000);
-    gBS->wait_for_event(2, events, &which);
+    size_t which = SIZE_MAX;
+    efi_status status = gBS->wait_for_event(2, events, &which);
     gBS->close_event(events[1]);
-
-    if (which == 1) {
+    if (status != EFI_SUCCESS || which != 0) {
         return EFI_TIMEOUT;
     }
 
@@ -487,11 +500,27 @@ static int input_sequence(
     }
 }
 
+// If the timer or WaitForEvent fails, keep accepting input and bound
+// the wait even when no events fire.
+static size_t poll_input_events(
+    const efi_event *events,
+    size_t count,
+    size_t timer_idx,
+    uint64_t *milliseconds
+) {
+    while (*milliseconds != 0) {
+        gBS->stall(1000);
+        (*milliseconds)--;
+        for (size_t i = 0; i < count; i++) {
+            if (events[i] != NULL && gBS->check_event(events[i]) == EFI_SUCCESS) {
+                return i;
+            }
+        }
+    }
+    return timer_idx;
+}
+
 static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
-    struct efi_key_data kd;
-
-    size_t which;
-
     efi_event events[18];
 
     size_t pointer_count = 0;
@@ -529,85 +558,83 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
         pointer_count = mouse_get_efi_events(&events[2], 16);
     }
 
-restart:
-    gBS->create_event(EFI_EVT_TIMER, EFI_TPL_CALLBACK, NULL, NULL, &events[1]);
+    size_t count = 2 + pointer_count;
+    efi_event timer = start_input_timer(milliseconds);
+    events[1] = timer;
+    bool poll = timer == NULL;
+    int ret = 0;
 
-    gBS->set_timer(events[1], EFI_TIMER_RELATIVE,
-                  milliseconds > UINT64_MAX / 10000 ? UINT64_MAX : milliseconds * 10000);
-
-again:
-    memset(&kd, 0, sizeof(struct efi_key_data));
-
-    gBS->wait_for_event(2 + pointer_count, events, &which);
-
-    if (which == 1) {
-        gBS->close_event(events[1]);
-        return 0;
-    }
-
-    if (which >= 2) {
-        int ev = mouse_handle_efi_event(which - 2);
-        if (ev != 0) {
-            gBS->close_event(events[1]);
-            return GETCHAR_MOUSE;
-        }
-        goto again;
-    }
-
-    efi_status status;
-    if (use_sproto) {
-        status = sproto->read_key_stroke(sproto, &kd.key);
-    } else {
-        status = exproto->read_key_stroke_ex(exproto, &kd);
-    }
-
-    if (status != EFI_SUCCESS) {
-        goto again;
-    }
-
-    if ((kd.key_state.key_shift_state & EFI_SHIFT_STATE_VALID) == 0) {
-        kd.key_state.key_shift_state = 0;
-    }
-
-    if (serial == true && kd.key.scan_code == 0x08) {
-        gBS->close_event(events[1]);
-        return '\b';
-    }
-
-    if (kd.key.scan_code == EFI_SCAN_ESC) {
-        gBS->close_event(events[1]);
-
-        status = read_sequence_key(!use_sproto, exproto, sproto, &kd);
-
-        if (status == EFI_TIMEOUT) {
-            return GETCHAR_ESCAPE;
+    // Check the original timer on retries too. A stream of ignored keys
+    // can otherwise keep winning over it in WaitForEvent.
+    do {
+        size_t which = SIZE_MAX;
+        if (poll) {
+            which = poll_input_events(events, count, 1, &milliseconds);
+        } else {
+            efi_status status = gBS->wait_for_event(count, events, &which);
+            if (status != EFI_SUCCESS || which >= count) {
+                poll = true;
+                continue;
+            }
         }
 
+        if (which == 1) {
+            break;
+        }
+        if (which >= 2) {
+            if (mouse_handle_efi_event(which - 2) != 0) {
+                ret = GETCHAR_MOUSE;
+                break;
+            }
+            continue;
+        }
+
+        struct efi_key_data kd = { 0 };
+        efi_status status;
+        if (use_sproto) {
+            status = sproto->read_key_stroke(sproto, &kd.key);
+        } else {
+            status = exproto->read_key_stroke_ex(exproto, &kd);
+        }
         if (status != EFI_SUCCESS) {
-            goto restart;
+            continue;
+        }
+        if ((kd.key_state.key_shift_state & EFI_SHIFT_STATE_VALID) == 0) {
+            kd.key_state.key_shift_state = 0;
+        }
+        if (serial && kd.key.scan_code == 0x08) {
+            ret = '\b';
+            break;
+        }
+        if (kd.key.scan_code == EFI_SCAN_ESC) {
+            status = read_sequence_key(!use_sproto, exproto, sproto, &kd);
+            if (status == EFI_TIMEOUT) {
+                ret = GETCHAR_ESCAPE;
+                break;
+            }
+            if (status == EFI_SUCCESS
+             && (kd.key.unicode_char == '[' || kd.key.unicode_char == 'O')) {
+                ret = input_sequence(kd.key.unicode_char == 'O', !use_sproto, exproto, sproto);
+                break;
+            }
+            continue;
         }
 
-        if (kd.key.unicode_char == '[' || kd.key.unicode_char == 'O') {
-            return input_sequence(kd.key.unicode_char == 'O', !use_sproto, exproto, sproto);
+        // Narrowing a wider code would alias an unrelated key.
+        if (kd.key.scan_code <= 0xff && kd.key.unicode_char <= 0xff) {
+            int key = getchar_internal(
+                kd.key.scan_code, kd.key.unicode_char, kd.key_state.key_shift_state
+            );
+            if (key != -1) {
+                ret = key;
+                break;
+            }
         }
+    } while (timer == NULL || gBS->check_event(timer) != EFI_SUCCESS);
 
-        goto restart;
+    if (timer != NULL) {
+        gBS->close_event(timer);
     }
-
-    // getchar_internal() takes 8-bit codes, and narrowing a wider one would
-    // alias an unrelated key. None of the scan codes it handles is wider.
-    if (kd.key.scan_code > 0xff || kd.key.unicode_char > 0xff) {
-        goto again;
-    }
-
-    int ret = getchar_internal(kd.key.scan_code, kd.key.unicode_char,
-                               kd.key_state.key_shift_state);
-
-    if (ret == -1) {
-        goto again;
-    }
-
-    gBS->close_event(events[1]);
     return ret;
 }
 
@@ -622,4 +649,4 @@ int pit_sleep_ms_and_quit_on_input(uint64_t milliseconds) {
 int pit_sleep_and_quit_on_keypress(int seconds) {
     return pit_sleep_ms_and_quit_on_keypress((uint64_t)seconds * 1000);
 }
-#endif
+#endif // defined(UEFI)
