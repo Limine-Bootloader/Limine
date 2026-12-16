@@ -7,8 +7,8 @@ from harness import efivars
 from harness.efivars import GLOBAL, LOADER, load_option, utf16z
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
-from cases._common import (boot_entry, check_report_clean, countdown_start, entry, kernel_file, limine_version,
-                           screen_text, wait_panic)
+from cases._common import (boot_entry, check_report_clean, countdown_start, countdown_stopped,
+                           entry, kernel_file, limine_version, screen_text, wait_panic)
 from cases.menu import booted_cmdline, menu_entry, nothing_booted, tree_menu
 
 # What only UEFI Limine does: the Boot Loader Interface (systemd.io's document,
@@ -371,21 +371,72 @@ def console_input_menu(t, *modes, timeout='no', fail_timer=False):
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
 def uefi_console_input_quirks(t):
-    """The console still delivers keys when SimpleTextInputEx has no event
-    or shares its event with SimpleTextInput but returns no key [intent]."""
-    from cases.menu import wait_menu
-    for modes in (('null',), ('shared',)):
+    """Keyboard input still works when firmware leaves the standard console-in
+    handle disconnected from hardware keyboards, breaks SimpleTextInputEx, or
+    leaves a spurious always-signalled handle around [intent]."""
+    from cases.menu import type_in, wait_cursor, wait_menu
+    m = console_input_menu(t, 'dead', timeout=30)
+    t.wait_text(m, 'Booting automatically in')
+    m.press('down')
+    t.wait_screen(m, lambda s: 'Booting automatically' not in screen_text(s), desc='timer gone')
+    t.check(countdown_stopped(t, m) and nothing_booted(t, m, 0), 'first key stops the countdown')
+    m.press('ret')
+    t.expect_eq(booted_cmdline(t, m), 'second', 'dead ConIn: first key also moves the selection')
+    m.stop()
+
+    for modes in (('null',), ('shared',), ('dead', 'sticky')):
         m = console_input_menu(t, *modes)
         wait_menu(t, m)
         m.press('down', 'ret')
         t.expect_eq(booted_cmdline(t, m), 'second', f'{modes}: key navigation works')
         m.stop()
 
+    m = console_input_menu(t, 'dead')
+    wait_menu(t, m)
+    m.press('down', 'e')
+    t.wait_text(m, 'cmdline: second')
+    m.press('down', 'down', 'end')
+    wait_cursor(t, m, 'cmdline: second')
+    type_in(t, m, 'ok', 'cmdline: second')
+    t.wait_text(m, 'cmdline: secondok')
+    m.press('f10')
+    t.expect_eq(booted_cmdline(t, m), 'secondok',
+                'dead ConIn: editor typing produces single exact keys')
+    m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
+def uefi_console_input_countdown(t):
+    """Repeated wakeups with no key, a zero key, or no key after a single
+    ignored F3 must let the countdown expire [intent]."""
+    for mode in ('sticky', 'empty', 'f3'):
+        m = console_input_menu(t, mode, timeout=2)
+        t.expect_eq(booted_cmdline(t, m, timeout=20), 'first', f'{mode}: default entry booted')
+        t.check('K badconin.read=1' in m.stream(t.kernel_channel).text(), f'{mode}: Ex read')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
+def uefi_console_input_fallback(t):
+    """Only SimpleTextInput offers the second entry's hotkey. Ex shares its
+    event across handles, consumes its sole signal, has an invalid event,
+    or never signals its own event [intent]."""
+    # A second tick would enumerate the handles again and could hide the
+    # loss of a source when rebuilding the event list.
+    for mode in ('split', 'once', 'unsupported', 'invalid', 'silent'):
+        m = console_input_menu(t, mode, timeout=1)
+        t.expect_eq(booted_cmdline(t, m, timeout=20), 'second', f'{mode}: Simple supplied key 2')
+        read_ex = 'K badconin.read=1' in m.stream(t.kernel_channel).text()
+        t.expect_eq(read_ex, mode not in ('invalid', 'silent'), f'{mode}: Ex read on signal')
+        m.stop()
+
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
 def uefi_console_input_timer(t):
-    """The countdown still expires if SetTimer fails [intent]."""
-    m = console_input_menu(t, timeout='0.937', fail_timer=True)
-    m.wait_for(t.kernel_channel, 'K settimerfail=1', 60)
-    t.expect_eq(booted_cmdline(t, m, timeout=20), 'first', 'menu with no timer')
-    m.stop()
+    """If SetTimer fails, the menu still responds to input and the default
+    entry still boots in the absence of input [intent]."""
+    for modes, expected in ((('once',), 'second'), ((), 'first')):
+        m = console_input_menu(t, *modes, timeout='0.937', fail_timer=True)
+        m.wait_for(t.kernel_channel, 'K settimerfail=1', 60)
+        t.expect_eq(booted_cmdline(t, m, timeout=20), expected, 'menu with no timer')
+        m.stop()

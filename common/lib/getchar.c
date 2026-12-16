@@ -484,12 +484,29 @@ static void add_input_handle(
 static size_t collect_input_sources(struct input_source *sources) {
     size_t count = 0;
 
+    // Give ConIn the first chance to drain its devices. Some firmware
+    // leaves a working keyboard detached from the console altogether.
     if (gST->console_in_handle != NULL) {
         add_input_handle(sources, &count, gST->console_in_handle, &exproto_guid);
         add_input_handle(sources, &count, gST->console_in_handle, &sproto_guid);
     }
     add_input_source(sources, &count, NULL, gST->con_in);
 
+    struct efi_guid *guids[] = { &exproto_guid, &sproto_guid };
+    for (size_t i = 0; i < SIZEOF_ARRAY(guids); i++) {
+        size_t handle_count;
+        efi_handle *handles;
+        efi_status status = gBS->locate_handle_buffer(
+            EFI_BY_PROTOCOL, guids[i], NULL, &handle_count, &handles
+        );
+        if (status != EFI_SUCCESS || handles == NULL) {
+            continue;
+        }
+        for (size_t j = 0; j < handle_count && count < MAX_INPUT_SOURCES; j++) {
+            add_input_handle(sources, &count, handles[j], guids[i]);
+        }
+        gBS->free_pool(handles);
+    }
     return count;
 }
 
