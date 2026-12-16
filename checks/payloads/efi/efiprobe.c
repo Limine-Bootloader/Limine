@@ -1615,6 +1615,95 @@ static void cmd_lateacpi(void) {
     out("K lateacpi=0\n");
 }
 
+static efi_status EFI_API bad_conin_reset_ex(
+    struct efi_simple_text_input_ex_protocol *proto,
+    bool extended_verification
+) {
+    (void)proto;
+    (void)extended_verification;
+    return EFI_SUCCESS;
+}
+
+static efi_status EFI_API bad_conin_read_ex_not_ready(
+    struct efi_simple_text_input_ex_protocol *proto,
+    struct efi_key_data *key_data
+) {
+    (void)proto;
+    (void)key_data;
+    return EFI_NOT_READY;
+}
+
+static efi_status EFI_API bad_conin_set_state(
+    struct efi_simple_text_input_ex_protocol *proto,
+    efi_key_toggle_state *toggle_state
+) {
+    (void)proto;
+    (void)toggle_state;
+    return EFI_UNSUPPORTED;
+}
+
+static efi_status EFI_API bad_conin_reg_notify(
+    struct efi_simple_text_input_ex_protocol *proto,
+    struct efi_key_data *key_data,
+    efi_key_notify_function fn,
+    void **notify_handle
+) {
+    (void)proto;
+    (void)key_data;
+    (void)fn;
+    (void)notify_handle;
+    return EFI_UNSUPPORTED;
+}
+
+static efi_status EFI_API bad_conin_unreg_notify(
+    struct efi_simple_text_input_ex_protocol *proto,
+    void *notify_handle
+) {
+    (void)proto;
+    (void)notify_handle;
+    return EFI_UNSUPPORTED;
+}
+
+static struct efi_simple_text_input_ex_protocol bad_conin_exproto = {
+    .reset = bad_conin_reset_ex,
+    .read_key_stroke_ex = bad_conin_read_ex_not_ready,
+    .set_state = bad_conin_set_state,
+    .register_key_notify = bad_conin_reg_notify,
+    .unregister_key_notify = bad_conin_unreg_notify
+};
+
+static efi_status replace_input(struct efi_guid *guid, void *replacement) {
+    efi_handle h = st->console_in_handle;
+    void *iface;
+    efi_status s = bs->handle_protocol(h, guid, &iface);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    s = bs->reinstall_protocol_interface(h, guid, iface, replacement);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    s = bs->handle_protocol(h, guid, &iface);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    return iface == replacement ? EFI_SUCCESS : EFI_PROTOCOL_ERROR;
+}
+
+static efi_status cmd_badconin(const char *mode) {
+    struct efi_guid exg = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
+    if (sprefix(mode, "null") || sprefix(mode, "shared")) {
+        if (st->con_in == NULL || st->con_in->wait_for_key == NULL) {
+            return EFI_NOT_FOUND;
+        }
+        bad_conin_exproto.wait_for_key_ex = sprefix(mode, "null")
+            ? NULL
+            : st->con_in->wait_for_key;
+        return replace_input(&exg, &bad_conin_exproto);
+    }
+    return EFI_INVALID_PARAMETER;
+}
+
 // An OS loader's own memory type, UEFI 2.11 section 7.2.1, which no firmware
 // allocation shares.
 #define MEMATTR_TYPE 0x80000000
@@ -1895,6 +1984,9 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             bs->stall((size_t)parse_hex(tok + 6, NULL) * 1000);
         } else if (sprefix(tok, "exit:")) {
             return cmd_exit(tok + 5);
+        } else if (sprefix(tok, "badconin:")) {
+            efi_status status = cmd_badconin(tok + 9);
+            out("K badconin.%s=%x\n", tok + 9, (uint64_t)status);
         } else if (sprefix(tok, "reset:")) {
             out("E DONE\n");
             uint32_t t = EFI_RESET_WARM;

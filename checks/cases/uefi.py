@@ -353,13 +353,39 @@ def uefi_watchdog_not_disabled(t):
     t.check('WARNING: Failed to disable watchdog timer!' in serial, 'the warning')
 
 
+def console_input_menu(t, *modes, timeout='no', fail_timer=False):
+    from cases.chainload import probe_then_limine
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
+    config = (f'timeout: {timeout}\nmouse: no\n' + menu_entry(1, 'First', 'first')
+              + menu_entry(1, 'Second', 'second'))
+    commands = ' '.join(f'badconin:{mode}' for mode in modes)
+    if fail_timer:
+        commands = f'settimerfail {commands}'.rstrip()
+    m = probe_then_limine(t, commands, config, files)
+    m.wait_for(t.kernel_channel, 'K chain.load=0', 60)
+    lines = m.stream(t.kernel_channel).text().splitlines()
+    for mode in modes:
+        t.require(f'K badconin.{mode}=0' in lines, f'{mode}: probe set up console input')
+    return m
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
+def uefi_console_input_quirks(t):
+    """The console still delivers keys when SimpleTextInputEx has no event
+    or shares its event with SimpleTextInput but returns no key [intent]."""
+    from cases.menu import wait_menu
+    for modes in (('null',), ('shared',)):
+        m = console_input_menu(t, *modes)
+        wait_menu(t, m)
+        m.press('down', 'ret')
+        t.expect_eq(booted_cmdline(t, m), 'second', f'{modes}: key navigation works')
+        m.stop()
+
+
 @check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
 def uefi_console_input_timer(t):
     """The countdown still expires if SetTimer fails [intent]."""
-    from cases.chainload import probe_then_limine
-    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
-    config = 'timeout: 0.937\nmouse: no\n' + menu_entry(1, 'First', 'first')
-    m = probe_then_limine(t, 'settimerfail', config, files)
+    m = console_input_menu(t, timeout='0.937', fail_timer=True)
     m.wait_for(t.kernel_channel, 'K settimerfail=1', 60)
     t.expect_eq(booted_cmdline(t, m, timeout=20), 'first', 'menu with no timer')
     m.stop()

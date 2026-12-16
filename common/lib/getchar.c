@@ -425,6 +425,138 @@ int pit_sleep_and_quit_on_keypress(int seconds) {
 #endif
 
 #if defined(UEFI)
+// Each keyboard can expose both SimpleTextInputEx and SimpleTextInput.
+#define MAX_INPUT_SOURCES 32
+#define MAX_MOUSE_EVENTS 16
+
+struct input_source {
+    struct efi_simple_text_input_ex_protocol *exproto;
+    struct efi_simple_text_input_protocol *sproto;
+    efi_event event;
+    size_t empty_reads;
+};
+
+static struct efi_guid exproto_guid = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
+static struct efi_guid sproto_guid = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
+
+static void add_input_source(
+    struct input_source *sources,
+    size_t *count,
+    struct efi_simple_text_input_ex_protocol *exproto,
+    struct efi_simple_text_input_protocol *sproto
+) {
+    if (*count == MAX_INPUT_SOURCES || (exproto == NULL && sproto == NULL)) {
+        return;
+    }
+    efi_event event = exproto != NULL ? exproto->wait_for_key_ex : sproto->wait_for_key;
+    if (event == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < *count; i++) {
+        if (sources[i].exproto == exproto && sources[i].sproto == sproto) {
+            return;
+        }
+    }
+    sources[(*count)++] = (struct input_source){
+        .exproto = exproto,
+        .sproto = sproto,
+        .event = event
+    };
+}
+
+static void add_input_handle(
+    struct input_source *sources,
+    size_t *count,
+    efi_handle handle,
+    struct efi_guid *guid
+) {
+    void *proto;
+    if (gBS->handle_protocol(handle, guid, &proto) != EFI_SUCCESS) {
+        return;
+    }
+    if (guid == &exproto_guid) {
+        add_input_source(sources, count, proto, NULL);
+    } else {
+        add_input_source(sources, count, NULL, proto);
+    }
+}
+
+static size_t collect_input_sources(struct input_source *sources) {
+    size_t count = 0;
+
+    if (gST->console_in_handle != NULL) {
+        add_input_handle(sources, &count, gST->console_in_handle, &exproto_guid);
+        add_input_handle(sources, &count, gST->console_in_handle, &sproto_guid);
+    }
+    add_input_source(sources, &count, NULL, gST->con_in);
+
+    return count;
+}
+
+static size_t prepare_input_events(
+    const struct input_source *sources,
+    size_t source_count,
+    efi_event *events
+) {
+    size_t count = 0;
+    for (size_t i = 0; i < source_count; i++) {
+        efi_event event = sources[i].event;
+        if (event == NULL) {
+            continue;
+        }
+        size_t j = 0;
+        while (j < count && events[j] != event) {
+            j++;
+        }
+        if (j == count) {
+            events[count++] = event;
+        }
+    }
+    return count;
+}
+
+static efi_status read_key(const struct input_source *src, struct efi_key_data *kd) {
+    *kd = (struct efi_key_data){ 0 };
+    efi_status status;
+    if (src->exproto != NULL) {
+        status = src->exproto->read_key_stroke_ex(src->exproto, kd);
+    } else {
+        status = src->sproto->read_key_stroke(src->sproto, &kd->key);
+    }
+    if (status == EFI_SUCCESS && kd->key.scan_code == 0 && kd->key.unicode_char == 0) {
+        return EFI_NOT_READY;
+    }
+    return status;
+}
+
+// WaitForEvent consumes the signal. Try every reader sharing it before
+// waiting again, including SimpleTextInput on the same handle.
+static struct input_source *read_input_event(
+    struct input_source *sources,
+    size_t source_count,
+    efi_event event,
+    struct efi_key_data *kd
+) {
+    for (size_t i = 0; i < source_count; i++) {
+        struct input_source *src = &sources[i];
+        if (src->event != event) {
+            continue;
+        }
+        efi_status status = read_key(src, kd);
+        if (status == EFI_SUCCESS) {
+            src->empty_reads = 0;
+            return src;
+        }
+
+        // A spurious wakeup is possible even on a working console. A
+        // permanently signalled event would starve all later events.
+        if (status != EFI_NOT_READY || ++src->empty_reads >= 4) {
+            src->event = NULL;
+        }
+    }
+    return NULL;
+}
+
 static efi_event start_input_timer(uint64_t milliseconds) {
     efi_event timer;
     efi_status status = gBS->create_event(EFI_EVT_TIMER, EFI_TPL_CALLBACK, NULL, NULL, &timer);
@@ -442,14 +574,8 @@ static efi_event start_input_timer(uint64_t milliseconds) {
 // The firmware's console can pass on what a terminal sent as one sequence over
 // several of its polls of the serial line, so the next key of a sequence is
 // waited for rather than taken to be missing. EFI_TIMEOUT if none comes.
-static efi_status read_sequence_key(
-    bool ext,
-    struct efi_simple_text_input_ex_protocol *exproto,
-    struct efi_simple_text_input_protocol *sproto,
-    struct efi_key_data *kd
-) {
-    efi_event event = ext ? exproto->wait_for_key_ex : sproto->wait_for_key;
-    efi_event events[] = { event, start_input_timer(100) };
+static efi_status read_sequence_key(const struct input_source *src, struct efi_key_data *kd) {
+    efi_event events[] = { src->event, start_input_timer(100) };
     if (events[1] == NULL) {
         return EFI_TIMEOUT;
     }
@@ -460,28 +586,16 @@ static efi_status read_sequence_key(
     if (status != EFI_SUCCESS || which != 0) {
         return EFI_TIMEOUT;
     }
-
-    if (ext) {
-        return exproto->read_key_stroke_ex(exproto, kd);
-    }
-    return sproto->read_key_stroke(sproto, &kd->key);
+    return read_key(src, kd);
 }
 
-static int input_sequence(
-    bool ss3,
-    bool ext,
-    struct efi_simple_text_input_ex_protocol *exproto,
-    struct efi_simple_text_input_protocol *sproto
-) {
-    efi_status status;
+static int input_sequence(bool ss3, const struct input_source *src) {
     struct efi_key_data kd;
-
     int val = 0;
     bool first_param = true;
 
     for (;;) {
-        status = read_sequence_key(ext, exproto, sproto, &kd);
-
+        efi_status status = read_sequence_key(src, &kd);
         if (status != EFI_SUCCESS) {
             return 0;
         }
@@ -521,82 +635,75 @@ static size_t poll_input_events(
 }
 
 static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
-    efi_event events[18];
-
-    size_t pointer_count = 0;
-
     // Hand over mouse state accumulated while nobody was listening (e.g. a
     // pointer position preserved across a menu re-entry) before blocking.
     if (deliver_mouse && mouse_state_pending()) {
         return GETCHAR_MOUSE;
     }
 
-    struct efi_guid exproto_guid = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
-    struct efi_guid sproto_guid = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
-    struct efi_simple_text_input_ex_protocol *exproto = NULL;
-    struct efi_simple_text_input_protocol *sproto = NULL;
-
-    bool use_sproto = false;
-
-    if (gBS->handle_protocol(gST->console_in_handle, &exproto_guid, (void **)&exproto) != EFI_SUCCESS) {
-        if (gBS->handle_protocol(gST->console_in_handle, &sproto_guid, (void **)&sproto) != EFI_SUCCESS) {
-            if (gST->con_in != NULL) {
-                sproto = gST->con_in;
-            } else {
-                panic(false, "Your input device doesn't have an input protocol!");
-            }
-        }
-
-        events[0] = sproto->wait_for_key;
-
-        use_sproto = true;
-    } else {
-        events[0] = exproto->wait_for_key_ex;
-    }
-
-    if (deliver_mouse) {
-        pointer_count = mouse_get_efi_events(&events[2], 16);
-    }
-
-    size_t count = 2 + pointer_count;
+    struct input_source sources[MAX_INPUT_SOURCES];
+    size_t source_count = collect_input_sources(sources);
+    efi_event pointers[MAX_MOUSE_EVENTS];
+    size_t pointer_count = deliver_mouse ? mouse_get_efi_events(pointers, MAX_MOUSE_EVENTS) : 0;
     efi_event timer = start_input_timer(milliseconds);
-    events[1] = timer;
     bool poll = timer == NULL;
     int ret = 0;
 
     // Check the original timer on retries too. A stream of ignored keys
     // can otherwise keep winning over it in WaitForEvent.
     do {
+        efi_event events[MAX_INPUT_SOURCES + 1 + MAX_MOUSE_EVENTS];
+        size_t timer_idx = prepare_input_events(sources, source_count, events);
+        size_t count = timer_idx;
+        events[count++] = timer;
+        for (size_t i = 0; i < pointer_count; i++) {
+            if (pointers[i] != NULL) {
+                events[count++] = pointers[i];
+            }
+        }
+
         size_t which = SIZE_MAX;
         if (poll) {
-            which = poll_input_events(events, count, 1, &milliseconds);
+            which = poll_input_events(events, count, timer_idx, &milliseconds);
         } else {
             efi_status status = gBS->wait_for_event(count, events, &which);
+            if (status == EFI_INVALID_PARAMETER && which < count && which != timer_idx) {
+                // UEFI 2.11 section 7.1.5 identifies the offending event.
+                efi_event bad = events[which];
+                for (size_t i = 0; i < source_count; i++) {
+                    if (sources[i].event == bad) {
+                        sources[i].event = NULL;
+                    }
+                }
+                for (size_t i = 0; i < pointer_count; i++) {
+                    if (pointers[i] == bad) {
+                        pointers[i] = NULL;
+                    }
+                }
+                continue;
+            }
             if (status != EFI_SUCCESS || which >= count) {
                 poll = true;
                 continue;
             }
         }
 
-        if (which == 1) {
+        if (which == timer_idx) {
             break;
         }
-        if (which >= 2) {
-            if (mouse_handle_efi_event(which - 2) != 0) {
-                ret = GETCHAR_MOUSE;
-                break;
+        if (which > timer_idx) {
+            for (size_t i = 0; i < pointer_count; i++) {
+                if (pointers[i] == events[which] && mouse_handle_efi_event(i) != 0) {
+                    ret = GETCHAR_MOUSE;
+                    goto out;
+                }
             }
             continue;
         }
 
-        struct efi_key_data kd = { 0 };
-        efi_status status;
-        if (use_sproto) {
-            status = sproto->read_key_stroke(sproto, &kd.key);
-        } else {
-            status = exproto->read_key_stroke_ex(exproto, &kd);
-        }
-        if (status != EFI_SUCCESS) {
+        struct efi_key_data kd;
+        struct input_source *src = read_input_event(sources, source_count, events[which], &kd);
+        if (src == NULL) {
             continue;
         }
         if ((kd.key_state.key_shift_state & EFI_SHIFT_STATE_VALID) == 0) {
@@ -607,14 +714,14 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
             break;
         }
         if (kd.key.scan_code == EFI_SCAN_ESC) {
-            status = read_sequence_key(!use_sproto, exproto, sproto, &kd);
+            efi_status status = read_sequence_key(src, &kd);
             if (status == EFI_TIMEOUT) {
                 ret = GETCHAR_ESCAPE;
                 break;
             }
             if (status == EFI_SUCCESS
              && (kd.key.unicode_char == '[' || kd.key.unicode_char == 'O')) {
-                ret = input_sequence(kd.key.unicode_char == 'O', !use_sproto, exproto, sproto);
+                ret = input_sequence(kd.key.unicode_char == 'O', src);
                 break;
             }
             continue;
@@ -632,6 +739,7 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
         }
     } while (timer == NULL || gBS->check_event(timer) != EFI_SUCCESS);
 
+out:
     if (timer != NULL) {
         gBS->close_event(timer);
     }
