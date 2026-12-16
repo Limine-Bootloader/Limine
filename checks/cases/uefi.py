@@ -351,3 +351,15 @@ def uefi_watchdog_not_disabled(t):
     # The fallback terminal can place each character with a cursor move.
     serial = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', m.stream('serial').text())
     t.check('WARNING: Failed to disable watchdog timer!' in serial, 'the warning')
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
+def uefi_console_input_timer(t):
+    """The countdown still expires if SetTimer fails [intent]."""
+    from cases.chainload import probe_then_limine
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
+    config = 'timeout: 0.937\nmouse: no\n' + menu_entry(1, 'First', 'first')
+    m = probe_then_limine(t, 'settimerfail', config, files)
+    m.wait_for(t.kernel_channel, 'K settimerfail=1', 60)
+    t.expect_eq(booted_cmdline(t, m, timeout=20), 'first', 'menu with no timer')
+    m.stop()
