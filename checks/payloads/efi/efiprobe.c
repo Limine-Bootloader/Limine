@@ -1615,6 +1615,24 @@ static void cmd_lateacpi(void) {
     out("K lateacpi=0\n");
 }
 
+static efi_status EFI_API bad_conin_reset(
+    struct efi_simple_text_input_protocol *proto,
+    bool extended_verification
+) {
+    (void)proto;
+    (void)extended_verification;
+    return EFI_SUCCESS;
+}
+
+static efi_status EFI_API bad_conin_read_not_ready(
+    struct efi_simple_text_input_protocol *proto,
+    struct efi_input_key *key
+) {
+    (void)proto;
+    (void)key;
+    return EFI_NOT_READY;
+}
+
 static efi_status EFI_API bad_conin_reset_ex(
     struct efi_simple_text_input_ex_protocol *proto,
     bool extended_verification
@@ -1664,6 +1682,16 @@ static efi_status EFI_API bad_conin_unreg_notify(
     return EFI_UNSUPPORTED;
 }
 
+static void EFI_API bad_conin_sticky_notify(efi_event event, void *context) {
+    (void)context;
+    bs->signal_event(event);
+}
+
+static struct efi_simple_text_input_protocol bad_conin_sproto = {
+    .reset = bad_conin_reset,
+    .read_key_stroke = bad_conin_read_not_ready
+};
+
 static struct efi_simple_text_input_ex_protocol bad_conin_exproto = {
     .reset = bad_conin_reset_ex,
     .read_key_stroke_ex = bad_conin_read_ex_not_ready,
@@ -1690,8 +1718,72 @@ static efi_status replace_input(struct efi_guid *guid, void *replacement) {
     return iface == replacement ? EFI_SUCCESS : EFI_PROTOCOL_ERROR;
 }
 
+static const char *extra_input_mode;
+
+static efi_status EFI_API extra_read_ex(
+    struct efi_simple_text_input_ex_protocol *proto,
+    struct efi_key_data *data
+) {
+    (void)proto;
+    static bool read_once;
+    *data = (struct efi_key_data){ 0 };
+    if (!read_once) {
+        read_once = true;
+        out("K badconin.read=1\n");
+        if (sprefix(extra_input_mode, "f3")) {
+            data->key.scan_code = EFI_SCAN_F3;
+            return EFI_SUCCESS;
+        }
+    }
+    if (sprefix(extra_input_mode, "empty")) {
+        return EFI_SUCCESS;
+    }
+    return sprefix(extra_input_mode, "unsupported") ? EFI_UNSUPPORTED : EFI_NOT_READY;
+}
+
+static efi_status EFI_API read_second_entry(
+    struct efi_simple_text_input_protocol *proto,
+    struct efi_input_key *key
+) {
+    *key = (struct efi_input_key){ .unicode_char = '2' };
+    proto->read_key_stroke = bad_conin_read_not_ready;
+    return EFI_SUCCESS;
+}
+
+static void EFI_API unused_notify(efi_event event, void *context) {
+    (void)event;
+    (void)context;
+}
+
+// badconin:MODE can replace the console and add an independent device
+// in the same boot. The probe stays resident while Limine runs.
 static efi_status cmd_badconin(const char *mode) {
+    struct efi_guid sg = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
     struct efi_guid exg = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
+    efi_status s;
+    if (sprefix(mode, "dead")) {
+        s = bs->create_event(0, 0, NULL, NULL, &bad_conin_sproto.wait_for_key);
+        if (s != EFI_SUCCESS) {
+            return s;
+        }
+        bad_conin_exproto.wait_for_key_ex = bad_conin_sproto.wait_for_key;
+        s = replace_input(&sg, &bad_conin_sproto);
+        if (s != EFI_SUCCESS) {
+            return s;
+        }
+        s = replace_input(&exg, &bad_conin_exproto);
+        if (s != EFI_SUCCESS) {
+            return s;
+        }
+        st->con_in = &bad_conin_sproto;
+        st->hdr.crc32 = 0;
+        uint32_t crc;
+        s = bs->calculate_crc32(st, st->hdr.header_size, &crc);
+        if (s == EFI_SUCCESS) {
+            st->hdr.crc32 = crc;
+        }
+        return s;
+    }
     if (sprefix(mode, "null") || sprefix(mode, "shared")) {
         if (st->con_in == NULL || st->con_in->wait_for_key == NULL) {
             return EFI_NOT_FOUND;
@@ -1701,7 +1793,56 @@ static efi_status cmd_badconin(const char *mode) {
             : st->con_in->wait_for_key;
         return replace_input(&exg, &bad_conin_exproto);
     }
-    return EFI_INVALID_PARAMETER;
+
+    static struct efi_simple_text_input_protocol simple;
+    static struct efi_simple_text_input_ex_protocol ex;
+    simple = bad_conin_sproto;
+    ex = bad_conin_exproto;
+    extra_input_mode = mode;
+    ex.read_key_stroke_ex = extra_read_ex;
+    bool once = sprefix(mode, "once") || sprefix(mode, "unsupported");
+    bool split = sprefix(mode, "split");
+    bool invalid = sprefix(mode, "invalid");
+    bool silent = sprefix(mode, "silent");
+    if (once || split || invalid || silent) {
+        simple.read_key_stroke = read_second_entry;
+    } else if (!sprefix(mode, "sticky") && !sprefix(mode, "empty") && !sprefix(mode, "f3")) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (once) {
+        s = bs->create_event(0, 0, NULL, NULL, &simple.wait_for_key);
+        if (s == EFI_SUCCESS) {
+            s = bs->signal_event(simple.wait_for_key);
+        }
+    } else {
+        s = bs->create_event(
+            EFI_EVT_NOTIFY_WAIT, EFI_TPL_CALLBACK, bad_conin_sticky_notify, NULL,
+            &simple.wait_for_key
+        );
+    }
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    ex.wait_for_key_ex = simple.wait_for_key;
+    if (silent) {
+        s = bs->create_event(0, 0, NULL, NULL, &ex.wait_for_key_ex);
+    } else if (invalid) {
+        s = bs->create_event(
+            EFI_EVT_NOTIFY_SIGNAL, EFI_TPL_CALLBACK, unused_notify, NULL, &ex.wait_for_key_ex
+        );
+    }
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    efi_handle h = NULL;
+    s = bs->install_protocol_interface(&h, &exg, EFI_NATIVE_INTERFACE, &ex);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    if (split) {
+        h = NULL;
+    }
+    return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &simple);
 }
 
 // An OS loader's own memory type, UEFI 2.11 section 7.2.1, which no firmware
