@@ -1,3 +1,46 @@
+2026-12-16  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 12.12.0 ***
+
+    Noteworthy changes compared to the previous release, 12.11.3:
+
+    New features:
+        - UEFI: Claim memory from the firmware as Limine allocates it, rather
+          than all of it at startup, but for what lies below 4GiB on x86, so
+          that chainloading hands back only what Limine used. Firmware that
+          clears each page it gets back, such as the NVIDIA DGX Spark's, took
+          about 20 seconds to chainload.
+
+    Bug fixes:
+        - AArch64: Clean the Linux kernel, and all else it reads before it
+          enables its MMU, to the point of coherency, as Linux's boot protocol
+          requires, so that it no longer reads stale memory early in its boot.
+        - AArch64: Time with the virtual counter rather than the physical one,
+          whose reads firmware or a hypervisor may trap without handling them.
+        - Keep delays from ending early when the timer counter wraps around.
+        - BIOS: Take the digits and decimal point of the numeric keypad as
+          such, rather than as the navigation keys that share their scan
+          codes.
+        - Host tool: Let `bios-install` install to hybrid ISO images that have
+          no GPT, such as those xorriso's `--protective-msdos-label` makes,
+          which it rejected for a partition starting before sector 63.
+        - Host tool: Report the data directory correctly where the prefix
+          Limine is configured with contains spaces.
+        - Host tool: `--version` and `--print-datadir` fail when their output
+          cannot be written, and `--print-datadir` rejects extra arguments.
+
+    Miscellaneous:
+        - `configure` checks the versions of the target compiler, GNU as, LLD,
+          and nasm that each enabled port needs, with the shared checks of
+          autoconf-toolchain-helper, which `./bootstrap` now fetches.
+        - Build the RISC-V port with GNU as 2.30 and later, and the x86 ports
+          with nasm 2.12.02 and later.
+        - `make clean` and `make distclean` remove everything they are meant
+          to, and the build leaves no temporary files behind when it fails or
+          is interrupted.
+        - Update PicoEFI, and base the UEFI linker scripts on PicoEFI's.
+        - Miscellaneous improvements.
+
 2026-11-28  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 12.11.3 ***
