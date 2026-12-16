@@ -63,8 +63,10 @@ static size_t memmap_max_entries;
 struct memmap_entry *memmap;
 size_t memmap_entries = 0;
 
-struct memmap_entry *untouched_memmap;
-size_t untouched_memmap_entries = 0;
+// Its usable entries are what we claimed from the firmware, which stays
+// claimed when a return to the menu rolls the rest of our state back.
+no_unwind struct memmap_entry *untouched_memmap = NULL;
+no_unwind size_t untouched_memmap_entries = 0;
 #endif
 
 static const char *memmap_type(uint32_t type) {
@@ -236,12 +238,14 @@ del_mm1:
     }
 
     // Merge contiguous bootloader-reclaimable, reserved (mapped),
-    // kernel/modules, usable entries
+    // kernel/modules, usable, and EFI reclaimable entries, the last of which
+    // the firmware's map resolves by address, whatever their bounds.
     for (size_t i = 0; i + 1 < count; i++) {
         if (m[i].type != MEMMAP_BOOTLOADER_RECLAIMABLE
          && m[i].type != MEMMAP_RESERVED_MAPPED
          && m[i].type != MEMMAP_KERNEL_AND_MODULES
-         && m[i].type != MEMMAP_USABLE)
+         && m[i].type != MEMMAP_USABLE
+         && m[i].type != MEMMAP_EFI_RECLAIMABLE)
             continue;
 
         uint64_t merge_top = CHECKED_ADD(m[i].base, m[i].length, continue);
@@ -337,9 +341,9 @@ static size_t uefi_alloc_chunk_pages = UEFI_ALLOC_MAX_PAGES;
 
 static void pmm_mark_uefi_pages_unclaimed(efi_physical_address base,
     size_t page_count) {
-    memmap_alloc_range(base, (uint64_t)page_count * PAGE_SIZE,
-                       MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE,
-                       true, false, false);
+    // Not through memmap_alloc_range(), which would claim it.
+    memmap_alloc_range_in(memmap, &memmap_entries, base, (uint64_t)page_count * PAGE_SIZE,
+                          MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE, true, false, false);
 }
 
 static void pmm_claim_uefi_pages_fallback(efi_physical_address base,
@@ -400,6 +404,270 @@ static void pmm_claim_uefi_pages(efi_physical_address base, size_t page_count) {
 
         base += (uint64_t)chunk_pages * PAGE_SIZE;
         page_count -= chunk_pages;
+    }
+}
+
+// Memory above this is claimed only as it is allocated, as chainloading hands
+// back all we claimed, and firmware may clear each page it gets back. On x86,
+// executables load at fixed addresses, and the SMP trampoline below 1MiB.
+#if defined(__x86_64__) || defined(__i386__)
+#define CLAIMED_UP_FRONT_TOP ((uint64_t)0x100000000)
+#else
+#define CLAIMED_UP_FRONT_TOP ((uint64_t)0)
+#endif
+
+static bool claim_on_demand = false;
+
+static bool pmm_first_unclaimed(
+    uint64_t base,
+    uint64_t top,
+    uint64_t *run_base,
+    uint64_t *run_top
+) {
+    for (uint64_t cur = base; cur < top; ) {
+        uint64_t next = top;
+        bool claimed = false;
+
+        for (size_t i = 0; i < untouched_memmap_entries; i++) {
+            uint64_t entry_base = untouched_memmap[i].base;
+            uint64_t entry_top = CHECKED_ADD(entry_base, untouched_memmap[i].length, continue);
+
+            if (cur >= entry_base && cur < entry_top) {
+                claimed = untouched_memmap[i].type == MEMMAP_USABLE;
+                next = MIN(entry_top, top);
+                break;
+            }
+            if (entry_base > cur && entry_base < next) {
+                next = entry_base;
+            }
+        }
+
+        if (!claimed) {
+            *run_base = cur;
+            *run_top = next;
+            return true;
+        }
+
+        cur = next;
+    }
+
+    return false;
+}
+
+// Kept through a return to the menu, which would roll back a pointer to it.
+static no_unwind struct efi_memory_descriptor *refreshed_mmap = NULL;
+static no_unwind size_t refreshed_mmap_alloc = 0;
+
+static void pmm_import_firmware_allocations(uint64_t base, uint64_t top) {
+    bool imported = false;
+
+    for (size_t tries = 0; tries < 8; tries++) {
+        size_t mmap_size = refreshed_mmap_alloc;
+        size_t mmap_key;
+        size_t desc_size;
+        uint32_t desc_ver;
+        efi_status status = gBS->get_memory_map(
+            &mmap_size, refreshed_mmap, &mmap_key, &desc_size, &desc_ver
+        );
+
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            if (refreshed_mmap != NULL) {
+                gBS->free_pool(refreshed_mmap);
+                refreshed_mmap = NULL;
+                refreshed_mmap_alloc = 0;
+            }
+
+            // With slack for what allocating it adds to the map.
+            size_t alloc = CHECKED_ADD(mmap_size, (size_t)4096, break);
+            status = gBS->allocate_pool(EFI_LOADER_DATA, alloc, (void **)&refreshed_mmap);
+            if (status != EFI_SUCCESS) {
+                refreshed_mmap = NULL;
+                break;
+            }
+            refreshed_mmap_alloc = alloc;
+            continue;
+        }
+
+        // The walk strides by this call's descriptor size.
+        if (status != EFI_SUCCESS || desc_size < sizeof(struct efi_memory_descriptor)) {
+            break;
+        }
+
+        for (size_t i = 0; i < mmap_size / desc_size; i++) {
+            struct efi_memory_descriptor *entry = (void *)refreshed_mmap + i * desc_size;
+
+            if (entry->type == EFI_CONVENTIONAL_MEMORY) {
+                continue;
+            }
+
+            uint64_t length = CHECKED_MUL(entry->number_of_pages, PAGE_SIZE, continue);
+            uint64_t entry_top = CHECKED_ADD(entry->physical_start, length, continue);
+            uint64_t held_base = MAX(entry->physical_start, base);
+            uint64_t held_top = MIN(entry_top, top);
+
+            if (held_base >= held_top) {
+                continue;
+            }
+
+            bool held = memmap_alloc_range_in(
+                memmap, &memmap_entries, held_base, held_top - held_base,
+                MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE, false, false, false
+            );
+            imported = imported || held;
+        }
+
+        break;
+    }
+
+    // A refusal the map does not account for is not risked twice.
+    if (!imported) {
+        memmap_alloc_range_in(
+            memmap, &memmap_entries, base, top - base, MEMMAP_EFI_RECLAIMABLE,
+            MEMMAP_USABLE, true, false, false
+        );
+    }
+}
+
+// A part the firmware refuses is left to it in our map, for the caller to look
+// elsewhere.
+static bool pmm_claim_range(uint64_t base, uint64_t top) {
+    uint64_t run_base, run_top;
+
+    while (pmm_first_unclaimed(base, top, &run_base, &run_top)) {
+        uint64_t run_pages = (run_top - run_base) / PAGE_SIZE;
+        size_t pages = (size_t)MIN(run_pages, (uint64_t)uefi_alloc_chunk_pages);
+        efi_physical_address alloc_base = run_base;
+        efi_status status = gBS->allocate_pages(
+            EFI_ALLOCATE_ADDRESS, EFI_LOADER_CODE, pages, &alloc_base
+        );
+
+        if (status != EFI_SUCCESS && pages > UEFI_ALLOC_MIN_PAGES) {
+            size_t new_chunk_pages = MAX(pages / 2, UEFI_ALLOC_MIN_PAGES);
+            uefi_alloc_chunk_pages = MIN(uefi_alloc_chunk_pages, new_chunk_pages);
+            continue;
+        }
+
+        uint64_t length = (uint64_t)pages * PAGE_SIZE;
+
+        if (status != EFI_SUCCESS) {
+            pmm_import_firmware_allocations(run_base, run_base + length);
+            return false;
+        }
+
+        memmap_alloc_range_in(
+            untouched_memmap, &untouched_memmap_entries, run_base, length, MEMMAP_USABLE, 0,
+            true, false, true
+        );
+    }
+
+    return true;
+}
+
+#if !defined(__i386__)
+static void pmm_disown_from(uint64_t top) {
+    // From the top down, as retyping part of an entry leaves the entries below
+    // it where they are.
+    for (size_t i = untouched_memmap_entries; i-- > 0; ) {
+        if (untouched_memmap[i].type != MEMMAP_USABLE) {
+            continue;
+        }
+
+        uint64_t base = MAX(untouched_memmap[i].base, top);
+        uint64_t end = CHECKED_ADD(
+            untouched_memmap[i].base, untouched_memmap[i].length, continue
+        );
+        if (base >= end) {
+            continue;
+        }
+
+        memmap_alloc_range_in(
+            untouched_memmap, &untouched_memmap_entries, base, end - base,
+            MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE, true, false, false
+        );
+    }
+}
+#endif
+
+static void pmm_mark_claimed(uint64_t base, uint64_t top) {
+    for (size_t i = 0; i < memmap_entries; i++) {
+        if (memmap[i].type != MEMMAP_USABLE) {
+            continue;
+        }
+
+        uint64_t entry_top = CHECKED_ADD(memmap[i].base, memmap[i].length, continue);
+        uint64_t claimed_base = MAX(memmap[i].base, base);
+        uint64_t claimed_top = MIN(entry_top, top);
+        if (claimed_base >= claimed_top) {
+            continue;
+        }
+
+        memmap_alloc_range_in(
+            untouched_memmap, &untouched_memmap_entries, claimed_base,
+            claimed_top - claimed_base, MEMMAP_USABLE, 0, true, false, true
+        );
+    }
+}
+
+void pmm_claim_all_usable(void) {
+    if (!claim_on_demand) {
+        return;
+    }
+
+    // What the firmware refuses is retyped, so the walk goes from the top down,
+    // as in pmm_disown_from().
+    for (size_t i = memmap_entries; i-- > 0; ) {
+        if (memmap[i].type != MEMMAP_USABLE) {
+            continue;
+        }
+
+        uint64_t base = memmap[i].base;
+        uint64_t top = CHECKED_ADD(base, memmap[i].length, continue);
+        uint64_t run_base, run_top;
+
+        while (pmm_first_unclaimed(base, top, &run_base, &run_top)) {
+            pmm_claim_uefi_pages(run_base, (size_t)((run_top - run_base) / PAGE_SIZE));
+            pmm_mark_claimed(run_base, run_top);
+            base = run_top;
+        }
+    }
+}
+
+void pmm_leave_firmware_allocations(void) {
+    if (!claim_on_demand) {
+        return;
+    }
+
+    size_t entry_count = efi_mmap_size / efi_desc_size;
+
+    for (size_t i = 0; i < entry_count; i++) {
+        struct efi_memory_descriptor *entry = (void *)efi_mmap + i * efi_desc_size;
+
+        // What we claimed, the final map shows as conventional memory.
+        if (entry->type == EFI_CONVENTIONAL_MEMORY) {
+            continue;
+        }
+
+        uint64_t length = CHECKED_MUL(entry->number_of_pages, PAGE_SIZE, continue);
+        uint64_t entry_top = CHECKED_ADD(entry->physical_start, length, continue);
+
+        // As in pmm_disown_from().
+        for (size_t j = memmap_entries; j-- > 0; ) {
+            if (memmap[j].type != MEMMAP_USABLE) {
+                continue;
+            }
+
+            uint64_t usable_top = CHECKED_ADD(memmap[j].base, memmap[j].length, continue);
+            uint64_t held_base = MAX(memmap[j].base, entry->physical_start);
+            uint64_t held_top = MIN(usable_top, entry_top);
+            if (held_base >= held_top) {
+                continue;
+            }
+
+            memmap_alloc_range_in(
+                memmap, &memmap_entries, held_base, held_top - held_base,
+                MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE, true, false, false
+            );
+        }
     }
 }
 
@@ -565,24 +833,36 @@ void init_memmap(void) {
     memcpy(untouched_memmap, memmap, memmap_entries * sizeof(struct memmap_entry));
     untouched_memmap_entries = memmap_entries;
 
-    // Now own all the usable entries
     for (size_t i = 0; i < untouched_memmap_entries; i++) {
         if (untouched_memmap[i].type != MEMMAP_USABLE)
             continue;
 
         efi_physical_address base = untouched_memmap[i].base;
+        uint64_t top = CHECKED_ADD(untouched_memmap[i].base, untouched_memmap[i].length, continue);
 
 #if defined(__i386__)
-        if (CHECKED_ADD(untouched_memmap[i].base, untouched_memmap[i].length, continue) > 0x100000000) {
+        if (top > 0x100000000) {
             continue;
         }
 #endif
 
-        pmm_claim_uefi_pages(base, untouched_memmap[i].length / PAGE_SIZE);
+        uint64_t claim_top = MIN(top, CLAIMED_UP_FRONT_TOP);
+        if (claim_top <= base) {
+            continue;
+        }
+
+        pmm_claim_uefi_pages(base, (size_t)((claim_top - base) / PAGE_SIZE));
     }
 
     memcpy(untouched_memmap, memmap, memmap_entries * sizeof(struct memmap_entry));
     untouched_memmap_entries = memmap_entries;
+
+    // What was not claimed up front is the firmware's until allocated, but on
+    // IA-32, which cannot claim memory above 4GiB and uses it unclaimed.
+#if !defined(__i386__)
+    pmm_disown_from(CLAIMED_UP_FRONT_TOP);
+    claim_on_demand = true;
+#endif
 
     // Allocate bootloader itself
     memmap_alloc_range((uintptr_t)efi_load_slide, efi_image_size,
@@ -590,7 +870,7 @@ void init_memmap(void) {
 
     pmm_sanitise_entries(memmap, &memmap_entries, false);
 
-    recl = ext_mem_alloc_counted(1024, sizeof(struct memmap_entry));
+    recl = ext_mem_alloc_counted(memmap_max_entries, sizeof(struct memmap_entry));
 
     return;
 
@@ -605,7 +885,7 @@ static void pmm_reclaim_uefi_mem(struct memmap_entry *m, size_t *_count, bool ra
 
     for (size_t i = 0; i < count; i++) {
         if (m[i].type == MEMMAP_EFI_RECLAIMABLE) {
-            if (recl_i >= 1024) {
+            if (recl_i >= memmap_max_entries) {
                 panic(false, "pmm: Too many EFI reclaimable entries");
             }
             recl[recl_i++] = m[i];
@@ -816,6 +1096,7 @@ again:
     uint64_t limit = UINT64_MAX;
 #endif
 
+retry:
     for (int i = memmap_entries - 1; i >= 0; i--) {
         if (memmap[i].type != 1)
             continue;
@@ -838,9 +1119,15 @@ again:
         if (alloc_base < entry_base)
             continue;
 
-        // We now reserve the range we need.
+        // We now reserve the range we need. A refusal from the firmware leaves
+        // the map saying what it holds, so the search starts over.
         uint64_t aligned_length = entry_top - alloc_base;
-        memmap_alloc_range(alloc_base, aligned_length, type, MEMMAP_USABLE, true, false, false);
+        bool reserved = memmap_alloc_range(
+            alloc_base, aligned_length, type, MEMMAP_USABLE, false, false, false
+        );
+        if (!reserved) {
+            goto retry;
+        }
 
         void *ret;
 
@@ -901,6 +1188,7 @@ void *ext_mem_alloc_type_aligned_below(uint64_t count, uint32_t type, size_t ali
         panic(false, "Memory allocations disallowed");
     }
 
+retry:
     for (size_t n = 0; n < memmap_entries; n++) {
         size_t i = bottom_up ? n : memmap_entries - 1 - n;
 
@@ -932,7 +1220,10 @@ void *ext_mem_alloc_type_aligned_below(uint64_t count, uint32_t type, size_t ali
             }
         }
 
-        memmap_alloc_range(alloc_base, count, type, MEMMAP_USABLE, true, false, false);
+        // As in ext_mem_alloc_impl().
+        if (!memmap_alloc_range(alloc_base, count, type, MEMMAP_USABLE, false, false, false)) {
+            goto retry;
+        }
 
         void *ret = (void *)(uintptr_t)alloc_base;
         memset(ret, 0, count);
@@ -1117,5 +1408,24 @@ success:
 }
 
 bool memmap_alloc_range(uint64_t base, uint64_t length, uint32_t type, uint32_t overlay_type, bool do_panic, bool simulation, bool new_entry) {
+#if defined(UEFI)
+    // Free memory is claimed as it is taken, unless it already is.
+    if (claim_on_demand && !efi_boot_services_exited && overlay_type == MEMMAP_USABLE
+     && !simulation) {
+        bool is_free = memmap_alloc_range_in(
+            memmap, &memmap_entries, base, length, type, overlay_type, false, true, false
+        );
+        // What is not free, or overflows, fails below as it would otherwise.
+        uint64_t top = CHECKED_ADD(base, length, is_free = false);
+        uint64_t claim_top = ALIGN_UP(top, PAGE_SIZE, is_free = false);
+        if (is_free && !pmm_claim_range(ALIGN_DOWN(base, PAGE_SIZE), claim_top)) {
+            if (do_panic) {
+                panic(false, "Memory allocation failure.");
+            }
+            return false;
+        }
+    }
+#endif
+
     return memmap_alloc_range_in(memmap, &memmap_entries, base, length, type, overlay_type, do_panic, simulation, new_entry);
 }

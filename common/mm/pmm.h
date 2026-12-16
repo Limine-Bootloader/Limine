@@ -73,6 +73,8 @@ void *pmm_realloc(void *old_ptr, uint64_t old_size, uint64_t new_size);
 
 #if defined(UEFI)
 void pmm_release_uefi_mem(void);
+void pmm_claim_all_usable(void);
+void pmm_leave_firmware_allocations(void);
 #endif
 
 bool check_usable_memory(uint64_t base, uint64_t top);

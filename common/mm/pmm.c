@@ -51,6 +51,11 @@ bool check_usable_memory(uint64_t base, uint64_t top) {
 void pmm_randomise_memory(void) {
     print("pmm: Randomising memory contents...");
 
+#if defined(UEFI)
+    // What is written over must be ours, not only what we used.
+    pmm_claim_all_usable();
+#endif
+
     for (size_t i = 0; i < memmap_entries; i++) {
         if (memmap[i].type != MEMMAP_USABLE)
             continue;

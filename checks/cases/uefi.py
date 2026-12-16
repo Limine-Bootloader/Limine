@@ -165,6 +165,50 @@ def uefi_exit_boot_services_retried(t):
     t.expect_eq(msg, 'efi: Failed to exit boot services', 'refused every time')
 
 
+@check(ports=['uefi-x86-64', 'uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64'],
+       tags=['uefi', 'chainload', 'memory'])
+def uefi_chainload_gives_back_used_memory(t):
+    """Limine claims memory from the firmware as it allocates it, but for what
+    x86 has below 4GiB, so that chainloading gives back only what it used, to
+    firmware that may clear each page it gets back [intent]."""
+    from cases.chainload import probe, probe_then_limine
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
+                                    cmdline='name:inner')
+    m = probe_then_limine(t, 'freelog', config, {'/EFI/probe/probe.efi': probe(t)}, memory='6G')
+    ch = t.kernel_channel
+    m.wait_for(ch, 'K name=inner', 120)
+    text = m.stream(ch).text()
+    chain = text[text.find('B CHAIN-RETURN-PENDING'):text.find('K name=inner')]
+    floor = 1 << 32 if t.port.is_x86 else 0
+    freed = sum(int(pages, 16) * 4096 for base, pages in re.findall(r'K freepages=(\w+):(\w+):', chain)
+                if int(base, 16) >= floor)
+    t.check(freed < 256 << 20, f'{freed >> 20}MiB given back from {floor:#x} up, of 6GiB')
+
+
+@check(ports=['uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64'], tags=['uefi', 'memory'])
+def uefi_firmware_allocations_left(t):
+    """Limine leaves the firmware what it allocates while Limine runs, whether
+    it then refuses Limine a claim there, which Limine allocates around, or it
+    lies where Limine claimed nothing: the executable finds it as the firmware
+    typed it, here ACPI reclaimable [intent]."""
+    from cases.chainload import probe_then_limine
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
+    config = 'timeout: 0\n' + menu_entry(1, 'Test', 'taken')
+    m = probe_then_limine(t, 'takeover:4 lateacpi', config, files)
+    t.expect_eq(booted_cmdline(t, m), 'taken', 'booted')
+    text = m.stream(t.kernel_channel).text()
+    memmap = [(int(base, 16), int(length, 16), kind) for base, length, kind in
+              (v.split() for v in t.kernel_report(m).indexed('memmap'))]
+    for key, what in (('taken', 'refused to a claim'), ('late', 'never claimed')):
+        found = re.findall(rf'K {key}=(\w+):(\w+)', text)
+        held = [(int(base, 16), int(pages, 16) * 4096) for base, pages in found]
+        t.require(held != [], f'the firmware allocated memory Limine {what}')
+        for base, length in held:
+            t.check(any(kind == 'acpi_reclaimable' and e_base <= base and base + length <= e_base + e_length
+                        for e_base, e_length, kind in memmap),
+                    f'{what}: {base:#x} to {base + length:#x} reported as ACPI reclaimable: {memmap}')
+
+
 def countdown_shown(t, m):
     scr = t.wait_text(m, 'ARROWS')
     time.sleep(1.5 * t.port.timeout_scale)

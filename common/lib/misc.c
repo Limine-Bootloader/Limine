@@ -571,6 +571,10 @@ bool efi_leave_boot_services(void) {
     efi_mmap = efi_copy;
     efi_mmap_size = efi_copy_i * efi_desc_size;
 
+    // The firmware may have allocated what we never claimed, and anything
+    // allocated from here on must not land on it.
+    pmm_leave_firmware_allocations();
+
     printv("efi: Exited boot services.\n");
 
     return true;

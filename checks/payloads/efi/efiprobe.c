@@ -1477,6 +1477,133 @@ static void cmd_loadimagefail(char *arg) {
     out("K loadimagefail=0\n");
 }
 
+static efi_free_pages real_free_pages;
+
+static efi_status EFI_API logging_free_pages(efi_physical_address memory, size_t pages) {
+    efi_status s = real_free_pages(memory, pages);
+    out("\nK freepages=%x:%x:%x\n", (uint64_t)memory, (uint64_t)pages, (uint64_t)s);
+    return s;
+}
+
+// FreePages() reporting each call as freepages=BASE:PAGES:STATUS: freelog.
+static void cmd_freelog(void) {
+    real_free_pages = bs->free_pages;
+    bs->free_pages = logging_free_pages;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K freelog=0\n");
+}
+
+static efi_allocate_pages real_allocate_pages;
+static uint64_t takeovers;
+
+// edk2 allocates ACPI memory by 64KiB on AArch64.
+#define TAKEOVER_ALIGN 0x10000
+
+static efi_status EFI_API taking_allocate_pages(
+    uint32_t type,
+    uint32_t memory_type,
+    size_t pages,
+    efi_physical_address *memory
+) {
+    if (takeovers > 0 && type == EFI_ALLOCATE_ADDRESS) {
+        uint64_t base = (*memory + TAKEOVER_ALIGN - 1) & ~(uint64_t)(TAKEOVER_ALIGN - 1);
+        uint64_t top = (*memory + (uint64_t)pages * 4096) & ~(uint64_t)(TAKEOVER_ALIGN - 1);
+        if (top > base) {
+            efi_physical_address held = base;
+            size_t held_pages = (size_t)((top - base) / 4096);
+            efi_status s = real_allocate_pages(
+                EFI_ALLOCATE_ADDRESS, EFI_ACPI_RECLAIM_MEMORY, held_pages, &held
+            );
+            if (s == EFI_SUCCESS) {
+                takeovers--;
+                out("\nK taken=%x:%x\n", base, (uint64_t)held_pages);
+            }
+        }
+    }
+    return real_allocate_pages(type, memory_type, pages, memory);
+}
+
+// AllocatePages() allocating, for the first n (hex) requests for an address
+// whose range holds 64KiB-aligned pages, those pages as ACPI reclaim memory
+// before passing the request on, as firmware allocating them since its memory
+// map was read would; each is reported as taken=BASE:PAGES: takeover:n.
+static void cmd_takeover(char *arg) {
+    takeovers = parse_hex(arg, NULL);
+    real_allocate_pages = bs->allocate_pages;
+    bs->allocate_pages = taking_allocate_pages;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K takeover=0\n");
+}
+
+static efi_exit_boot_services late_real_exit_boot_services;
+static bool late_allocated;
+
+static efi_status EFI_API late_exit_boot_services(efi_handle image, size_t key) {
+    if (late_allocated) {
+        return late_real_exit_boot_services(image, key);
+    }
+    late_allocated = true;
+
+    size_t size = 0;
+    size_t map_key;
+    size_t desc_size;
+    uint32_t desc_ver;
+    bs->get_memory_map(&size, NULL, &map_key, &desc_size, &desc_ver);
+    size += 4096;
+    uint8_t *map = alloc(size);
+    if (map == NULL) {
+        return late_real_exit_boot_services(image, key);
+    }
+    efi_status s = bs->get_memory_map(
+        &size, (struct efi_memory_descriptor *)map, &map_key, &desc_size, &desc_ver
+    );
+
+    uint64_t lowest = UINT64_MAX;
+    for (size_t off = 0; s == EFI_SUCCESS && off + desc_size <= size; off += desc_size) {
+        struct efi_memory_descriptor *d = (void *)(map + off);
+        uint64_t base = (d->physical_start + TAKEOVER_ALIGN - 1) & ~(uint64_t)(TAKEOVER_ALIGN - 1);
+        uint64_t top = d->physical_start + d->number_of_pages * 4096;
+        if (d->type == EFI_CONVENTIONAL_MEMORY && base < lowest && base + TAKEOVER_ALIGN <= top) {
+            lowest = base;
+        }
+    }
+
+    if (lowest != UINT64_MAX) {
+        // Past takeover:n, if that is in place too.
+        efi_allocate_pages allocate = bs->allocate_pages;
+        if (real_allocate_pages != NULL) {
+            allocate = real_allocate_pages;
+        }
+        efi_physical_address held = lowest;
+        s = allocate(EFI_ALLOCATE_ADDRESS, EFI_ACPI_RECLAIM_MEMORY, TAKEOVER_ALIGN / 4096, &held);
+        if (s == EFI_SUCCESS) {
+            out("\nK late=%x:%x\n", lowest, (uint64_t)(TAKEOVER_ALIGN / 4096));
+        }
+    }
+
+    // The allocation makes the map key stale, so the caller asks again.
+    return late_real_exit_boot_services(image, key);
+}
+
+// ExitBootServices() first allocating 64KiB of ACPI reclaim memory in the
+// lowest conventional memory, as firmware may at any time, reported as
+// late=BASE:PAGES: lateacpi.
+static void cmd_lateacpi(void) {
+    late_real_exit_boot_services = bs->exit_boot_services;
+    bs->exit_boot_services = late_exit_boot_services;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K lateacpi=0\n");
+}
+
 // An OS loader's own memory type, UEFI 2.11 section 7.2.1, which no firmware
 // allocation shares.
 #define MEMATTR_TYPE 0x80000000
@@ -1710,6 +1837,12 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_ebsfail(tok + 8);
         } else if (sprefix(tok, "loadimagefail:")) {
             cmd_loadimagefail(tok + 14);
+        } else if (sprefix(tok, "freelog")) {
+            cmd_freelog();
+        } else if (sprefix(tok, "takeover:")) {
+            cmd_takeover(tok + 9);
+        } else if (sprefix(tok, "lateacpi")) {
+            cmd_lateacpi();
         } else if (sprefix(tok, "faketcg2:")) {
             cmd_faketcg2(tok + 9);
         } else if (sprefix(tok, "fakedisk:")) {
