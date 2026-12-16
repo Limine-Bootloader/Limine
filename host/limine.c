@@ -1033,6 +1033,40 @@ static bool iso9660_has_pvd(void) {
     return false;
 }
 
+// Stage 2 goes within the 32KiB system area that an ISO 9660 image keeps free
+// of files (ECMA-119 6th edition, 7.2.1). An entry starting there but running
+// past it spans the image, as the one that xorriso's --protective-msdos-label
+// writes from sector 1 without a GPT does.
+static bool mbr_entry_spans_iso(uint64_t entry, bool *err) {
+    *err = false;
+
+    uint32_t start, count;
+    device_read(&start, entry + 8, sizeof(uint32_t));
+    device_read(&count, entry + 12, sizeof(uint32_t));
+    start = ENDSWAP(start);
+    count = ENDSWAP(count);
+
+    if (((uint64_t)start + count) * 512 <= 16 * 2048) {
+        return false;
+    }
+
+    // Earlier probes tolerate failed reads, so the error indicator is reset to
+    // tell a read error from the end of a short medium.
+    clearerr(device);
+    if (iso9660_has_pvd()) {
+        return true;
+    }
+    if (ferror(device)) {
+        goto cleanup;
+    }
+
+    return false;
+
+cleanup:
+    *err = true;
+    return false;
+}
+
 static int bios_install(int argc, char *argv[]) {
     int ok = EXIT_FAILURE;
     bool force = false;
@@ -1483,7 +1517,13 @@ no_mbr_conv:;
             device_read(&hint32, 446 + 8, sizeof(uint32_t));
             hint32 = ENDSWAP(hint32);
             if (hint32 < 63) {
-                goto part_too_low;
+                bool err;
+                if (!mbr_entry_spans_iso(446, &err)) {
+                    if (err) {
+                        goto cleanup;
+                    }
+                    goto part_too_low;
+                }
             }
         }
         device_read(&hint8, 462, sizeof(uint8_t));
@@ -1501,7 +1541,13 @@ no_mbr_conv:;
             device_read(&hint32, 462 + 8, sizeof(uint32_t));
             hint32 = ENDSWAP(hint32);
             if (hint32 < 63) {
-                goto part_too_low;
+                bool err;
+                if (!mbr_entry_spans_iso(462, &err)) {
+                    if (err) {
+                        goto cleanup;
+                    }
+                    goto part_too_low;
+                }
             }
         }
         device_read(&hint8, 478, sizeof(uint8_t));
@@ -1519,7 +1565,13 @@ no_mbr_conv:;
             device_read(&hint32, 478 + 8, sizeof(uint32_t));
             hint32 = ENDSWAP(hint32);
             if (hint32 < 63) {
-                goto part_too_low;
+                bool err;
+                if (!mbr_entry_spans_iso(478, &err)) {
+                    if (err) {
+                        goto cleanup;
+                    }
+                    goto part_too_low;
+                }
             }
         }
         device_read(&hint8, 494, sizeof(uint8_t));
@@ -1537,7 +1589,13 @@ no_mbr_conv:;
             device_read(&hint32, 494 + 8, sizeof(uint32_t));
             hint32 = ENDSWAP(hint32);
             if (hint32 < 63) {
-                goto part_too_low;
+                bool err;
+                if (!mbr_entry_spans_iso(494, &err)) {
+                    if (err) {
+                        goto cleanup;
+                    }
+                    goto part_too_low;
+                }
             }
         }
 
@@ -1578,9 +1636,10 @@ part_too_low:
     // the remainder, so it has to be a multiple of every size in use.
     uint64_t stage2_loc = 4096;
 
-    // The MBR sanity checks above reject any partition starting before LBA 63,
-    // so the bytes below 63 * 512 are ours. The GPT path narrows this to the
-    // size of the partition it picks.
+    // The MBR sanity checks above reject any partition starting before LBA 63
+    // but one spanning an ISO 9660 image, whose system area they lie in, so
+    // the bytes below 63 * 512 are ours. The GPT path narrows this to the size
+    // of the partition it picks.
     uint64_t stage2_max = 63 * 512 - 4096;
 
     if (gpt) {

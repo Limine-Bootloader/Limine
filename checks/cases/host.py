@@ -3,7 +3,7 @@ import shutil
 import subprocess
 
 from harness.api import check
-from harness.media import Disk, Fat, HostFile, Part, Tree, BIOS_BOOT_TYPE, ESP_TYPE
+from harness.media import Disk, Fat, HostFile, Iso, Part, Tree, BIOS_BOOT_TYPE, ESP_TYPE
 from harness.report import unescape
 from cases._common import entry, kernel_file, limine_version, screen_text, wait_panic
 
@@ -64,6 +64,31 @@ def host_bios_install_active_flag(t):
     t.expect_eq(read(t.path('noactive.img'))[446], 0x80, 'partition 1 active')
     m = t.boot(t.path('noactive.img'))
     t.expect_eq(booted_cmdline(t, m), 'host tool test', 'boots')
+
+
+@check(ports=['bios'], tags=['host', 'iso'])
+def host_bios_install_bios_only_iso(t):
+    """A hybrid ISO made as USAGE.md says but without an EFI boot image has no
+    GPT, only xorriso's MBR entry from sector 1: bios-install makes it boot as
+    a disk, it still boots as a CD, and --uninstall restores every byte it
+    changed."""
+    t.skip_unless_built('limine-bios-cd.bin')
+    tree = kernel_tree(t)
+    tree.add('/boot/limine-bios-cd.bin', HostFile(t.env.bin('limine-bios-cd.bin')))
+    path = t.path('bios-only.iso')
+    Iso(tree, bios_boot='/boot/limine-bios-cd.bin').build(path, t.workdir)
+    before = read(path)
+    code, out, err = limine(t, 'bios-install', path, f'--uninstall-data-file={t.path("undo.bin")}')
+    t.require(code == 0, f'install succeeded: {err}')
+    m = t.boot(path)
+    t.expect_eq(booted_cmdline(t, m), 'host tool test', 'boots as a disk')
+    m.stop()
+    m = t.boot(cdrom=path)
+    t.expect_eq(booted_cmdline(t, m), 'host tool test', 'boots as a CD')
+    m.stop()
+    code, out, err = limine(t, 'bios-install', '--uninstall', f'--uninstall-data-file={t.path("undo.bin")}', path)
+    t.expect_eq(code, 0, f'uninstall succeeded: {err}')
+    t.check(read(path) == before, 'the image is as it was before the install')
 
 
 def gpt_disk(t, name, bios_boot=True):
