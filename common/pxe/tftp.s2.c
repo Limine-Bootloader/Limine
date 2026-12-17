@@ -1,14 +1,17 @@
 #include <pxe/tftp.h>
-#include <pxe/pxe.h>
 #if defined(BIOS)
-#  include <lib/real.h>
+#   include <lib/real.h>
 #elif defined(UEFI)
-#  include <efi.h>
+#   include <efi.h>
 #endif
-#include <lib/print.h>
 #include <lib/libc.h>
-#include <mm/pmm.h>
 #include <lib/misc.h>
+#include <lib/print.h>
+#include <mm/pmm.h>
+#include <pxe/pxe.h>
+#if defined(UEFI)
+#   include <pxe/snp_tftp.h>
+#endif
 
 // The DHCP ACK, for the Multiboot 2 network tag. With ProxyDHCP or a separate
 // boot server, the reply naming the TFTP server has neither the client address
@@ -232,20 +235,31 @@ static size_t dhcp_packet_len(const uint8_t *packet, size_t max) {
     return max;
 }
 
+void tftp_cache_dhcp_ack(const union efi_pxe_base_code_packet *ack) {
+    if (cached_dhcp_ack_valid) {
+        return;
+    }
+    cached_dhcp_packet_len = dhcp_packet_len(ack->raw, sizeof(ack->raw));
+    memcpy(cached_dhcp_packet, ack, cached_dhcp_packet_len);
+    cached_dhcp_ack_valid = true;
+}
+
 static union efi_ip_address *parse_ip_addr(struct volume *part, const char *server_addr) {
     static union efi_ip_address out;
 
-    if (!server_addr || !strlen(server_addr)) {
-        union efi_pxe_base_code_packet* packet;
-        if (part->pxe_base_code->mode->pxe_reply_received) packet = &part->pxe_base_code->mode->pxe_reply;
-        else if (part->pxe_base_code->mode->proxy_offer_received) packet = &part->pxe_base_code->mode->proxy_offer;
-        else packet = &part->pxe_base_code->mode->dhcp_ack;
+    if (server_addr == NULL || strlen(server_addr) == 0) {
+        struct efi_pxe_base_code_mode *mode = part->pxe_base_code->mode;
+        union efi_pxe_base_code_packet *packet;
+        if (mode->pxe_reply_received != 0) {
+            packet = &mode->pxe_reply;
+        } else if (mode->proxy_offer_received != 0) {
+            packet = &mode->proxy_offer;
+        } else {
+            packet = &mode->dhcp_ack;
+        }
         memcpy(out.addr, packet->dhcpv4.bootp_si_addr, 4);
-        if (!cached_dhcp_ack_valid && part->pxe_base_code->mode->dhcp_ack_received) {
-            union efi_pxe_base_code_packet *ack = &part->pxe_base_code->mode->dhcp_ack;
-            cached_dhcp_packet_len = dhcp_packet_len(ack->raw, sizeof(ack->raw));
-            memcpy(cached_dhcp_packet, ack, cached_dhcp_packet_len);
-            cached_dhcp_ack_valid = true;
+        if (mode->dhcp_ack_received != 0 || mode->dhcp_ack.dhcpv4.bootp_opcode == 2) {
+            tftp_cache_dhcp_ack(&mode->dhcp_ack);
         }
     } else {
         // The URI code refuses an address inet_pton() cannot read.
@@ -256,10 +270,11 @@ static union efi_ip_address *parse_ip_addr(struct volume *part, const char *serv
 }
 
 struct file_handle *tftp_open(struct volume *part, const char *server_addr, const char *name) {
-    if (part == NULL || !part->pxe_base_code) {
+    if (part == NULL || part->pxe_base_code == NULL) {
         return NULL;
     }
 
+    bool explicit_server = server_addr != NULL && strlen(server_addr) != 0;
     union efi_ip_address *ip = parse_ip_addr(part, server_addr);
 
     uint64_t file_size;
@@ -281,7 +296,11 @@ struct file_handle *tftp_open(struct volume *part, const char *server_addr, cons
             NULL,
             true);
 
-    if (status) {
+    if (status == EFI_UNSUPPORTED) {
+        return snp_tftp_open(part, ip, explicit_server, name);
+    }
+
+    if (status != EFI_SUCCESS) {
         return NULL;
     }
 
@@ -317,10 +336,13 @@ struct file_handle *tftp_open(struct volume *part, const char *server_addr, cons
             NULL,
             false);
 
-    if (status || file_size != expected_size) {
+    if (status != EFI_SUCCESS || file_size != expected_size) {
         pmm_free(handle->fd, handle->size);
         pmm_free(handle->path, handle->path_len);
         pmm_free(handle, sizeof(struct file_handle));
+        if (status == EFI_UNSUPPORTED) {
+            return snp_tftp_open(part, ip, explicit_server, name);
+        }
         return NULL;
     }
 
