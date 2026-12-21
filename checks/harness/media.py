@@ -119,7 +119,9 @@ class Fat:
     """A FAT filesystem to be written into an image at some offset."""
 
     def __init__(self, fat=32, label=None, volid=None, files=None, sector_size=512,
-                 cluster_sectors=None, fats=None):
+                 cluster_sectors=None, fats=None, few_clusters=False):
+        """few_clusters: lay the volume out as the type asked for, whatever
+        type its cluster count stands for."""
         self.fat = fat
         self.label = label
         self.volid = volid
@@ -127,6 +129,7 @@ class Fat:
         self.sector_size = sector_size
         self.cluster_sectors = cluster_sectors
         self.fats = fats
+        self.few_clusters = few_clusters
 
     def add(self, path, value):
         self.tree.add(path, value)
@@ -154,7 +157,7 @@ class Fat:
             with open(probe, 'wb') as f:
                 f.truncate(size)
             _run([which('mformat'), '-i', probe, *fit, '::'], env=_MTOOLS_ENV)
-            if _fat_type(probe) == self.fat:
+            if self.few_clusters or _fat_type(probe) == self.fat:
                 break
         else:
             raise ValueError(f'no FAT{self.fat} volume fits {size} bytes')
