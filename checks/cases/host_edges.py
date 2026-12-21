@@ -252,6 +252,30 @@ def host_uninstall_data_edges(t):
                 f'{name}: uninstall data not saved, so the install undone: {err!r}')
 
 
+@check(ports=['bios'], tags=['host'])
+def host_uninstall_keeps_partitions(t):
+    """--uninstall takes Limine off again, but leaves the partition table and
+    disk signature as they are by then, not as they were before the install
+    [user]; without changes in between, the disk is as before."""
+    from cases.partitions import mbr_entry
+    disk = mbr_disk(t, 'mbr.img')
+    option = f'--uninstall-data-file={t.path("undo.bin")}'
+    before = read(disk)
+    for changed in (False, True):
+        code, out, err = install(t, disk, option)
+        t.require(code == 0, f'installed: {err!r}')
+        t.expect_eq(read(disk)[440:510], before[440:510], 'the install leaves the table alone')
+        want = bytearray(before)
+        if changed:
+            want[440:444] = b'\x12\x34\x56\x78'
+            want[446 + 16:446 + 32] = mbr_entry(0x83, 4096, 2048)
+            with open(disk, 'r+b') as f:
+                f.seek(440)
+                f.write(want[440:510])
+        code, out, err = install(t, disk, '--uninstall', option)
+        t.check(code == 0 and read(disk) == want, f'table changed since {changed}: uninstalled around it: {err!r}')
+
+
 def mbr_with(entries=(), status=None, at=None):
     """A 1MiB disk with an MBR of the given (slot, type, start, sectors)
     entries, its signature, and optionally a status byte in a slot or bytes
