@@ -191,6 +191,9 @@ LIMINE_PORT_FLAGS([UEFI_LOONGARCH64], [the loongarch64 UEFI port], [loongarch64]
         [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mdirect-extern-access])])
     # Clang called this code model "small" before the ISA's own name.
     TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([UEFI_LOONGARCH64], [-mcmodel=normal -mcmodel=small])
+    # Not every processor supports unaligned accesses (LoongArch Vol. 1 v1.11,
+    # table 2-2, UAL).
+    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mstrict-align])
     TCH_PACK_RELATIVE_RELOCS([UEFI_LOONGARCH64])
     # Some linkers misalign or do not link code that is left to linker
     # relaxation to align, so build without relaxation where the test link
