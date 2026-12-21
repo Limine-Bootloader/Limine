@@ -185,6 +185,21 @@ def uefi_chainload_gives_back_used_memory(t):
     t.check(freed < 256 << 20, f'{freed >> 20}MiB given back from {floor:#x} up, of 6GiB')
 
 
+@check(ports=UEFI_PORTS, tags=['uefi', 'chainload', 'memory'])
+def uefi_chainload_frees_only_claimed(t):
+    """Before chainloading, Limine frees no memory it never allocated, which
+    firmware answers with EFI_NOT_FOUND (UEFI 2.11 section 7.2.2) [spec], here
+    the EFI probe's FreePages(): not what lies above 4GiB either, which IA-32
+    uses without being able to claim it."""
+    from cases.chainload import probe, probe_then_limine
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
+                                    cmdline='name:inner')
+    m = probe_then_limine(t, 'freestrict', config, {'/EFI/probe/probe.efi': probe(t)}, memory='5G')
+    m.wait_for(t.kernel_channel, 'K name=inner', 60)
+    refused = re.findall(r'K freerefused=(\S+)', m.stream(t.kernel_channel).text())
+    t.expect_eq(refused, [], 'frees of memory never allocated')
+
+
 @check(ports=['uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64'], tags=['uefi', 'memory'])
 def uefi_firmware_allocations_left(t):
     """Limine leaves the firmware what it allocates while Limine runs, whether

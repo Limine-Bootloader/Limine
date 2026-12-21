@@ -1507,6 +1507,44 @@ static void cmd_freelog(void) {
     out("K freelog=0\n");
 }
 
+static efi_status EFI_API strict_free_pages(efi_physical_address memory, size_t pages) {
+    static uint8_t map[0x20000];
+    size_t size = sizeof(map), key, desc_size;
+    uint32_t desc_ver;
+    efi_status s = bs->get_memory_map(
+        &size, (struct efi_memory_descriptor *)map, &key, &desc_size, &desc_ver
+    );
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    uint64_t top = memory + (uint64_t)pages * 4096;
+    for (size_t off = 0; off + desc_size <= size; off += desc_size) {
+        struct efi_memory_descriptor *d = (struct efi_memory_descriptor *)(map + off);
+        uint64_t end = d->physical_start + d->number_of_pages * 4096;
+        if (d->type == EFI_CONVENTIONAL_MEMORY && d->physical_start < top && end > memory) {
+            out(
+                "\n"
+                "K freerefused=%x:%x\n",
+                (uint64_t)memory, (uint64_t)pages
+            );
+            return EFI_NOT_FOUND;
+        }
+    }
+    return real_free_pages(memory, pages);
+}
+
+// FreePages() refusing pages that are free already, which edk2 lets pass where
+// it has no mapping for them: freestrict.
+static void cmd_freestrict(void) {
+    real_free_pages = bs->free_pages;
+    bs->free_pages = strict_free_pages;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K freestrict=0\n");
+}
+
 static efi_allocate_pages real_allocate_pages;
 static uint64_t takeovers;
 
@@ -2090,6 +2128,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_loadimagefail(tok + 14);
         } else if (sprefix(tok, "freelog")) {
             cmd_freelog();
+        } else if (sprefix(tok, "freestrict")) {
+            cmd_freestrict();
         } else if (sprefix(tok, "takeover:")) {
             cmd_takeover(tok + 9);
         } else if (sprefix(tok, "lateacpi")) {
