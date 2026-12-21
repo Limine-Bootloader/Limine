@@ -4,7 +4,7 @@ from harness.ports import Drive
 from cases._common import check_report_clean, entry, kernel_file
 
 # BIOSes doing what SeaBIOS does not: a boot record on the first disk makes
-# them, then boots Limine's MBR from the second.
+# them, then boots Limine's MBR from the second, or its CD.
 
 
 def quirk_disk(t, quirk):
@@ -16,11 +16,16 @@ def quirk_disk(t, quirk):
     return Drive(path, bootindex=1)
 
 
-def boot_with_quirk(t, quirk, **machine):
-    """Boot the check executable from the second disk; return its report."""
+def boot_with_quirk(t, quirk, cd=False, **machine):
+    """Boot the check executable from the second disk, or from a CD; return
+    its report."""
     tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
     t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
-    m = t.boot(drives=[quirk_disk(t, quirk), Drive(t.boot_disk(tree).path)], **machine)
+    if cd:
+        drive = Drive(t.iso(tree, hybrid=False).path, media='cdrom')
+    else:
+        drive = Drive(t.boot_disk(tree).path)
+    m = t.boot(drives=[quirk_disk(t, quirk), drive], **machine)
     r = t.kernel_report(m, timeout=20)
     t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
     check_report_clean(t, r)
@@ -66,3 +71,11 @@ def bios_reads_retried(t):
     a sector each, are tried again (Ralf Brown's Interrupt List 61, INT 13h
     AH=02h) [intent]."""
     boot_with_quirk(t, 'badreads')
+
+
+@check(ports=['bios'], tags=['disk', 'iso'])
+def bios_cd_reads_retried(t):
+    """Reads of a CD failing until the drive is reset, and always where they
+    are of more than 8 sectors, are tried again, and with fewer sectors, by
+    stage 1 too [intent]."""
+    boot_with_quirk(t, 'badcd', cd=True)
