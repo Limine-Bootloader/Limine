@@ -315,7 +315,8 @@ void init_memmap(void) {
         memmap_entries++;
     }
 
-    pmm_sanitise_entries(memmap, &memmap_entries, false);
+    // E820 entries need not be whole pages, but allocations from them are.
+    pmm_sanitise_entries(memmap, &memmap_entries, true);
 
     // Allocate bootloader itself
     memmap_alloc_range(4096,

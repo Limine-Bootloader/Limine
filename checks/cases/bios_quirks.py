@@ -1,0 +1,46 @@
+from harness.api import check
+from harness.media import HostFile, Tree
+from harness.ports import Drive
+from cases._common import check_report_clean, entry, kernel_file
+
+# BIOSes doing what SeaBIOS does not: a boot record on the first disk makes
+# them, then boots Limine's MBR from the second.
+
+
+def quirk_disk(t, quirk):
+    path = t.path(f'{quirk}.img')
+    with open(t.env.payload('bios', f'quirk-{quirk}.bin'), 'rb') as f:
+        record = f.read()
+    with open(path, 'wb') as f:
+        f.write(record.ljust(1 << 20, b'\0'))
+    return Drive(path, bootindex=1)
+
+
+def boot_with_quirk(t, quirk, **machine):
+    """Boot the check executable from the second disk; return its report."""
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
+    m = t.boot(drives=[quirk_disk(t, quirk), Drive(t.boot_disk(tree).path)], **machine)
+    r = t.kernel_report(m, timeout=20)
+    t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
+    check_report_clean(t, r)
+    return r
+
+
+def memory_map(r):
+    """(base, end, type) of each entry."""
+    return [(int(base, 16), int(base, 16) + int(length, 16), kind)
+            for base, length, kind in (v.split() for v in r.indexed('memmap'))]
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_unaligned_memory_map(t):
+    """Usable memory ending off a page boundary, here at 0x1ffdfc00, still
+    leaves usable and bootloader reclaimable entries page aligned
+    (PROTOCOL.md) [spec]."""
+    entries = memory_map(boot_with_quirk(t, 'e820', memory='512M'))
+    for base, end, kind in entries:
+        if kind in ('usable', 'bootloader_reclaimable'):
+            t.check(base % 4096 == 0 and end % 4096 == 0, f'{kind} {base:#x}-{end:#x} page aligned')
+    t.check(any(end > 0x1ff00000 for _, end, kind in entries if kind == 'bootloader_reclaimable'),
+            f'Limine used the memory below the unaligned end: {entries}')

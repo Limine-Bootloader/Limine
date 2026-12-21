@@ -326,11 +326,25 @@ $(OUT)/bios/a20off-noint15.bin: $(PAYLOADS)/bios/a20off.asm
 	mkdir -p $(@D)
 	nasm -f bin -Wall -w-reloc -Werror -DBREAK_INT15 $< -o $@
 
+# name:define
+override BIOS_QUIRKS := \
+    e820:E820_MAP
+
+override define bios_quirk
+$(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
+	mkdir -p $$(@D)
+	nasm -f bin -Wall -w-reloc -Werror -D$(2) $$< -o $$@
+
+override BIOS_QUIRK_BINS += $(OUT)/bios/quirk-$(1).bin
+endef
+
+$(foreach q,$(BIOS_QUIRKS),$(eval $(call bios_quirk,$(word 1,$(subst :, ,$(q))),$(word 2,$(subst :, ,$(q))))))
+
 .PHONY: linux-stubs
 linux-stubs: $(LINUX_STUBS) $(if $(X86_PORTS),$(X86_BZIMAGES))
 
 .PHONY: bios-payloads
-bios-payloads: $(OUT)/bios/bootrec.bin $(OUT)/bios/a20off.bin $(OUT)/bios/a20off-noint15.bin
+bios-payloads: $(OUT)/bios/bootrec.bin $(OUT)/bios/a20off.bin $(OUT)/bios/a20off-noint15.bin $(BIOS_QUIRK_BINS)
 
 # The Multiboot 1 check kernel, in the header flavours the checks need. Variant:
 # name, header flags, extra defines. The a.out kludge ones are flat binaries,
