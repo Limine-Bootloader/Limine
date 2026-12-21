@@ -326,11 +326,12 @@ $(OUT)/bios/a20off-noint15.bin: $(PAYLOADS)/bios/a20off.asm
 	mkdir -p $(@D)
 	nasm -f bin -Wall -w-reloc -Werror -DBREAK_INT15 $< -o $@
 
-# name:define
+# name:defines
 override BIOS_QUIRKS := \
     e820:E820_MAP \
     rom:FREE_KIB=0x250 \
-    nofree:FREE_KIB=0
+    nofree:FREE_KIB=0 \
+    badreads:GOOD_READS=63
 
 override define bios_quirk
 $(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
