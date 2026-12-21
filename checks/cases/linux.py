@@ -1,4 +1,5 @@
 import os
+import re
 import struct
 
 from harness.api import check
@@ -411,6 +412,23 @@ def linux_x86_64bit_entry(t):
     for what in ('kernel', 'zero_page', 'cmdline'):
         t.expect_eq(hexint(r, f'idmap.{what}'), 0xffffffffffffffff, f'[spec] {what} identity mapped')
     check_zero_page(t, r, 'x', [('/initrd.img', b'hi there')])
+
+
+@check(ports=['uefi-x86-64'], tags=['linux'])
+def linux_x86_no_cmdline_from_above_4gib(t):
+    """With Limine itself loaded above 4GiB, here by the EFI probe's holding
+    all memory below it, an entry without a cmdline still gives the kernel an
+    empty command line, at an address its 32-bit cmd_line_ptr holds [spec]."""
+    from cases.chainload import probe_then_limine
+    # The memory above 4GiB, cut to 32 bits, is memory too.
+    m = probe_then_limine(t, 'nolow', 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage'),
+                          {'/bzImage': bzimage(t)}, memory='3584M')
+    r = x86_report(t, m)
+    text = m.stream('debugcon').text()
+    base = re.search(r'K chain\.image_base=([0-9a-f]+)', text)
+    t.require(base is not None and int(base.group(1), 16) >= 1 << 32, 'Limine loaded above 4GiB')
+    t.require('K chain.cut_marked=1' in text, 'memory where the address cut to 32 bits leads')
+    t.expect_eq(unescape(r['cmdline']), '', '[spec] an empty command line')
 
 
 @check(ports=X86, tags=['linux'])

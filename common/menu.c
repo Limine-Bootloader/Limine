@@ -2523,13 +2523,14 @@ noreturn void boot(char *config) {
         if (!tmp) {
             tmp = config_get_value(config, 0, "CMDLINE");
         }
-        if (tmp) {
-            size_t len = strlen(tmp) + 1;
-            cmdline = ext_mem_alloc(len);
-            memcpy(cmdline, tmp, len);
-        } else {
-            cmdline = "";
+        if (tmp == NULL) {
+            tmp = "";
         }
+        // Copied even if empty, as a literal may lie above 4GiB with Limine's
+        // image, out of reach of the 32-bit pointers that some protocols take.
+        size_t len = strlen(tmp) + 1;
+        cmdline = ext_mem_alloc(len);
+        memcpy(cmdline, tmp, len);
     }
 
     char *proto = config_get_value(config, 0, "PROTOCOL");

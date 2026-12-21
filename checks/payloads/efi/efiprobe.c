@@ -853,6 +853,52 @@ static void install_faketcg2(void) {
     out("K faketcg2=%x\n", (uint64_t)bs->install_protocol_interface(&h, &g, EFI_NATIVE_INTERFACE, &faketcg2));
 }
 
+static bool nolow = false;
+static struct { efi_physical_address base; size_t pages; } low_held[256];
+static size_t low_held_count = 0;
+
+// Take all free memory below 4GiB, so that LoadImage() has to go above it.
+static void hold_low_memory(void) {
+    static uint8_t map[0x20000];
+    size_t size = sizeof(map), key, desc_size;
+    uint32_t desc_ver;
+    if (bs->get_memory_map(&size, (struct efi_memory_descriptor *)map, &key, &desc_size, &desc_ver)
+     != EFI_SUCCESS) {
+        return;
+    }
+    for (size_t off = 0; off + desc_size <= size && low_held_count < 256; off += desc_size) {
+        struct efi_memory_descriptor *d = (struct efi_memory_descriptor *)(map + off);
+        if (d->type != EFI_CONVENTIONAL_MEMORY || d->physical_start >= 0x100000000) {
+            continue;
+        }
+        efi_physical_address base = d->physical_start;
+        size_t pages = (size_t)d->number_of_pages;
+        efi_status s = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA, pages, &base);
+        if (s == EFI_SUCCESS) {
+            low_held[low_held_count].base = base;
+            low_held[low_held_count].pages = pages;
+            low_held_count++;
+        }
+    }
+}
+
+// Give it back, with 'Z's where a pointer into the image cut to 32 bits leads.
+static void release_low_memory(efi_handle image) {
+    struct efi_guid lig = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    struct efi_loaded_image_protocol *li = NULL;
+    bs->handle_protocol(image, &lig, (void **)&li);
+    uint64_t cut = (uint32_t)(uintptr_t)li->image_base;
+    out("K chain.image_base=%x\n", (uint64_t)(uintptr_t)li->image_base);
+    for (size_t i = 0; i < low_held_count; i++) {
+        uint64_t top = low_held[i].base + (uint64_t)low_held[i].pages * 4096;
+        if (cut >= low_held[i].base && cut + li->image_size <= top) {
+            bs->set_mem((void *)(uintptr_t)cut, (size_t)li->image_size, 'Z');
+            out("K chain.cut_marked=1\n");
+        }
+        bs->free_pages(low_held[i].base, low_held[i].pages);
+    }
+}
+
 static void cmd_chain(char *arg) {
     char *opts = arg;
     while (*opts != 0 && *opts != '@') {
@@ -864,10 +910,16 @@ static void cmd_chain(char *arg) {
     }
     struct efi_device_path_protocol *dp = file_devpath(arg);
     efi_handle h = NULL;
+    if (nolow) {
+        hold_low_memory();
+    }
     efi_status s = bs->load_image(false, self, dp, NULL, 0, &h);
     out("K chain.load=%x\n", (uint64_t)s);
     if (s != EFI_SUCCESS) {
         return;
+    }
+    if (nolow) {
+        release_low_memory(h);
     }
     if (faketcg2_pending) {
         install_faketcg2();
@@ -2128,6 +2180,9 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_loadimagefail(tok + 14);
         } else if (sprefix(tok, "freelog")) {
             cmd_freelog();
+        } else if (sprefix(tok, "nolow")) {
+            // The next chain: loads its image above 4GiB.
+            nolow = true;
         } else if (sprefix(tok, "freestrict")) {
             cmd_freestrict();
         } else if (sprefix(tok, "takeover:")) {
