@@ -969,6 +969,14 @@ void pmm_release_uefi_mem(void) {
             continue;
         }
 
+#if defined(__i386__)
+        // init_memmap() leaves memory above 4GiB unclaimed.
+        uint64_t top = CHECKED_ADD(untouched_memmap[i].base, untouched_memmap[i].length, continue);
+        if (top > 0x100000000) {
+            continue;
+        }
+#endif
+
         status = gBS->free_pages(untouched_memmap[i].base, untouched_memmap[i].length / 4096);
 
         if (status) {
