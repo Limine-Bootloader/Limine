@@ -154,8 +154,14 @@ struct file_handle *tftp_open(struct volume *part, const char *server_addr, cons
         return NULL;
     }
 
-    uint16_t alloc_mtu = mtu;  // Save original MTU for allocation/free
-    uint8_t *buf = conv_mem_alloc(alloc_mtu);
+    // One buffer serves every file, as conv_mem_alloc() never hands out freed
+    // memory again.
+    static uint8_t *buf = NULL;
+    static uint16_t alloc_mtu = 0;
+    if (alloc_mtu < mtu) {
+        buf = conv_mem_alloc(mtu);
+        alloc_mtu = mtu;
+    }
 
     mtu = open.packet_size;
     handle->fd = ext_mem_alloc(handle->size);
@@ -199,8 +205,6 @@ struct file_handle *tftp_open(struct volume *part, const char *server_addr, cons
     if (ret) {
         panic(false, "tftp: Close failure");
     }
-
-    pmm_free(buf, alloc_mtu);
 
     return handle;
 }
