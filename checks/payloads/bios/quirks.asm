@@ -1,13 +1,32 @@
-; A boot record that gives the BIOS a quirk and then boots the second disk's MBR
-; in its place. One of these defines picks the quirk:
+; A boot record that boots the second disk's MBR in its place, or with FROM_CD
+; the first CD's boot image, after giving the BIOS the quirk that one of these
+; defines picks:
 ;   E820_MAP: INT 15h AX=E820h gives a map of 512MiB whose main entry ends off
 ;     a page boundary.
 ;   FREE_KIB: the free base memory size at 40:13h is lowered to it, and an INT
 ;     13h handler lies where that memory ends, as an option ROM would have it.
 ;     With 0, a size no BIOS gives, there is no handler.
+;   GOOD_READS: past that many extended reads, each one more fails unless a
+;     reset came right before it. With MAX_SECTORS, those of more sectors than
+;     that fail even so.
 
 bits 16
 org 0x600
+
+%ifdef FROM_CD
+; What SeaBIOS numbers the first CD.
+BOOT_DRIVE equ 0xe0
+%else
+BOOT_DRIVE equ 0x81
+%endif
+
+; Point an interrupt at a handler, keeping the vector it had in old_int.
+%macro hook 2
+    mov eax, [%1 * 4]
+    mov [old_int], eax
+    mov word [%1 * 4], %2
+    mov word [%1 * 4 + 2], 0
+%endmacro
 
 start:
     cli
@@ -16,7 +35,7 @@ start:
     mov es, ax
     mov ss, ax
     mov sp, 0x7c00
-    ; Out of the way of the MBR it loads.
+    ; Out of the way of the boot sector it loads.
     mov si, 0x7c00
     mov di, 0x600
     mov cx, 256
@@ -25,11 +44,22 @@ start:
     jmp 0:relocated
 
 relocated:
+    sti
+%ifdef FROM_CD
+    ; El Torito's boot record gives the boot catalogue, which gives the image.
+    mov eax, 17
+    call read
+    mov eax, [0x7c00 + 0x47]
+    call read
+    mov eax, [0x7c00 + 0x20 + 8]
+%else
+    xor eax, eax
+%endif
+    call read
+
+    cli
 %ifdef E820_MAP
-    mov eax, [0x15 * 4]
-    mov [old_int], eax
-    mov word [0x15 * 4], int15
-    mov word [0x15 * 4 + 2], 0
+    hook 0x15, int15
 %endif
 %ifdef FREE_KIB
     mov word [0x413], FREE_KIB
@@ -48,17 +78,25 @@ relocated:
     mov es, ax
 %endif
 %endif
+%ifdef GOOD_READS
+    hook 0x13, int13
+%endif
     sti
 
+    mov si, s_boot
+    call puts
+    mov dl, BOOT_DRIVE
+    jmp 0:0x7c00
+
+; Read the boot drive's sector EAX to 0:7c00.
+read:
+    mov [dap.lba], eax
     mov si, dap
-    mov dl, 0x81
+    mov dl, BOOT_DRIVE
     mov ah, 0x42
     int 0x13
     jc fail
-    mov si, s_boot
-    call puts
-    mov dl, 0x81
-    jmp 0:0x7c00
+    ret
 
 fail:
     mov si, s_fail
@@ -130,12 +168,48 @@ int13:
     jmp far [cs:old_int - int13]
 %endif
 
+%ifdef GOOD_READS
+int13:
+    cmp ah, 0x42
+    je .read
+    test ah, ah
+    jnz .pass
+    mov byte [cs:ready], 1
+.pass:
+    jmp far [cs:old_int]
+.read:
+    cmp word [cs:good_reads], 0
+    je .bad
+    dec word [cs:good_reads]
+    jmp .pass
+.bad:
+%ifdef MAX_SECTORS
+    cmp word [si + 2], MAX_SECTORS
+    ja .fail
+%endif
+    cmp byte [cs:ready], 0
+    je .fail
+    mov byte [cs:ready], 0
+    jmp .pass
+.fail:
+    ; Drive not ready, and none of the sectors read.
+    mov ah, 0xaa
+    mov word [si + 2], 0
+    sti
+    stc
+    retf 2
+
+good_reads: dw GOOD_READS
+ready: db 0
+%endif
+
 old_int: dd 0
 
 dap:
     db 0x10, 0
     dw 1
     dw 0x7c00, 0
+.lba:
     dq 0
 
 s_boot: db "Quirk in place before Limine", 10, 0

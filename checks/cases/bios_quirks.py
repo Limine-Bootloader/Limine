@@ -58,3 +58,11 @@ def bios_rom_memory_left_alone(t):
     t.expect_eq(held, [], f'memory above {top:#x} used or usable')
     t.check(any(end == top for _, end, kind in entries if kind != 'reserved'), f'the rest used up to it: {entries}')
     boot_with_quirk(t, 'nofree')
+
+
+@check(ports=['bios'], tags=['disk'])
+def bios_reads_retried(t):
+    """Reads failing until the drive is reset, once stage 1 has made its 63 of
+    a sector each, are tried again (Ralf Brown's Interrupt List 61, INT 13h
+    AH=02h) [intent]."""
+    boot_with_quirk(t, 'badreads')

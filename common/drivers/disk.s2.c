@@ -1,9 +1,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdalign.h>
+#include <stdbool.h>
 #include <drivers/disk.h>
 #include <fs/file.h>
 #include <lib/libc.h>
+#include <lib/part.h>
 #if defined(BIOS)
 #  include <lib/real.h>
 #elif defined(UEFI)
@@ -73,9 +75,65 @@ static uint8_t *xfer_buf_alloc(void) {
     }
 }
 
-static size_t fastest_xfer_size(struct volume *volume) {
-    struct dap dap = {0};
+// A drive may fail a read for a passing reason, such as a motor that has yet
+// to spin up (Ralf Brown's Interrupt List 61, INT 13h AH=02h).
+#define READ_ATTEMPTS 3
 
+// "No Media In Device" (EDD-3 (T13 1572D revision 3), 8.22)
+#define ERROR_NO_MEDIA 0x31
+
+// Unless `fill` is -1, xfer_buf is filled with it before each attempt, as a
+// failed one may leave data behind. `error`, if not NULL, gets the code of the
+// last attempt that failed.
+static bool read_to_xfer_buf(
+    struct volume *volume,
+    uint64_t lba,
+    size_t count,
+    int fill,
+    uint8_t *error
+) {
+    for (size_t attempt = 1; ; attempt++) {
+        if (fill != -1) {
+            memset(xfer_buf, fill, XFER_BUF_SIZE);
+        }
+
+        // A failed read overwrites the packet's count (EDD-3 (T13 1572D
+        // revision 3), 8.18), so each attempt gets a new packet.
+        struct dap dap = { 0 };
+        dap.size = sizeof(struct dap);
+        dap.count = count;
+        dap.segment = rm_seg(xfer_buf);
+        dap.offset = rm_off(xfer_buf);
+        dap.lba = lba;
+
+        struct rm_regs r = { 0 };
+        r.eax = 0x4200;
+        r.edx = volume->drive;
+        r.esi = rm_off(&dap);
+        r.ds = rm_seg(&dap);
+        rm_int(0x13, &r, &r);
+
+        if ((r.eflags & EFLAGS_CF) == 0) {
+            return true;
+        }
+
+        uint8_t code = (r.eax >> 8) & 0xff;
+
+        // An empty drive stays empty, and some BIOSes take long to say so.
+        if (code == ERROR_NO_MEDIA || attempt == READ_ATTEMPTS) {
+            if (error != NULL) {
+                *error = code;
+            }
+            return false;
+        }
+
+        struct rm_regs reset_regs = { 0 };
+        reset_regs.edx = volume->drive;
+        rm_int(0x13, &reset_regs, &reset_regs);
+    }
+}
+
+static size_t fastest_xfer_size(struct volume *volume) {
     if (xfer_buf == NULL) {
         xfer_buf = xfer_buf_alloc();
     }
@@ -88,26 +146,13 @@ static size_t fastest_xfer_size(struct volume *volume) {
             break;
         }
 
-        dap.size    = 16;
-        dap.count   = xfer_sizes[i];
-        dap.segment = rm_seg(xfer_buf);
-        dap.offset  = rm_off(xfer_buf);
-        dap.lba     = 0;
-
         uint64_t start_timestamp = rdtsc();
         for (size_t j = 0; j < XFER_BUF_SIZE / 512; j += xfer_sizes[i]) {
-            struct rm_regs r = {0};
-            r.eax = 0x4200;
-            r.edx = volume->drive;
-            r.esi = (uint32_t)rm_off(&dap);
-            r.ds  = rm_seg(&dap);
-            rm_int(0x13, &r, &r);
-            if (r.eflags & EFLAGS_CF) {
-                int ah = (r.eax >> 8) & 0xff;
-                print("Disk error %x. Drive %x", ah, volume->drive);
+            uint8_t error;
+            if (!read_to_xfer_buf(volume, j, xfer_sizes[i], -1, &error)) {
+                print("Disk error %x. Drive %x", error, volume->drive);
                 return 8;
             }
-            dap.lba += xfer_sizes[i];
         }
         uint64_t end_timestamp = rdtsc();
 
@@ -123,8 +168,6 @@ static size_t fastest_xfer_size(struct volume *volume) {
 }
 
 int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t count) {
-    struct dap dap = {0};
-
     if (count * volume->sector_size > XFER_BUF_SIZE)
         panic(false, "XFER");
 
@@ -132,21 +175,7 @@ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t c
         xfer_buf = xfer_buf_alloc();
     }
 
-    dap.size    = 16;
-    dap.count   = count;
-    dap.segment = rm_seg(xfer_buf);
-    dap.offset  = rm_off(xfer_buf);
-    dap.lba     = block;
-
-    struct rm_regs r = {0};
-    r.eax = 0x4200;
-    r.edx = volume->drive;
-    r.esi = (uint32_t)rm_off(&dap);
-    r.ds  = rm_seg(&dap);
-
-    rm_int(0x13, &r, &r);
-
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_to_xfer_buf(volume, block, count, -1, NULL)) {
         return DISK_FAILURE;
     }
 
@@ -157,32 +186,11 @@ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t c
 }
 
 static bool detect_sector_size(struct volume *volume) {
-    struct dap dap = {0};
-
     if (xfer_buf == NULL) {
         xfer_buf = xfer_buf_alloc();
     }
 
-    dap.size    = 16;
-    dap.count   = 1;
-    dap.segment = rm_seg(xfer_buf);
-    dap.offset  = rm_off(xfer_buf);
-    dap.lba     = 0;
-
-    struct rm_regs r = {0};
-    r.eax = 0x4200;
-    r.edx = volume->drive;
-    r.esi = (uint32_t)rm_off(&dap);
-    r.ds  = rm_seg(&dap);
-
-    struct rm_regs r_copy = r;
-    struct dap dap_copy = dap;
-
-    memset(xfer_buf, 0, XFER_BUF_SIZE);
-
-    rm_int(0x13, &r, &r);
-
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_to_xfer_buf(volume, 0, 1, 0, NULL)) {
         return false;
     }
 
@@ -194,14 +202,7 @@ static bool detect_sector_size(struct volume *volume) {
         }
     }
 
-    r = r_copy;
-    dap = dap_copy;
-
-    memset(xfer_buf, 0xff, XFER_BUF_SIZE);
-
-    rm_int(0x13, &r, &r);
-
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_to_xfer_buf(volume, 0, 1, 0xff, NULL)) {
         return false;
     }
 
