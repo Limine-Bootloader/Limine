@@ -2,6 +2,9 @@
 ; in its place. One of these defines picks the quirk:
 ;   E820_MAP: INT 15h AX=E820h gives a map of 512MiB whose main entry ends off
 ;     a page boundary.
+;   FREE_KIB: the free base memory size at 40:13h is lowered to it, and an INT
+;     13h handler lies where that memory ends, as an option ROM would have it.
+;     With 0, a size no BIOS gives, there is no handler.
 
 bits 16
 org 0x600
@@ -27,6 +30,23 @@ relocated:
     mov [old_int], eax
     mov word [0x15 * 4], int15
     mov word [0x15 * 4 + 2], 0
+%endif
+%ifdef FREE_KIB
+    mov word [0x413], FREE_KIB
+%if FREE_KIB != 0
+    mov eax, [0x13 * 4]
+    mov [old_int], eax
+    mov ax, FREE_KIB * 1024 / 16
+    mov es, ax
+    xor di, di
+    mov si, int13
+    mov cx, old_int + 4 - int13
+    rep movsb
+    mov word [0x13 * 4], 0
+    mov [0x13 * 4 + 2], ax
+    xor ax, ax
+    mov es, ax
+%endif
 %endif
     sti
 
@@ -103,6 +123,11 @@ map:
     entry 0x1ffdfc00, 0x20000000, 2
     entry 0xfffc0000, 0x100000000, 2
 map_end:
+%endif
+
+%ifdef FREE_KIB
+int13:
+    jmp far [cs:old_int - int13]
 %endif
 
 old_int: dd 0

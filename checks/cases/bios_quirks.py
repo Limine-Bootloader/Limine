@@ -44,3 +44,17 @@ def bios_unaligned_memory_map(t):
             t.check(base % 4096 == 0 and end % 4096 == 0, f'{kind} {base:#x}-{end:#x} page aligned')
     t.check(any(end > 0x1ff00000 for _, end, kind in entries if kind == 'bootloader_reclaimable'),
             f'Limine used the memory below the unaligned end: {entries}')
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_rom_memory_left_alone(t):
+    """Memory an option ROM took below the EBDA, lowering the free base memory
+    size to 592KiB for it, is neither used nor handed on as usable, though
+    E820 calls it that (PXE 2.1, 4.4.6) [spec]; a size of 0, leaving Limine
+    nothing to work with, is not held to [intent]."""
+    top = 592 * 1024
+    entries = memory_map(boot_with_quirk(t, 'rom'))
+    held = [e for e in entries if e[0] < 0xa0000 and e[1] > top and e[2] != 'reserved']
+    t.expect_eq(held, [], f'memory above {top:#x} used or usable')
+    t.check(any(end == top for _, end, kind in entries if kind != 'reserved'), f'the rest used up to it: {entries}')
+    boot_with_quirk(t, 'nofree')
