@@ -331,12 +331,13 @@ override BIOS_QUIRKS := \
     e820:E820_MAP \
     rom:FREE_KIB=0x250 \
     nofree:FREE_KIB=0 \
-    badreads:GOOD_READS=63
+    badreads:GOOD_READS=63 \
+    badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8
 
 override define bios_quirk
 $(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
 	mkdir -p $$(@D)
-	nasm -f bin -Wall -w-reloc -Werror -D$(2) $$< -o $$@
+	nasm -f bin -Wall -w-reloc -Werror $$(patsubst %,-D%,$$(subst $$(COMMA), ,$(2))) $$< -o $$@
 
 override BIOS_QUIRK_BINS += $(OUT)/bios/quirk-$(1).bin
 endef
