@@ -219,6 +219,21 @@ def fs_fat32_active_fat(t):
                 'FAT 2 of 2 active: no FAT volume, so no such label')
 
 
+@check(ports=ALL_PORTS, tags=['fs', 'hostile'])
+def fs_fat32_few_clusters(t):
+    """A volume laid out as FAT32, BPB_FATSz16 being 0, is read as that though
+    it has fewer clusters than the type takes (Microsoft FAT Specification of
+    30 August 2005, section 3.5), as mkfs.fat -F 32 makes small ones and Linux
+    and GRUB read them [user]."""
+    from cases.partitions import boot_with_data_disks, check_modules
+    data = b'on a small FAT32 volume\n' * 100
+    disk = Disk('gpt', 32, parts=[Part(size_mb=16, fs=Fat(32, label='FEW32', files={'/m.bin': data},
+                                                          cluster_sectors=1, few_clusters=True),
+                                       type=BASIC_DATA_TYPE)])
+    disks = [('FEW32', data, disk.build(t.path('few32.img'), t.workdir))]
+    check_modules(t, boot_with_data_disks(t, disks), disks)
+
+
 def iso_boot(t, tree, **iso_kwargs):
     iso = t.iso(tree, **iso_kwargs)
     return t.boot(cdrom=iso)

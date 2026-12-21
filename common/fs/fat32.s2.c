@@ -178,7 +178,11 @@ bytes_per_sector_valid:;
     size_t data_sects = total_sects - metadata_sects;
     size_t clusters_count = data_sects / bpb.sectors_per_cluster;
 
-    if (clusters_count < 4085) {
+    // Only FAT32 has a 16-bit FAT size of 0, and mkfs.fat -F 32 makes small
+    // volumes of it with fewer clusters than the type takes.
+    if (bpb.sectors_per_fat_16 == 0) {
+        context->type = 32;
+    } else if (clusters_count < 4085) {
         context->type = 12;
     } else if (clusters_count < 65525) {
         context->type = 16;
