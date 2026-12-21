@@ -237,7 +237,7 @@ class Context:
                                     media='cdrom', bootindex=0 if disk is None else 2))
         return self.machine(drives=drives, **kwargs)
 
-    def boot_pxe(self, tree, bootfile, tftp_options=None, bootfile_size=False, **kwargs):
+    def boot_pxe(self, tree, bootfile, tftp_options=None, bootfile_size=False, next_server=True, **kwargs):
         """Start a machine booting bootfile over PXE, from the DHCP and TFTP
         servers of QEMU's user networking, the latter serving tree; or, given
         the TFTP options to support, from a BootServer, as the machine's
@@ -251,7 +251,7 @@ class Context:
         if tftp_options is None:
             netdev = f'user,id=net0,tftp={root},bootfile={bootfile}'
         else:
-            server = BootServer(root, bootfile, tftp_options, bootfile_size)
+            server = BootServer(root, bootfile, tftp_options, bootfile_size, next_server)
             self.servers.append(server)
             netdev = server.netdev('net0')
         if self.port.is_uefi:

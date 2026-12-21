@@ -1,3 +1,5 @@
+#include <stddef.h>
+#include <stdint.h>
 #include <pxe/tftp.h>
 #include <pxe/pxe.h>
 #if defined(BIOS)
@@ -16,6 +18,34 @@
 uint8_t cached_dhcp_packet[DHCP_ACK_PACKET_LEN] = { 0 };
 size_t cached_dhcp_packet_len = 0;
 bool cached_dhcp_ack_valid = false;
+
+// Offsets into a DHCP message (RFC 2131, figure 1), that of the options past
+// their magic cookie.
+#define DHCP_SIADDR 20
+#define DHCP_OPTIONS 240
+
+// A DHCP server that is the TFTP server itself may leave the next server field
+// zero, but always sends its identifier (RFC 2131, table 3).
+static uint32_t dhcp_next_server(const uint8_t *packet, size_t len) {
+    uint32_t addr;
+    memcpy(&addr, packet + DHCP_SIADDR, sizeof(uint32_t));
+
+    size_t i = DHCP_OPTIONS;
+    while (addr == 0 && i + 1 < len && packet[i] != 255) {
+        // Pad has no length octet.
+        if (packet[i] == 0) {
+            i++;
+            continue;
+        }
+
+        if (packet[i] == 54 && packet[i + 1] == 4 && i + 6 <= len) {
+            memcpy(&addr, packet + i + 2, sizeof(uint32_t));
+        }
+        i += 2 + packet[i + 1];
+    }
+
+    return addr;
+}
 
 #if defined(BIOS)
 
@@ -37,9 +67,9 @@ static uint32_t get_boot_server_info(void) {
         panic(false, "tftp: Cached DHCP reply too short (%u bytes)", cached_info.buffer_size);
     }
 
-    struct bootph *reply = (struct bootph *)rm_desegment(cached_info.buffer.segment, cached_info.buffer.offset);
+    uintptr_t reply = rm_desegment(cached_info.buffer.segment, cached_info.buffer.offset);
 
-    return reply->sip;
+    return dhcp_next_server((void *)reply, cached_info.buffer_size);
 }
 
 static void cache_dhcp_ack(void) {
@@ -244,7 +274,7 @@ static union efi_ip_address *parse_ip_addr(struct volume *part, const char *serv
         if (part->pxe_base_code->mode->pxe_reply_received) packet = &part->pxe_base_code->mode->pxe_reply;
         else if (part->pxe_base_code->mode->proxy_offer_received) packet = &part->pxe_base_code->mode->proxy_offer;
         else packet = &part->pxe_base_code->mode->dhcp_ack;
-        memcpy(out.addr, packet->dhcpv4.bootp_si_addr, 4);
+        out.addr[0] = dhcp_next_server(packet->raw, sizeof(packet->raw));
         if (!cached_dhcp_ack_valid && part->pxe_base_code->mode->dhcp_ack_received) {
             union efi_pxe_base_code_packet *ack = &part->pxe_base_code->mode->dhcp_ack;
             cached_dhcp_packet_len = dhcp_packet_len(ack->raw, sizeof(ack->raw));

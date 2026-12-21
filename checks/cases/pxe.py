@@ -124,6 +124,18 @@ def pxe_mb2_network_tag(t):
     t.expect_eq(options.get(53), bytes([DHCPACK]), '[spec: RFC 2132] message type DHCPACK')
 
 
+@check(ports=UEFI_PORTS, tags=['pxe'])
+def pxe_no_next_server(t):
+    """A DHCP server that names no next server, being the TFTP server itself,
+    is taken for that by its server identifier (RFC 2132, 9.7), as edk2 takes
+    it to load Limine [user]. iPXE, the boot ROM on BIOS here, loads nothing
+    from one."""
+    m = pxe_boot(t, {'/limine.conf': 'timeout: 0\n' + kernel_entry(t, 'by identifier')},
+                 {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))},
+                 tftp_options=('blksize', 'tsize'), next_server=False)
+    t.expect_eq(unescape(t.kernel_report(m, timeout=30)['cmdline']), 'by identifier', 'booted')
+
+
 @check(ports=ALL_PORTS, tags=['pxe', 'memory'])
 def pxe_many_files(t):
     """An entry of 60 modules loads over PXE: BIOS Limine, which has some 30

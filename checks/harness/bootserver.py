@@ -48,12 +48,14 @@ def dhcp_options(data):
 
 class BootServer:
     """Serves root over TFTP and offers bootfile to whoever asks over DHCP,
-    with its size in the Boot File Size option (RFC 2132, 9.5) if told to.
-    requests lists the (file name, options) of each read request."""
+    with its size in the Boot File Size option (RFC 2132, 9.5) if told to, and
+    itself as the next server unless told not to. requests lists the (file
+    name, options) of each read request."""
 
-    def __init__(self, root, bootfile, options=('blksize', 'tsize'), bootfile_size=False):
+    def __init__(self, root, bootfile, options=('blksize', 'tsize'), bootfile_size=False, next_server=True):
         self.root, self.bootfile, self.options = root, bootfile, set(options)
         self.bootfile_size = bootfile_size
+        self.next_server = SERVER if next_server else '0.0.0.0'
         self.requests = []
         self.errors = []
         self.client_mac = None
@@ -135,7 +137,7 @@ class BootServer:
         if reply is None:
             return
         bootp = (struct.pack('!BBBB', 2, 1, 6, 0) + p[4:8] + b'\0\0' + p[10:12] + b'\0' * 4
-                 + ip_bytes(CLIENT) + ip_bytes(SERVER) + b'\0' * 4 + p[28:44] + b'\0' * 64
+                 + ip_bytes(CLIENT) + ip_bytes(self.next_server) + b'\0' * 4 + p[28:44] + b'\0' * 64
                  + self.bootfile.encode().ljust(128, b'\0'))
         options = (DHCP_MAGIC + bytes([53, 1, reply]) + bytes([54, 4]) + ip_bytes(SERVER)
                    + bytes([51, 4]) + struct.pack('!I', 86400) + bytes([1, 4]) + ip_bytes(NETMASK))
