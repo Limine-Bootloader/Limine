@@ -124,6 +124,18 @@ def pxe_mb2_network_tag(t):
     t.expect_eq(options.get(53), bytes([DHCPACK]), '[spec: RFC 2132] message type DHCPACK')
 
 
+@check(ports=ALL_PORTS, tags=['pxe', 'memory'])
+def pxe_many_files(t):
+    """An entry of 60 modules loads over PXE: BIOS Limine, which has some 30
+    pages below 1MiB to give, does not use one up with each file [user]."""
+    files = {f'/m/{i}': f'module {i}\n'.encode() for i in range(60)}
+    modules = [(f'boot():/m/{i}', str(i)) for i in range(60)]
+    config = 'timeout: 0\n' + kernel_entry(t, 'many', modules=modules)
+    m = pxe_boot(t, {'/limine.conf': config}, {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), **files})
+    r = t.kernel_report(m, timeout=30)
+    t.expect_eq([r[f'module.{i:02}.string'] for i in range(60)], [str(i) for i in range(60)], 'every module')
+
+
 @check(ports=UEFI_PORTS, tags=['pxe', 'chainload'])
 def pxe_efi_chainload(t):
     """An EFI image read off the server is chainloaded from memory, with the
