@@ -440,8 +440,10 @@ bool x2apic_disable(void) {
 
     x2apic_mode = false;
 
-    // Restore LAPIC state. SVR is restored last to re-enable the APIC.
+    // The SVR goes before the LVT entries, which stay masked while the APIC is
+    // software disabled (Intel SDM 325462-093, 13.4.7.2), as it is by now.
     lapic_write(LAPIC_REG_TPR, saved_tpr);
+    lapic_write(LAPIC_REG_SVR, saved_svr);
     lapic_write(LAPIC_REG_LVT_TIMER, saved_timer);
     lapic_write(LAPIC_REG_LVT_LINT0, saved_lint0);
     lapic_write(LAPIC_REG_LVT_LINT1, saved_lint1);
@@ -449,7 +451,6 @@ bool x2apic_disable(void) {
     if (max_lvt >= 4) lapic_write(LAPIC_REG_LVT_PMC, saved_pmc);
     if (max_lvt >= 5) lapic_write(LAPIC_REG_LVT_THERMAL, saved_thermal);
     if (max_lvt >= 6) lapic_write(LAPIC_REG_LVT_CMCI, saved_cmci);
-    lapic_write(LAPIC_REG_SVR, saved_svr);
 
     return true;
 }

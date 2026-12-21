@@ -56,7 +56,13 @@ static void report_state(void) {
     volatile uint32_t *alias = (volatile uint32_t *)((uintptr_t)&a20_probe & ~(uintptr_t)0x100000);
     a20_probe = ~*alias;
     fact("a20", *alias != a20_probe);
-    fact("apic_base", rdmsr(0x1b));
+    uint64_t apic_base = rdmsr(0x1b);
+    fact("apic_base", apic_base);
+    // Its registers are mapped in xAPIC mode alone.
+    if ((apic_base & 0xc00) == 0x800) {
+        fact("lapic.lint0", *(volatile uint32_t *)0xfee00350);
+        fact("lapic.lint1", *(volatile uint32_t *)0xfee00360);
+    }
 }
 
 static void report_elf_sections(const volatile uint8_t *mbi) {
