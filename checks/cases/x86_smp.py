@@ -82,6 +82,26 @@ def x2apic_reverted_without_mp_request(t):
         m.stop()
 
 
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=['smp', 'multiboot1'])
+def x2apic_reverted_keeps_lint_entries(t):
+    """Turning x2APIC back off leaves the LINT entries as the firmware had
+    them, here the virtual wire setup the EFI probe makes, LINT0 as ExtINT and
+    LINT1 as NMI, both unmasked [intent]. A processor would leave them masked
+    were they written while its APIC is software disabled (Intel SDM
+    325462-093 Vol. 3A, 13.4.7.2), which QEMU's does not."""
+    from cases.chainload import probe_then_limine
+    from cases.multiboot import mb1_kernel, mb1_report
+    config = 'timeout: 0\n' + entry('MB1', protocol='multiboot1', path='boot():/kernel', cmdline='x')
+    m = probe_then_limine(t, 'msr:1b wrmsr:835:700 wrmsr:836:400', config, {'/kernel': HostFile(mb1_kernel(t))},
+                          smp=SMP, cpu='qemu64,+x2apic', machine='q35', machine_opts=['kernel-irqchip=split'],
+                          extra=EXTRA)
+    r = mb1_report(t, m)
+    msr = re.search(r'K msr\.1b=([0-9a-f]+)', m.stream('debugcon').text())
+    t.require(msr is not None and int(msr.group(1), 16) & (1 << 10), 'the firmware had x2APIC enabled')
+    for name, want in (('lint0', 0x700), ('lint1', 0x400)):
+        t.expect_eq(int(r[f'lapic.{name}'], 16) & 0x1a7ff, want, f'{name}: delivery mode, polarity, trigger, mask')
+
+
 def dmar(flags):
     """A DMAR table (Intel VT-d 5.20 section 8.1) with no remapping units,
     just its flags."""

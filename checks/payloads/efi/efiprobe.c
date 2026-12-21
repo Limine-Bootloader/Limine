@@ -1294,6 +1294,19 @@ static void cmd_msr(char *arg) {
     out("K msr.%x=%x\n", (uint64_t)msr, ((uint64_t)hi << 32) | lo);
 }
 
+// An MSR's value (hex) set: wrmsr:MSR:VALUE.
+static void cmd_wrmsr(char *arg) {
+    const char *end;
+    uint32_t msr = (uint32_t)parse_hex(arg, &end);
+    uint64_t value = parse_hex(end + 1, NULL);
+    asm volatile (
+        "wrmsr"
+        :
+        : [msr] "c"(msr), [low] "a"((uint32_t)value), [high] "d"((uint32_t)(value >> 32))
+        : "memory"
+    );
+}
+
 static void acpi_checksum(uint8_t *table) {
     uint32_t len;
     memcpy(&len, table + 4, 4);
@@ -2200,6 +2213,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {
             cmd_msr(tok + 4);
+        } else if (sprefix(tok, "wrmsr:")) {
+            cmd_wrmsr(tok + 6);
         } else if (sprefix(tok, "vtdon")) {
             cmd_vtdon();
         } else if (sprefix(tok, "amdvion")) {
