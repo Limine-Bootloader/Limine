@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <mm/pmm.h>
+#include <sys/cpu.h>
 #include <sys/e820.h>
 #include <lib/acpi.h>
 #include <lib/misc.h>
@@ -19,6 +20,30 @@ extern symbol bss_end;
 
 bool allocations_disallowed = true;
 
+#if defined(BIOS)
+static uint64_t rom_memory_base = 0;
+static uint64_t rom_memory_length = 0;
+
+// Option ROMs and PXE stacks take memory below the EBDA too, and lower 40:13h
+// for it (PXE 2.1, 4.4.6), whatever E820 says.
+static void reserve_rom_memory(uint64_t loader_top) {
+    uint64_t base = MAX(ALIGN_DOWN((uint64_t)mminw(0x413) * 1024, 4096), loader_top);
+    uint64_t top = ALIGN_DOWN((uint64_t)EBDA, 4096);
+
+    if (base >= top) {
+        return;
+    }
+
+    bool reserved = memmap_alloc_range(
+        base, top - base, MEMMAP_RESERVED, MEMMAP_USABLE, false, false, false
+    );
+    if (reserved) {
+        rom_memory_base = base;
+        rom_memory_length = top - base;
+    }
+}
+#endif
+
 void *conv_mem_alloc(uint64_t count) {
     static uint64_t base = 4096;
 
@@ -32,8 +57,21 @@ void *conv_mem_alloc(uint64_t count) {
     count = ALIGN_UP(count, 4096, panic(false, "Alignment overflow"));
 
     for (;;) {
-        if (base + count > 0x100000)
+        if (base + count > 0x100000) {
+#if defined(BIOS)
+            // Memory a ROM may be done with is better than none.
+            if (rom_memory_length != 0) {
+                memmap_alloc_range(
+                    rom_memory_base, rom_memory_length, MEMMAP_USABLE, MEMMAP_RESERVED, true,
+                    false, false
+                );
+                base = rom_memory_base;
+                rom_memory_length = 0;
+                continue;
+            }
+#endif
             panic(false, "Conventional memory allocation failed");
+        }
 
         if (memmap_alloc_range(base, count, MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE, false, false, false)) {
             void *ret = (void *)(uintptr_t)base;
@@ -319,8 +357,12 @@ void init_memmap(void) {
     pmm_sanitise_entries(memmap, &memmap_entries, true);
 
     // Allocate bootloader itself
-    memmap_alloc_range(4096,
-        ALIGN_UP((uintptr_t)bss_end, 4096, panic(false, "Alignment overflow")) - 4096, MEMMAP_BOOTLOADER_RECLAIMABLE, 0, true, false, false);
+    uint64_t loader_top = ALIGN_UP((uintptr_t)bss_end, 4096, panic(false, "Alignment overflow"));
+    memmap_alloc_range(
+        4096, loader_top - 4096, MEMMAP_BOOTLOADER_RECLAIMABLE, 0, true, false, false
+    );
+
+    reserve_rom_memory(loader_top);
 
     pmm_sanitise_entries(memmap, &memmap_entries, false);
 
