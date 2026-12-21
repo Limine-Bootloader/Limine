@@ -1074,7 +1074,6 @@ static int bios_install(int argc, char *argv[]) {
     bool uninstall_mode = false;
     const uint8_t *bootloader_img = binary_limine_hdd_bin_data;
     size_t   bootloader_file_size = sizeof(binary_limine_hdd_bin_data);
-    uint8_t  orig_mbr[70], timestamp[6];
     void *empty_lba = NULL;
     const char *part_ndx = NULL;
 
@@ -1823,12 +1822,6 @@ bios_boot_autodetected:;
         fprintf(stderr, "Stage 2 to be located at byte offset 0x%" PRIx64 ".\n", stage2_loc);
     }
 
-    // Save original timestamp
-    device_read(timestamp, 218, 6);
-
-    // Save the original partition table of the device
-    device_read(orig_mbr, 440, 70);
-
     if ((uint64_t)bootloader_file_size - 512 > stage2_max) {
         fprintf(stderr, "error: Stage 2 needs %" PRIu64 " bytes at offset 0x%" PRIx64 ", but only\n",
                 (uint64_t)bootloader_file_size - 512, stage2_loc);
@@ -1837,8 +1830,12 @@ bios_boot_autodetected:;
         goto cleanup;
     }
 
-    // Write the bootsector from the bootloader to the device
-    device_write(&bootloader_img[0], 0, 512);
+    // Write the bootsector around the timestamp at 218 and the disk signature
+    // and partition table from 440 on, so that uninstalling, which undoes the
+    // writes made here, leaves them alone too.
+    device_write(&bootloader_img[0], 0, 218);
+    device_write(&bootloader_img[224], 224, 440 - 224);
+    device_write(&bootloader_img[510], 510, 2);
 
     // Write the rest of stage 2 to the device
     device_write(&bootloader_img[512], stage2_loc, bootloader_file_size - 512);
@@ -1846,12 +1843,6 @@ bios_boot_autodetected:;
     // Hardcode in the bootsector the location of stage 2
     stage2_loc = ENDSWAP(stage2_loc);
     device_write(&stage2_loc, 0x1a4, sizeof(uint64_t));
-
-    // Write back timestamp
-    device_write(timestamp, 218, 6);
-
-    // Write back the saved partition table to the device
-    device_write(orig_mbr, 440, 70);
 
     if (!device_flush_cache())
         goto cleanup;
