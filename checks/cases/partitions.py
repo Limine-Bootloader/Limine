@@ -132,6 +132,24 @@ def gpt_recovery(t):
 
 
 @check(ports=ALL_PORTS, tags=['fs', 'partitions', 'hostile'])
+def mbr_over_old_filesystem(t):
+    """What a filesystem on the whole disk left in its first sectors before it
+    was partitioned, an ext superblock's magic number or the name of NTFS or
+    FAT, does not hide the partition table [user]."""
+    disks = []
+    for label, at, left in (('OVEREXT', 1080, b'\x53\xef'), ('OVERNTFS', 3, b'NTFS    '),
+                            ('OVERFAT16', 54, b'FAT16   '), ('OVERFAT32', 82, b'FAT32   ')):
+        data = f'module on {label}\n'.encode() * 40
+        disk = Disk('mbr', 32, parts=[Part(size_mb=16, fs=Fat(16, label=label, files={'/m.bin': data}), type='0e')])
+        path = disk.build(t.path(f'{label}.img'), t.workdir)
+        with open(path, 'r+b') as f:
+            f.seek(at)
+            f.write(left)
+        disks.append((label, data, path))
+    check_modules(t, boot_with_data_disks(t, disks), disks)
+
+
+@check(ports=ALL_PORTS, tags=['fs', 'partitions', 'hostile'])
 def ebr_chains(t):
     """Chains of extended boot records that loop back, run past 256 links,
     point outside the extended partition, or put the link before an empty

@@ -674,6 +674,21 @@ bool is_valid_mbr(struct volume *volume) {
     if ((uint8_t)hint != 0x00 && (uint8_t)hint != 0x80)
         return false;
 
+    // The signatures below outlive a filesystem when its disk is partitioned,
+    // so a sensible entry outweighs them. One that starts at sector 0 is none:
+    // mformat puts it in a FAT boot sector, for the volume itself.
+    for (size_t i = 0; i < 4; i++) {
+        struct mbr_part entry;
+
+        if (!mbr_read_entry(volume, 0x1be + sizeof(struct mbr_entry) * i, &entry)) {
+            return false;
+        }
+
+        if (entry.type != 0 && entry.first_sect != 0 && entry.sect_count != 0) {
+            return true;
+        }
+    }
+
     char hintc[64];
     if (!volume_read(volume, hintc, 3, 4))
         return false;
