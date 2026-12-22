@@ -2513,10 +2513,6 @@ noreturn void boot(char *config) {
     // Kill the mouse so no packets pile up.
     mouse_deinit();
 
-#if defined(__riscv)
-    init_riscv(config);
-#endif
-
     char *cmdline;
     {
         char *tmp = config_get_value(config, 0, "KERNEL_CMDLINE");
@@ -2539,8 +2535,14 @@ noreturn void boot(char *config) {
     }
 
     if (!strcmp(proto, "limine")) {
+#if defined(__riscv)
+        init_riscv(config);
+#endif
         limine_load(config, cmdline);
     } else if (!strcmp(proto, "linux")) {
+#if defined(__riscv)
+        init_riscv(config);
+#endif
         linux_load(config, cmdline);
     } else if (!strcmp(proto, "multiboot1") || !strcmp(proto, "multiboot")) {
 #if defined(__x86_64__) || defined(__i386__)
