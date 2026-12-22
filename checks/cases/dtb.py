@@ -474,3 +474,14 @@ def dtb_riscv_global_secure_boot(t):
             got = wait_panic(t, m)[0]
         t.expect_eq(got, want, f'{uri[:20]}, {"its own" if extra else "no"} dtb_path')
         m.stop()
+
+
+@check(ports=['uefi-x86-64', 'uefi-aarch64'], tags=['limine-protocol', 'dtb', 'hostile'])
+def dtb_firmware_header_invalid(t):
+    """A firmware configuration table holding no valid DTB header is rejected."""
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x')
+    files = {'/bad.dtb': b'\0' * 256, '/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
+    m = probe_then_limine(t, 'dtb:bad.dtb', config, files)
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'dtb: Invalid firmware device tree blob', 'invalid firmware DTB refused')
+    m.stop()
