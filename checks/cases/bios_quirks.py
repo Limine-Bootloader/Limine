@@ -1,3 +1,5 @@
+import re
+
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.ports import Drive
@@ -7,12 +9,12 @@ from cases._common import check_report_clean, entry, kernel_file
 # them, then boots Limine's MBR from the second, or its CD.
 
 
-def quirk_disk(t, quirk):
-    path = t.path(f'{quirk}.img')
-    with open(t.env.payload('bios', f'quirk-{quirk}.bin'), 'rb') as f:
-        record = f.read()
+def record_disk(t, record):
+    path = t.path(f'{record}.img')
+    with open(t.env.payload('bios', f'{record}.bin'), 'rb') as f:
+        data = f.read()
     with open(path, 'wb') as f:
-        f.write(record.ljust(1 << 20, b'\0'))
+        f.write(data.ljust(1 << 20, b'\0'))
     return Drive(path, bootindex=1)
 
 
@@ -25,7 +27,7 @@ def boot_with_quirk(t, quirk, cd=False, **machine):
         drive = Drive(t.iso(tree, hybrid=False).path, media='cdrom')
     else:
         drive = Drive(t.boot_disk(tree).path)
-    m = t.boot(drives=[quirk_disk(t, quirk), drive], **machine)
+    m = t.boot(drives=[record_disk(t, f'quirk-{quirk}'), drive], **machine)
     r = t.kernel_report(m, timeout=20)
     t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
     check_report_clean(t, r)
@@ -63,6 +65,30 @@ def bios_rom_memory_left_alone(t):
     t.expect_eq(held, [], f'memory above {top:#x} used or usable')
     t.check(any(end == top for _, end, kind in entries if kind != 'reserved'), f'the rest used up to it: {entries}')
     boot_with_quirk(t, 'nofree')
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_a20_null_command(t):
+    """Turning A20 on through the keyboard controller, as Limine does where the
+    BIOS refuses to, ends with the null command, 0xff, right after the output
+    port's value, as UHCI controllers in legacy mode have it (UHCI 1.1, 5.2.1)
+    [spec]."""
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
+    trace = t.path('kbc.log')
+    m = t.boot(drives=[record_disk(t, 'a20off-noint15'), Drive(t.boot_disk(tree).path)],
+               extra=['-trace', f'pckbd_kbd_write_*,file={trace}'])
+    check_report_clean(t, t.kernel_report(m, timeout=20))
+    m.stop()
+    with open(trace, errors='replace') as f:
+        writes = re.findall(r'pckbd_kbd_write_(command|data)\b.*?(0x[0-9a-f]+)', f.read())
+    if not writes:
+        t.skip('QEMU traced no writes: built without its log trace backend')
+    writes = [(kind, int(value, 16)) for kind, value in writes]
+    t.require(('command', 0xd1) in writes, 'the output port written')
+    after = writes[writes.index(('command', 0xd1)) + 1:][:2]
+    t.check([kind for kind, _ in after] == ['data', 'command'] and after[1][1] == 0xff,
+            f'the null command after the value: {after}')
 
 
 @check(ports=['bios'], tags=['disk'])
