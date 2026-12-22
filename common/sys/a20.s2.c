@@ -97,6 +97,12 @@ static bool a20_try_enable(void) {
     if (!a20_kbc_wait(2, 0)) goto kbc_failed;
     outb(0x60, b | 2);
     if (!a20_kbc_wait(2, 0)) goto kbc_failed;
+    // The null command ends the sequence that a UHCI controller passes through
+    // while it emulates the keyboard controller (UHCI 1.1, 5.2.1).
+    outb(0x64, 0xff);
+    if (!a20_kbc_wait(2, 0)) {
+        goto kbc_failed;
+    }
     outb(0x64, 0xae);
     if (!a20_kbc_wait(2, 0)) goto kbc_failed;
 
