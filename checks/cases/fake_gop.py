@@ -22,6 +22,8 @@ FAKEGOP_NO_DISPLAY = 0x8
 FAKEGOP_NO_MODES = 0x10
 FAKEGOP_MODE1_UNWRITTEN = 0x20
 FAKEGOP_MODE1_CURRENT = 0x40
+FAKEGOP_EDID_DISCOVERED = 0x80
+FAKEGOP_EDID_ACTIVE_EMPTY = 0x100
 
 
 def boot_fake_gop(t, extra=''):
@@ -98,6 +100,17 @@ def gop_not_started_or_refusing(t):
     fb = r.get('framebuffer.0', '')
     t.check(r.int('framebuffer.count') == 1 and fb and not fb.startswith('800x600'),
             f'the EDID mode refused, another taken: {fb}')
+
+
+@check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])
+def gop_edid_discovered_only(t):
+    """[intent] Where firmware has no active EDID for a display, or an empty
+    one, the discovered EDID gives the mode, and is passed on."""
+    for what, flags in (('no active EDID', FAKEGOP_EDID_DISCOVERED),
+                        ('an empty one', FAKEGOP_EDID_DISCOVERED | FAKEGOP_EDID_ACTIVE_EMPTY)):
+        r = boot_fake_gop_only(t, flags)
+        t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', f'{what}: the EDID mode')
+        t.expect_eq(r['framebuffer.edid_hash'], fnv1a(fake_edid()), f'{what}: the EDID passed on')
 
 
 @check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])

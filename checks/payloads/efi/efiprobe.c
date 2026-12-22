@@ -382,7 +382,8 @@ struct fake_gop {
 // and a QueryMode() that returns EFI_SUCCESS without writing its outputs.
 // Bit 5: once installed, QueryMode() returns EFI_SUCCESS for mode 1 without
 // writing its outputs, and reports what they held. Bit 6: mode 1 is the
-// current mode.
+// current mode. Bit 7: the EDID is only the discovered one. Bit 8: there is an
+// active one too, of size 0.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -390,6 +391,8 @@ struct fake_gop {
 #define FAKEGOP_NO_MODES 16
 #define FAKEGOP_MODE1_UNWRITTEN 32
 #define FAKEGOP_MODE1_CURRENT 64
+#define FAKEGOP_EDID_DISCOVERED 128
+#define FAKEGOP_EDID_ACTIVE_EMPTY 256
 static uint64_t fakegop_flags;
 static efi_physical_address fake_fb;
 static uint8_t fake_edid[128];
@@ -489,6 +492,8 @@ static void cmd_fakegop(char *arg) {
     }
     struct efi_guid gg = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
     struct efi_guid eg = EFI_EDID_ACTIVE_PROTOCOL_GUID;
+    struct efi_guid dg = EFI_EDID_DISCOVERED_PROTOCOL_GUID;
+    static struct efi_edid_active_protocol empty_edid;
     for (uint64_t i = 0; i < count; i++) {
         struct fake_gop *f = alloc(sizeof(*f));
         f->no_display = false;
@@ -521,7 +526,11 @@ static void cmd_fakegop(char *arg) {
         efi_status s = bs->install_protocol_interface(&h, &gg, EFI_NATIVE_INTERFACE, &f->gop);
         if (s == EFI_SUCCESS && i == 0
          && (fakegop_flags & (FAKEGOP_NO_DISPLAY | FAKEGOP_NO_MODES)) == 0) {
-            s = bs->install_protocol_interface(&h, &eg, EFI_NATIVE_INTERFACE, &f->edid);
+            struct efi_guid *guid = (fakegop_flags & FAKEGOP_EDID_DISCOVERED) != 0 ? &dg : &eg;
+            s = bs->install_protocol_interface(&h, guid, EFI_NATIVE_INTERFACE, &f->edid);
+            if (s == EFI_SUCCESS && (fakegop_flags & FAKEGOP_EDID_ACTIVE_EMPTY) != 0) {
+                s = bs->install_protocol_interface(&h, &eg, EFI_NATIVE_INTERFACE, &empty_edid);
+            }
         }
         // The firmware queries the modes on installation, and would take
         // unwritten outputs as written.

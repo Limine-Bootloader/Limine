@@ -76,32 +76,30 @@ success:
 struct edid_info_struct *get_edid_info(efi_handle gop_handle) {
     struct edid_info_struct *buf = ext_mem_alloc(sizeof(struct edid_info_struct));
 
-    efi_status status;
+    // The active EDID is the discovered one or an override of it, but some
+    // firmware only has a discovered one. Both protocols have the same layout.
+    struct efi_guid guids[] = {
+        EFI_EDID_ACTIVE_PROTOCOL_GUID,
+        EFI_EDID_DISCOVERED_PROTOCOL_GUID
+    };
 
-    struct efi_edid_active_protocol *edid = NULL;
-    struct efi_guid edid_guid = EFI_EDID_ACTIVE_PROTOCOL_GUID;
+    for (size_t i = 0; i < SIZEOF_ARRAY(guids); i++) {
+        struct efi_edid_active_protocol *edid = NULL;
+        efi_status status = gBS->handle_protocol(gop_handle, &guids[i], (void **)&edid);
+        if (status != EFI_SUCCESS || edid->size_of_edid < sizeof(struct edid_info_struct)) {
+            continue;
+        }
 
-    status = gBS->handle_protocol(gop_handle, &edid_guid, (void **)&edid);
+        memcpy(buf, edid->edid, sizeof(struct edid_info_struct));
+        if (edid_is_valid(buf)) {
+            printv("edid: Success.\n");
+            return buf;
+        }
+    }
 
-    if (status)
-        goto fail;
-
-    if (edid->size_of_edid < sizeof(struct edid_info_struct))
-        goto fail;
-
-    memcpy(buf, edid->edid, sizeof(struct edid_info_struct));
-
-    if (edid_is_valid(buf))
-        goto success;
-
-fail:
     pmm_free(buf, sizeof(struct edid_info_struct));
     printv("edid: No valid EDID data.\n");
     return NULL;
-
-success:
-    printv("edid: Success.\n");
-    return buf;
 }
 
 #endif
