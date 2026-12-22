@@ -24,6 +24,7 @@ FAKEGOP_MODE1_UNWRITTEN = 0x20
 FAKEGOP_MODE1_CURRENT = 0x40
 FAKEGOP_EDID_DISCOVERED = 0x80
 FAKEGOP_EDID_ACTIVE_EMPTY = 0x100
+FAKEGOP_DISPLAY_LAST = 0x200
 
 
 def boot_fake_gop(t, extra=''):
@@ -111,6 +112,16 @@ def gop_edid_discovered_only(t):
         r = boot_fake_gop_only(t, flags)
         t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', f'{what}: the EDID mode')
         t.expect_eq(r['framebuffer.edid_hash'], fnv1a(fake_edid()), f'{what}: the EDID passed on')
+
+
+@check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])
+def gop_without_device_path_last(t):
+    """[intent] A GOP on a handle without a device path, no display's own, is
+    listed before the display's, over the same framebuffer: the latter still
+    is the one taken, with its EDID, as Hyper has it."""
+    r = boot_fake_gop_only(t, FAKEGOP_DISPLAY_LAST)
+    t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', "the display's EDID mode")
+    t.expect_eq(r['framebuffer.edid_hash'], fnv1a(fake_edid()), "the display's EDID passed on")
 
 
 @check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])

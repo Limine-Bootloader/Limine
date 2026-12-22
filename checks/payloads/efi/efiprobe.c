@@ -383,7 +383,8 @@ struct fake_gop {
 // Bit 5: once installed, QueryMode() returns EFI_SUCCESS for mode 1 without
 // writing its outputs, and reports what they held. Bit 6: mode 1 is the
 // current mode. Bit 7: the EDID is only the discovered one. Bit 8: there is an
-// active one too, of size 0.
+// active one too, of size 0. Bit 9: the last has a device path, and the EDID
+// in place of the first.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -393,6 +394,7 @@ struct fake_gop {
 #define FAKEGOP_MODE1_CURRENT 64
 #define FAKEGOP_EDID_DISCOVERED 128
 #define FAKEGOP_EDID_ACTIVE_EMPTY 256
+#define FAKEGOP_DISPLAY_LAST 512
 static uint64_t fakegop_flags;
 static efi_physical_address fake_fb;
 static uint8_t fake_edid[128];
@@ -524,7 +526,21 @@ static void cmd_fakegop(char *arg) {
         f->edid.edid = fake_edid;
         efi_handle h = NULL;
         efi_status s = bs->install_protocol_interface(&h, &gg, EFI_NATIVE_INTERFACE, &f->gop);
-        if (s == EFI_SUCCESS && i == 0
+        bool display_last = (fakegop_flags & FAKEGOP_DISPLAY_LAST) != 0;
+        if (s == EFI_SUCCESS && display_last && i == count - 1) {
+            static struct {
+                struct efi_device_path_protocol node;
+                struct efi_guid guid;
+                struct efi_device_path_protocol end;
+            } __attribute__((packed)) path = {
+                { EFI_HARDWARE_DEVICE_PATH, EFI_HW_VENDOR_DP, { 20, 0 } },
+                { 0x6c696d69, 0x6e65, 0x4750, { 0x80, 0, 0, 0, 0, 0, 0, 1 } },
+                { EFI_END_DEVICE_PATH_TYPE, EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE, { 4, 0 } }
+            };
+            struct efi_guid pg = EFI_DEVICE_PATH_PROTOCOL_GUID;
+            s = bs->install_protocol_interface(&h, &pg, EFI_NATIVE_INTERFACE, &path);
+        }
+        if (s == EFI_SUCCESS && i == (display_last ? count - 1 : 0)
          && (fakegop_flags & (FAKEGOP_NO_DISPLAY | FAKEGOP_NO_MODES)) == 0) {
             struct efi_guid *guid = (fakegop_flags & FAKEGOP_EDID_DISCOVERED) != 0 ? &dg : &eg;
             s = bs->install_protocol_interface(&h, guid, EFI_NATIVE_INTERFACE, &f->edid);

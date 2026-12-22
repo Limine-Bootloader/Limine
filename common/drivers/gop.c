@@ -7,6 +7,7 @@
 #include <lib/term.h>
 #include <drivers/gop.h>
 #include <drivers/edid.h>
+#include <lib/libc.h>
 #include <lib/print.h>
 #include <mm/pmm.h>
 
@@ -288,6 +289,26 @@ void init_gop(struct fb_info **ret, size_t *_fbs_count,
     }
 
     size_t handles_count = handles_size / sizeof(efi_handle);
+
+    // A handle without a device path is not a display's own, but may share the
+    // display's framebuffer. It comes last, so as not to be taken in its place
+    // and hide its EDID.
+    size_t displays_count = 0;
+    for (size_t i = 0; i < handles_count; i++) {
+        struct efi_guid path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+        void *path = NULL;
+
+        if (gBS->handle_protocol(handles[i], &path_guid, &path) != EFI_SUCCESS) {
+            continue;
+        }
+
+        efi_handle display = handles[i];
+        memmove(
+            &handles[displays_count + 1], &handles[displays_count],
+            (i - displays_count) * sizeof(efi_handle)
+        );
+        handles[displays_count++] = display;
+    }
 
     *ret = ext_mem_alloc_counted(handles_count, sizeof(struct fb_info));
 
