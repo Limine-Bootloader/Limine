@@ -20,8 +20,8 @@ struct volume *disk_volume_from_efi_handle(efi_handle handle);
 
 #if defined(BIOS)
 // `boot_drive` is the drive stage 1 booted from, or 0 where it booted from no
-// drive at all.
-void disk_create_index(uint8_t boot_drive);
+// drive at all. `booted_from_cd` says that it was a CD's stage 1.
+void disk_create_index(uint8_t boot_drive, bool booted_from_cd);
 #elif defined(UEFI)
 void disk_create_index(void);
 // Connect all storage controllers, also those a driver has bound, and index

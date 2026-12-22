@@ -9,6 +9,9 @@ from cases._common import check_report_clean, entry, kernel_file
 # them, then boots Limine's MBR from the second, or its CD.
 
 
+MEDIA_OPTICAL = 1
+
+
 def record_disk(t, record):
     path = t.path(f'{record}.img')
     with open(t.env.payload('bios', f'{record}.bin'), 'rb') as f:
@@ -114,6 +117,14 @@ def bios_upper_halves_destroyed(t):
     disk or a CD [intent]."""
     boot_with_quirk(t, 'halves')
     boot_with_quirk(t, 'halvescd', cd=True)
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'disk', 'iso'])
+def bios_boot_cd_as_fixed_disk(t):
+    """The CD Limine booted from is an optical medium to the kernel though the
+    BIOS gives it as a fixed disk [intent]."""
+    r = boot_with_quirk(t, 'plaincd', cd=True)
+    t.expect_eq(r.int('executable_file.media_type'), MEDIA_OPTICAL, 'the media type')
 
 
 @check(ports=['bios'], tags=['limine-protocol', 'vbe'])

@@ -10,6 +10,7 @@
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
+;   PLAIN_CD: INT 13h AH=48h gives the first CD as a fixed disk.
 ;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
 ;     their attributes promise one.
 
@@ -85,6 +86,9 @@ relocated:
     hook 0x13, int13
 %endif
 %ifdef LOWER_HALVES
+    hook 0x13, int13
+%endif
+%ifdef PLAIN_CD
     hook 0x13, int13
 %endif
 %ifdef NO_1024
@@ -228,6 +232,23 @@ int13:
     popf
     sti
     retf 2
+%endif
+
+%ifdef PLAIN_CD
+int13:
+    cmp ah, 0x48
+    jne .pass
+    cmp dl, 0xe0
+    je .plain
+.pass:
+    jmp far [cs:old_int]
+.plain:
+    pushf
+    call far [cs:old_int]
+    ; The information flags, and the pointer to the device parameters.
+    mov word [si + 2], 0
+    mov dword [si + 0x1a], 0xffffffff
+    iret
 %endif
 
 %ifdef NO_1024
