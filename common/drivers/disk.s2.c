@@ -223,7 +223,7 @@ static bool detect_sector_size(struct volume *volume) {
     return true;
 }
 
-void disk_create_index(uint8_t boot_drive) {
+void disk_create_index(uint8_t boot_drive, bool booted_from_cd) {
     // Disk count (only non-removable) at 0040:0075
     uint8_t bda_disk_count = mminb(rm_desegment(0x0040, 0x0075));
 
@@ -288,6 +288,11 @@ void disk_create_index(uint8_t boot_drive) {
         // Detect optical drives via DPTE ATAPI bit (bit 6) or sector size heuristic
         bool is_atapi = (dpte != NULL && (dpte->flags & (1 << 6)));
         block->is_optical = is_atapi || (block->sector_size == 2048 && is_removable);
+
+        // Not every BIOS says that the CD it booted from is one.
+        if (booted_from_cd && drive == boot_drive) {
+            block->is_optical = true;
+        }
 
         // Ugly workaround for VMware, because it puts the optical drive at 0x9f but does
         // not expose DPTE.

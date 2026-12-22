@@ -335,6 +335,7 @@ override BIOS_QUIRKS := \
     badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8 \
     halves:LOWER_HALVES \
     halvescd:LOWER_HALVES,FROM_CD \
+    plaincd:PLAIN_CD,FROM_CD \
     novbe1024:NO_1024
 
 override define bios_quirk
