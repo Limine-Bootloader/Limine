@@ -8,6 +8,10 @@ include = ["**/*.c", "**/*.h"]
 [build]
 flags = ["-I", "stubs"]
 
+[[build.file]]
+paths = ["tpm_mem.c"]
+flags = ["-I", "../../picoefi/include", "-I", "../../common"]
+
 [[exception]]
 file = "**"
 rule = "include.source-dir"
