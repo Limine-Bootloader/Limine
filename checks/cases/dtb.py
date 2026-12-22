@@ -321,3 +321,29 @@ def riscv_boot_hart_from_dtb(t):
             msg, _ = wait_panic(t, m)
             t.expect_eq(msg, "failed to get BSP's hartid", what)
         m.stop()
+
+
+@check(ports=['uefi-riscv64'], tags=['chainload', 'dtb'])
+def dtb_riscv_efi_ignores_dtb(t):
+    """EFI entries on RISC-V skip entry dtb_path and global_dtb loading."""
+    from harness.media import Tree
+    from cases.chainload import probe, probe_report
+    for name, globals_, extra, files in (
+        ('entry', 'timeout: 0\n', 'dtb_path: boot():/missing.dtb', {}),
+        ('invalid', 'timeout: 0\n', 'dtb_path: boot():/bad.dtb', {'/bad.dtb': b'\0' * 256}),
+        ('global', 'timeout: 0\nglobal_dtb: boot():/missing.dtb\n', '', {}),
+        ('both', 'timeout: 0\nglobal_dtb: boot():/missing-global.dtb\n',
+         'dtb_path: boot():/missing-entry.dtb', {}),
+    ):
+        config = globals_ + entry('EFI', protocol='efi', path='boot():/probe.efi',
+                                  cmdline=f'name:{name} info', extra=extra)
+        tr = Tree({
+            '/EFI/BOOT/' + t.port.efi_name: HostFile(t.env.bin(t.port.efi_name)),
+            '/boot/limine.conf': config,
+            '/probe.efi': probe(t),
+            **files,
+        })
+        m = t.boot(t.boot_disk(tr))
+        report = probe_report(t, m, timeout=120)
+        t.expect_eq(report['name'], name, f'{name}: EFI entry booted without DTB panic')
+        m.stop()
