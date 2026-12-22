@@ -86,6 +86,33 @@ def menu_placement_anchor_forms(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_align(t):
+    """interface_align lines the entries up against each other: left, center,
+    or right, and right mirrors the tree decorations so they branch outwards."""
+    def run(value=None):
+        extra = 'interface_anchor: left_top\n'
+        if value is not None:
+            extra += f'interface_align: {value}\n'
+        return require_block(t, boot_menu(t, placement_menu(extra)), str(value))
+
+    scr, left = run()
+    starts = [s[0] for s in entry_spans(scr)]
+    t.expect_eq(len(set(starts)), 1, '[intent] left (the default) starts every line at the same column')
+
+    scr, center = run('center')
+    mids = [(s[0] + s[1]) // 2 for s in entry_spans(scr)]
+    t.check(max(mids) - min(mids) <= 1, f'center puts every line at the same middle ({mids})')
+
+    scr, right = run('right')
+    ends = [s[1] for s in entry_spans(scr)]
+    t.check(max(ends) - min(ends) <= 1, f'right ends every line at the same column ({ends})')
+
+    text = screen_text(scr)
+    t.check('├' not in text and '└' not in text, '[intent] right aligned lines do not branch to the left')
+    t.check('┤' in text or '┘' in text or '<--' in text, '[intent] right aligned lines keep the branch on the right')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_placement_offsets(t):
     """interface_offset_x and interface_offset_y nudge the text block by that
     many cells, negative included, and stop at the edges of the screen."""
@@ -156,6 +183,28 @@ def menu_placement_scrolling_arrow(t):
     t.check(rows and rows[-1] < arrow[0], f'the last entry sits above the arrow ({rows[-1]} < {arrow[0]})')
 
 
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_long_label(t):
+    """A long label is cut to the row, so that every entry keeps the one row the
+    mouse hit test counts on: a click still boots the entry under it."""
+    for align in ('center', 'right'):
+        click_below_label(t, LONG_LABEL, f'interface_anchor: left_top\ninterface_align: {align}\n')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_utf8_align(t):
+    """Names are measured in cells, so a name with multi-byte characters ends
+    where an ASCII one of the same cell count ends."""
+    menu = ('timeout: no\ninterface_anchor: left_top\ninterface_align: right\n'
+            + menu_entry(1, 'Été', 'ete')
+            + menu_entry(1, 'ABC', 'abc'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ete = scr.find_one(' Été ')
+    abc = scr.find_one(' ABC ')
+    t.expect_eq(ete[0] + len(' Été '), abc[0] + len(' ABC '), '[intent] Été ends where ABC ends')
+    t.expect_eq(abc[1] - ete[1], 1, 'the two entries take one row each')
+
+
 # A label of East Asian wide characters: each one is drawn two cells wide, so
 # the label is twice as wide as its character count says.
 WIDE_LABEL = '界' * 80
@@ -167,6 +216,20 @@ def menu_placement_wide_label(t):
     is cut to the row like any other, and the entries below keep the rows the
     mouse hit test counts on: a click still boots the entry under it."""
     click_below_label(t, WIDE_LABEL, 'interface_resolution: 640x480\n')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_align_right_top(t):
+    """[intent] Under a right_top anchor, right alignment pads a short line out to
+    the widest one, so that every row ends in the same column and none is left
+    short by the decorations it happens to carry."""
+    menu = ('timeout: no\ninterface_anchor: right_top\ninterface_align: right\n'
+            + menu_entry(1, 'ABCDEFGHI', 'long')
+            + menu_entry(1, 'Short', 'short'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ends = [s[1] for s in entry_spans(scr, ('ABCDEFGHI', 'Short'))]
+    t.expect_eq(ends[0], ends[1], 'right_top: the short and the long row end in the same column')
+    t.check(ends[0] >= scr.cols - 12, f'right_top: the rows end at the right edge ({ends[0]} of {scr.cols})')
 
 
 # The countdown is drawn by the same anchor, and on the text mode console the
@@ -311,6 +374,34 @@ def menu_placement_tab_label(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_combining_align(t):
+    """[intent] A combining accent takes no cells, so it does not change the
+    right edge of the row containing it."""
+    menu = ('timeout: no\ninterface_anchor: right_top\ninterface_align: right\n'
+            + menu_entry(1, 'Cafe\u0301', 'cafe')
+            + menu_entry(1, 'Test', 'test'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    cafe = scr.find_one(' Cafe ')
+    test = scr.find_one(' Test ')
+    t.expect_eq(cafe[0], test[0], 'the four-cell names end in the same column')
+    t.expect_eq(test[1] - cafe[1], 1, 'the names occupy consecutive rows')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_wide_ellipsis(t):
+    """[intent] A wide glyph that cannot fit before an ellipsis leaves padding,
+    so that the ellipsis ends where a clipped ASCII label's does."""
+    menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_align: right\n'
+            + menu_entry(1, WIDE_LABEL, 'wide')
+            + menu_entry(1, 'A' * 80, 'ascii'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    ends = scr.find('...')
+    t.require(len(ends) == 2, 'both labels end in an ellipsis')
+    t.expect_eq(ends[0][0], ends[1][0], 'both ellipses end in the same column')
+    t.expect_eq(ends[1][1] - ends[0][1], 1, 'the clipped rows stay consecutive')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_placement_near_width_offset(t):
     """[intent] Decorations are included once in the width, leaving room for a
     small X offset when the rendered row is narrower than the screen."""
@@ -438,6 +529,17 @@ def menu_placement_text_escapes(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_tab_align(t):
+    """Right alignment moves an expanded tab with the rest of the label."""
+    menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_anchor: right_top\n'
+            'interface_align: right\n' + menu_entry(1, 'A\tZ', 'tab')
+            + menu_entry(1, 'ABCDEFGHIJ', 'ascii'))
+    scr = wait_menu(t, boot_menu(t, menu))
+    x, y = scr.find_one('ABCDEFGHIJ')
+    t.expect_eq(scr.row_text(y - 1).find('Z'), x + 9, 'both labels end in the same column')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_placement_line_controls(t):
     """A label cannot move the cursor off its row or disturb the next click."""
     for control in ('\v', '\f', '\x1b[1B', '\x1bM', '\x1b[31m'):
@@ -458,6 +560,19 @@ def menu_placement_invalid_utf8(t):
     t.expect_eq(scr.find_one(' Short ')[1], y + 2, 'invalid bytes stay on one row')
     t.check('...' in scr.row_text(y + 1), 'the excess is clipped')
     click_entry(t, m, scr, mouse, 'Short')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_repeated_tabs(t):
+    """Two tab stops stay aligned with the ASCII reference across all residues."""
+    menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_anchor: right_top\n'
+            'interface_align: right\n' + menu_entry(1, 'ABCDEFGHIJKLMNOPQRST', 'reference'))
+    for n in range(1, 9):
+        menu += menu_entry(1, 'A' * n + '\tB\tZ', f'tab{n}')
+    scr = wait_menu(t, boot_menu(t, menu))
+    x, y = scr.find_one('ABCDEFGHIJKLMNOPQRST')
+    for n in range(1, 9):
+        t.expect_eq(scr.row_text(y + n).find('Z'), x + 19, f'{n} letters before the first tab')
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
@@ -508,4 +623,18 @@ def menu_placement_tab_offset(t):
         scr = wait_menu(t, m)
         t.expect_eq(scr.find_one('Short')[0], 4 + min(offset, 2), f'offset {offset} with {length} letters')
         t.expect_eq(scr.find_one('Z' * length)[0], 8, 'the tab still ends at column eight')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
+def menu_placement_tab_block(t):
+    """A tabbed row can set the width of the whole right-aligned block."""
+    for offset in (0, 1, 3):
+        menu = ('timeout: no\ninterface_resolution: 640x480\ninterface_anchor: left_top\n'
+                f'interface_align: right\ninterface_offset_x: {offset}\n'
+                + menu_entry(1, 'A\t' + 'Z' * 56, 'tab') + menu_entry(1, 'Short', 'short'))
+        m = boot_menu(t, menu)
+        scr = wait_menu(t, m)
+        x, y = scr.find_one('Z' * 56)
+        t.expect_eq((x, scr.find_one('Short')), (8, (59, y + 1)), 'both rows end at column 63')
         m.stop()
