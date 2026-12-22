@@ -143,6 +143,13 @@ def pxe_upper_halves_destroyed(t):
     pxe_boot_with_quirk(t, 'halves')
 
 
+@check(ports=['bios'], tags=['pxe'])
+def pxe_no_cached_reply(t):
+    """A PXE stack that has no boot server's reply cached, only the DHCP ACK,
+    has that name the server to load from, as Hyper has it [intent]."""
+    pxe_boot_with_quirk(t, 'noreply')
+
+
 @check(ports=UEFI_PORTS, tags=['pxe'])
 def pxe_no_next_server(t):
     """A DHCP server that names no next server, being the TFTP server itself,
