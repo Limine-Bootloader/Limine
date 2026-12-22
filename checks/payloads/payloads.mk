@@ -350,12 +350,16 @@ $(OUT)/bios/pxequirk-halves.bin: $(PAYLOADS)/bios/pxequirks.asm
 	mkdir -p $(@D)
 	nasm -f bin -Wall -w-reloc -Werror -DLOWER_HALVES $< -o $@
 
+$(OUT)/bios/pxequirk-noreply.bin: $(PAYLOADS)/bios/pxequirks.asm
+	mkdir -p $(@D)
+	nasm -f bin -Wall -w-reloc -Werror -DNO_REPLY $< -o $@
+
 .PHONY: linux-stubs
 linux-stubs: $(LINUX_STUBS) $(if $(X86_PORTS),$(X86_BZIMAGES))
 
 .PHONY: bios-payloads
 bios-payloads: $(OUT)/bios/bootrec.bin $(OUT)/bios/a20off.bin $(OUT)/bios/a20off-noint15.bin \
-	$(BIOS_QUIRK_BINS) $(OUT)/bios/pxequirk-halves.bin
+	$(BIOS_QUIRK_BINS) $(OUT)/bios/pxequirk-halves.bin $(OUT)/bios/pxequirk-noreply.bin
 
 # The Multiboot 1 check kernel, in the header flavours the checks need. Variant:
 # name, header flags, extra defines. The a.out kludge ones are flat binaries,

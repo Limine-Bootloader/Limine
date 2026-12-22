@@ -1,6 +1,7 @@
 ; A network boot program that boots the one appended to it in its place, after
 ; giving the PXE stack the quirk that one of these defines picks:
 ;   LOWER_HALVES: API calls destroy the upper halves of the 32-bit registers.
+;   NO_REPLY: PXENV_GET_CACHED_INFO has no reply of a boot server.
 
 bits 16
 org 0x600
@@ -94,6 +95,28 @@ entry:
     or ebp, 0xdead0000
     or esp, 0xdead0000
     retf
+%endif
+%ifdef NO_REPLY
+    push bp
+    mov bp, sp
+    push es
+    push bx
+    les bx, [bp + 8]
+    cmp word [bp + 6], 0x71
+    jne .pass
+    cmp word [es:bx + 2], 3
+    jne .pass
+    mov ax, 1
+    mov [es:bx], ax
+    pop bx
+    pop es
+    pop bp
+    retf
+.pass:
+    pop bx
+    pop es
+    pop bp
+    jmp far [cs:old_entry]
 %endif
 
 old_entry: dd 0
