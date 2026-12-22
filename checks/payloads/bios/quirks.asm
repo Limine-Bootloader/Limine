@@ -10,6 +10,8 @@
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
+;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
+;     their attributes promise one.
 
 bits 16
 org 0x600
@@ -84,6 +86,9 @@ relocated:
 %endif
 %ifdef LOWER_HALVES
     hook 0x13, int13
+%endif
+%ifdef NO_1024
+    hook 0x10, int10
 %endif
     sti
 
@@ -223,6 +228,21 @@ int13:
     popf
     sti
     retf 2
+%endif
+
+%ifdef NO_1024
+int10:
+    cmp ax, 0x4f01
+    je .mode_info
+    jmp far [cs:old_int]
+.mode_info:
+    pushf
+    call far [cs:old_int]
+    cmp word [es:di + 0x12], 1024
+    jne .done
+    mov dword [es:di + 0x28], 0
+.done:
+    iret
 %endif
 
 old_int: dd 0

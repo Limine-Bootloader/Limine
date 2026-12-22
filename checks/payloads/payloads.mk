@@ -334,7 +334,8 @@ override BIOS_QUIRKS := \
     badreads:GOOD_READS=63 \
     badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8 \
     halves:LOWER_HALVES \
-    halvescd:LOWER_HALVES,FROM_CD
+    halvescd:LOWER_HALVES,FROM_CD \
+    novbe1024:NO_1024
 
 override define bios_quirk
 $(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
