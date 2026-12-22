@@ -222,14 +222,14 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
 
     {
         char *dtb_path = NULL;
-        bool soft_panic;
+        bool soft_panic = false;
         if (config != NULL) {
             dtb_path = config_get_value(config, 0, "dtb_path");
             soft_panic = true;
-        }
-        if (dtb_path == NULL) {
-            dtb_path = config_get_value(NULL, 0, "global_dtb");
-            soft_panic = false;
+            if (dtb_path == NULL) {
+                dtb_path = config_get_value(NULL, 0, "global_dtb");
+                soft_panic = false;
+            }
         }
         if (dtb_path != NULL) {
             // A URI the parser refuses panics whatever required says, since
