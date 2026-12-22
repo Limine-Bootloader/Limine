@@ -114,3 +114,12 @@ def bios_upper_halves_destroyed(t):
     disk or a CD [intent]."""
     boot_with_quirk(t, 'halves')
     boot_with_quirk(t, 'halvescd', cd=True)
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'vbe'])
+def vbe_modes_without_framebuffer(t):
+    """A VBE mode that has a linear framebuffer by its attributes, but none by
+    its address, 0 (VBE 3.0, PhysBasePtr), is passed over for the next one
+    [intent]."""
+    r = boot_with_quirk(t, 'novbe1024', display_dev='VGA,edid=off')
+    t.expect_eq(r['framebuffer.0'].split()[0], '800x600x32', 'the mode after 1024x768')

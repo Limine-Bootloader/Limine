@@ -117,6 +117,9 @@ static bool get_vbe_mode_info(struct vbe_mode_info_struct *buf,
                               uint16_t mode) {
     struct rm_regs r = {0};
 
+    // Not every BIOS writes the fields it has nothing to say in.
+    memset(buf, 0, sizeof(struct vbe_mode_info_struct));
+
     r.eax = 0x4f01;
     r.ecx = (uint32_t)mode;
     r.edi = (uint32_t)buf;
@@ -174,6 +177,10 @@ struct fb_info *vbe_get_mode_list(size_t *count) {
         if (!(vbe_mode_info.mode_attributes & (1 << 7)))
             continue;
         if ((vbe_mode_info.mode_attributes & VBE_MODE_ATTRS_REQUIRED) != VBE_MODE_ATTRS_REQUIRED) {
+            continue;
+        }
+        // The attributes can be wrong about having a linear framebuffer.
+        if (vbe_mode_info.framebuffer_addr == 0) {
             continue;
         }
 
@@ -280,6 +287,10 @@ retry:
             if (!(vbe_mode_info.mode_attributes & (1 << 7)))
                 continue;
             if ((vbe_mode_info.mode_attributes & VBE_MODE_ATTRS_REQUIRED) != VBE_MODE_ATTRS_REQUIRED) {
+                continue;
+            }
+            // The attributes can be wrong about having a linear framebuffer.
+            if (vbe_mode_info.framebuffer_addr == 0) {
                 continue;
             }
             printv("vbe: Found matching mode %x, attempting to set...\n", vid_modes[i]);
