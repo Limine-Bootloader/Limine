@@ -110,8 +110,8 @@ rm_int:
     cli
     cld
 
-    ; Load out_regs
-    mov dword [ss:.esp], esp
+    ; ESP is not saved anew, as the upper halves of registers may not survive a
+    ; BIOS call, as the authors of Hyper saw on a Samsung NF110.
     mov esp, dword [ss:.out_regs]
     lea esp, [esp + 10*4]
     push eax

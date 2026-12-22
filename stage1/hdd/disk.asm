@@ -8,7 +8,7 @@
 ; DL = Drive number
 ; ES = Buffer segment
 ; BX = Buffer offset
-; ECX = Byte count
+; CX = Byte count
 
 ; OUT:
 ; Carry if error
@@ -48,10 +48,9 @@ read_sectors:
     mov bp, 512
   .got_size:
 
-    ; ECX byte count to CX sector count
+    ; CX byte count to CX sector count
     xchg ax, cx
-    shr ecx, 16
-    mov dx, cx
+    xor dx, dx
     xor cx, cx
     div bp
     test dx, dx

@@ -48,16 +48,20 @@ pxe_call:
     mov fs, ax
     mov gs, ax
 
+    mov dword [.esp], esp
+
     sti
 
     push word [bp + 4]
     push word [bp + 8]
     push word [bp + 0]
     call far [.pxe_fp]
-    add sp, 6
 
     cli
     cld
+
+    ; The upper half of ESP may not have survived, see rm_int.
+    mov esp, dword [cs:.esp]
 
     ; Restore GDT
     o32 lgdt [cs:.gdt]
@@ -91,6 +95,7 @@ pxe_call:
     ret
 
 align 16
+  .esp:      dd 0
   .pxe_fp:   dd 0
   .gdt:      dq 0
   .idt:      dq 0

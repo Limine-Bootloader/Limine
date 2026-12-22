@@ -124,6 +124,25 @@ def pxe_mb2_network_tag(t):
     t.expect_eq(options.get(53), bytes([DHCPACK]), '[spec: RFC 2132] message type DHCPACK')
 
 
+def pxe_boot_with_quirk(t, quirk):
+    """Boot the check executable over PXE, from a stack with a quirk."""
+    config = 'timeout: 0\n' + kernel_entry(t, f'despite {quirk}')
+    tree = pxe_tree(t, {'/limine.conf': config}, {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    tree.add('/quirk.bin', read(t.env.payload('bios', f'pxequirk-{quirk}.bin'))
+             + read(t.env.bin('limine-bios-pxe.bin')))
+    m = t.boot_pxe(tree, 'quirk.bin')
+    r = t.kernel_report(m, timeout=30)
+    t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
+    t.expect_eq(unescape(r['cmdline']), f'despite {quirk}', 'booted')
+
+
+@check(ports=['bios'], tags=['pxe'])
+def pxe_upper_halves_destroyed(t):
+    """PXE API calls that destroy the upper halves of the 32-bit registers, as
+    some BIOSes' INT 13h does, do not stop the boot [intent]."""
+    pxe_boot_with_quirk(t, 'halves')
+
+
 @check(ports=UEFI_PORTS, tags=['pxe'])
 def pxe_no_next_server(t):
     """A DHCP server that names no next server, being the TFTP server itself,

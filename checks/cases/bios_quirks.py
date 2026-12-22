@@ -79,3 +79,12 @@ def bios_cd_reads_retried(t):
     are of more than 8 sectors, are tried again, and with fewer sectors, by
     stage 1 too [intent]."""
     boot_with_quirk(t, 'badcd', cd=True)
+
+
+@check(ports=['bios'], tags=['disk', 'iso'])
+def bios_upper_halves_destroyed(t):
+    """An INT 13h that destroys the upper halves of the 32-bit registers, as
+    Hyper's authors saw a Samsung NF110's do, does not stop the boot, from a
+    disk or a CD [intent]."""
+    boot_with_quirk(t, 'halves')
+    boot_with_quirk(t, 'halvescd', cd=True)
