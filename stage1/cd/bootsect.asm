@@ -86,6 +86,8 @@ pmode:
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    ; INT 13h may have destroyed the upper half.
+    movzx esp, sp
 
     ; Time to handle control over to the decompressor
     push 2

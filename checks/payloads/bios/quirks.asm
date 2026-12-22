@@ -9,6 +9,7 @@
 ;   GOOD_READS: past that many extended reads, each one more fails unless a
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
+;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
 
 bits 16
 org 0x600
@@ -79,6 +80,9 @@ relocated:
 %endif
 %endif
 %ifdef GOOD_READS
+    hook 0x13, int13
+%endif
+%ifdef LOWER_HALVES
     hook 0x13, int13
 %endif
     sti
@@ -201,6 +205,24 @@ int13:
 
 good_reads: dw GOOD_READS
 ready: db 0
+%endif
+
+%ifdef LOWER_HALVES
+int13:
+    pushf
+    call far [cs:old_int]
+    pushf
+    or eax, 0xdead0000
+    or ebx, 0xdead0000
+    or ecx, 0xdead0000
+    or edx, 0xdead0000
+    or esi, 0xdead0000
+    or edi, 0xdead0000
+    or ebp, 0xdead0000
+    or esp, 0xdead0000
+    popf
+    sti
+    retf 2
 %endif
 
 old_int: dd 0

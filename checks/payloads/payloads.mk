@@ -332,7 +332,9 @@ override BIOS_QUIRKS := \
     rom:FREE_KIB=0x250 \
     nofree:FREE_KIB=0 \
     badreads:GOOD_READS=63 \
-    badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8
+    badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8 \
+    halves:LOWER_HALVES \
+    halvescd:LOWER_HALVES,FROM_CD
 
 override define bios_quirk
 $(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
@@ -344,11 +346,16 @@ endef
 
 $(foreach q,$(BIOS_QUIRKS),$(eval $(call bios_quirk,$(word 1,$(subst :, ,$(q))),$(word 2,$(subst :, ,$(q))))))
 
+$(OUT)/bios/pxequirk-halves.bin: $(PAYLOADS)/bios/pxequirks.asm
+	mkdir -p $(@D)
+	nasm -f bin -Wall -w-reloc -Werror -DLOWER_HALVES $< -o $@
+
 .PHONY: linux-stubs
 linux-stubs: $(LINUX_STUBS) $(if $(X86_PORTS),$(X86_BZIMAGES))
 
 .PHONY: bios-payloads
-bios-payloads: $(OUT)/bios/bootrec.bin $(OUT)/bios/a20off.bin $(OUT)/bios/a20off-noint15.bin $(BIOS_QUIRK_BINS)
+bios-payloads: $(OUT)/bios/bootrec.bin $(OUT)/bios/a20off.bin $(OUT)/bios/a20off-noint15.bin \
+	$(BIOS_QUIRK_BINS) $(OUT)/bios/pxequirk-halves.bin
 
 # The Multiboot 1 check kernel, in the header flavours the checks need. Variant:
 # name, header flags, extra defines. The a.out kludge ones are flat binaries,

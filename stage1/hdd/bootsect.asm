@@ -82,7 +82,7 @@ start:
     mov eax, dword [di]
     mov ebp, dword [di+4]
     xor bx, bx
-    mov ecx, STAGE2_LOAD_MAX
+    mov cx, STAGE2_LOAD_MAX
     call read_sectors
     jc err.4
 
@@ -134,6 +134,8 @@ vector:
     mov fs, ebp
     mov gs, ebp
     mov ss, ebp
+    ; INT 13h may have destroyed the upper half.
+    movzx esp, sp
 
     and edx, 0xff
 
