@@ -34,7 +34,14 @@ static void reserve_rom_memory(uint64_t loader_top) {
         return;
     }
 
-    uint64_t base = MAX(ALIGN_DOWN(free_base_memory, 4096), loader_top);
+    if (free_base_memory < loader_top) {
+        panic(
+            false, "The BIOS reports %uKiB of free base memory, %uKiB are needed",
+            (uint32_t)(free_base_memory / 1024), (uint32_t)(loader_top / 1024)
+        );
+    }
+
+    uint64_t base = ALIGN_DOWN(free_base_memory, 4096);
     uint64_t top = ALIGN_DOWN((uint64_t)EBDA, 4096);
 
     // E820 may leave out part of it itself, so what is usable is sought.
