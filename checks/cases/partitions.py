@@ -3,7 +3,7 @@ import zlib
 
 from harness.api import check
 from harness.media import BASIC_DATA_TYPE, Disk, Fat, HostFile, Part, Tree
-from harness.ports import ALL_PORTS, Drive
+from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from cases._common import check_file, check_report_clean, entry, kernel_file, wait_panic
 
 # Partition tables Limine has to work harder for: a GPT to be recovered from
@@ -13,6 +13,7 @@ from cases._common import check_file, check_report_clean, entry, kernel_file, wa
 # a module on it found by label.
 
 MiB = 1 << 20
+MEDIA_OPTICAL = 1
 
 
 def gpt_data_disk(t, name, label, data, spoil):
@@ -250,3 +251,35 @@ def gpt_entry_past_disk_end(t):
     msg, _ = wait_panic(t, m)
     t.expect_eq(msg, 'limine: Failed to open module with path `hdd(2:2):/m.bin`. Is the path correct?',
                 'partition 1 opened, partition 2 not found')
+
+
+def mbr_image(t, label):
+    """An image whose MBR counts 512-byte sectors, with a primary and a
+    logical partition, numbers 1 and 5: FAT volumes, each with its label,
+    label and that number, in /m.bin."""
+    path = t.path(f'{label}.img')
+    primary = 2048
+    extended = primary + 8192
+    image = bytearray((extended + 10240) * 512)
+    put_record(image, 0, [mbr_entry(0x0e, primary, 8192), mbr_entry(0x05, extended, 10240)])
+    put_record(image, extended, [mbr_entry(0x0e, 2048, 8192)])
+    with open(path, 'wb') as f:
+        f.write(image)
+    for n, lba in ((1, primary), (5, extended + 2048)):
+        name = f'{label}{n}'
+        Fat(12, label=name, files={'/m.bin': name.encode()}).write_into(path, lba * 512, 8192 * 512, t.workdir)
+    return path
+
+
+@check(ports=UEFI_PORTS, tags=['fs', 'partitions', 'disk'])
+def disk_of_2048_byte_blocks(t):
+    """[user] A disk of 2048-byte blocks that is not write-protected is an
+    optical drive all the same."""
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
+                                          modules=[('odd(1:1):/m.bin', 'x')]), tree)
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path, bootindex=1),
+                       Drive(mbr_image(t, 'D2048'), kind='virtio', sector_size=2048)])
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    check_file(t, r, 'module.00', path='/m.bin', data=b'D20481', string='x', media_type=MEDIA_OPTICAL)

@@ -285,21 +285,11 @@ void disk_create_index(uint8_t boot_drive, bool booted_from_cd) {
             block->sect_count = drive_params.lba_count * (block->sector_size / 512);
         }
 
-        // Detect optical drives via DPTE ATAPI bit (bit 6) or sector size heuristic
+        // Not every BIOS says that a CD drive is one, by the ATAPI bit of the
+        // DPTE or otherwise, but 2048-byte sectors do.
         bool is_atapi = (dpte != NULL && (dpte->flags & (1 << 6)));
-        block->is_optical = is_atapi || (block->sector_size == 2048 && is_removable);
-
-        // Not every BIOS says that the CD it booted from is one.
-        if (booted_from_cd && drive == boot_drive) {
-            block->is_optical = true;
-        }
-
-        // Ugly workaround for VMware, because it puts the optical drive at 0x9f but does
-        // not expose DPTE.
-        if (drive == 0x9f && block->sector_size == 2048) {
-            is_removable = true;
-            block->is_optical = true;
-        }
+        block->is_optical = is_atapi || block->sector_size == 2048
+                         || (booted_from_cd && drive == boot_drive);
 
         if (!is_removable && !block->is_optical) {
             // The count can omit the drive the BIOS just booted from, or be 0.
@@ -978,8 +968,8 @@ static bool index_disks(void) {
 
         struct volume *block = ext_mem_alloc(sizeof(struct volume));
 
-        bool is_optical = is_efi_handle_optical(handles[i]) ||
-                          (drive->media->read_only && drive->media->block_size == 2048);
+        bool is_optical = is_efi_handle_optical(handles[i])
+                       || drive->media->block_size == 2048;
 
         if (is_optical) {
             block->index = optical_indices++;

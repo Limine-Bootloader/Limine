@@ -4,7 +4,7 @@ import struct
 
 from harness.api import check
 from harness.elf import ElfFile
-from harness.media import Fat, HostFile, Tree
+from harness.media import Fat, HostFile, Iso, Tree
 from harness.ports import Drive
 from harness.report import fnv1a
 from cases._common import check_report_clean, entry, kernel_file, wait_panic
@@ -293,3 +293,21 @@ def bios_medium_ends_within_transfer(t):
         t.note(f'{quirk}: {failed} reads failed')
         t.check(0 < failed <= 20, f'{quirk}: {failed} reads failed')
         m.stop()
+
+
+@check(ports=['bios'], tags=['disk', 'iso'])
+def bios_cd_as_fixed_disk(t):
+    """A CD that the BIOS gives as a fixed disk, one past those it counts, is
+    an optical drive too where Limine did not boot from it [user]."""
+    data = b'module on the CD\n' * 1000
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
+                                          modules=[('odd(1:):/m.bin', None)]), tree)
+    iso = Iso({'/m.bin': data}, hybrid=False)
+    iso.build(t.path('data.iso'), t.workdir)
+    m = t.boot(drives=[record_disk(t, 'quirk-plaincdhdd'), Drive(t.boot_disk(tree).path),
+                       Drive(t.path('data.iso'), media='cdrom')])
+    r = t.kernel_report(m, timeout=20)
+    check_report_clean(t, r)
+    t.expect_eq(r['module.00.hash'], fnv1a(data), 'the contents of the module')
+    t.expect_eq(r.int('module.00.media_type'), MEDIA_OPTICAL, 'the media type')
