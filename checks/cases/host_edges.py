@@ -1,3 +1,4 @@
+import itertools
 import os
 import shutil
 import struct
@@ -8,6 +9,7 @@ import zlib
 from harness.api import check
 from harness.media import BASIC_DATA_TYPE, BIOS_BOOT_TYPE, Disk, HostFile, Iso, Part, Tree
 from cases.host import limine, read
+from cases.tsc import SIM, build_cc
 
 # What the host tool refuses, and what it does with what it is not given
 # whole: its options, the uninstall data it keeps, the partition tables it
@@ -101,6 +103,12 @@ def gpt_entries(data, lba=1):
         if data[at:at + 16] != bytes(16):
             out.append((str(uuid.UUID(bytes_le=bytes(data[at:at + 16]))),) + struct.unpack_from('<QQ', data, at + 32))
     return out
+
+
+def whole_blocks(size):
+    """Whether a disk can be of that size, going by the blocks of the one that
+    host_whole_block_devices() has stand in for an image file."""
+    return size % int(os.environ.get('BLOCKDEV_BLOCK', 1)) == 0
 
 
 def install(t, path, *args):
@@ -226,7 +234,7 @@ def host_uninstall_data_edges(t):
         code, out, err = limine(t, 'bios-install', '--uninstall', f'--uninstall-data-file={path}', disk)
         t.check(code != 0 and message in err and read(disk) == before, f'{name}: {message}: {err!r}')
 
-    short_disk = write(t, 'short.img', bytes(1024))
+    short_disk = write(t, 'short.img', bytes(4096))
     path = write(t, 'past-end.bin', uninstall_data((1 << 20, b'x' * 16)))
     code, out, err = limine(t, 'bios-install', '--uninstall', f'--uninstall-data-file={path}', short_disk)
     t.check(code != 0 and 'Uninstall data index 0 failed to write, retrying...' in err
@@ -327,30 +335,35 @@ def host_mbr_checks(t):
         code, out, err = install(t, path, '--force')
         t.expect_eq(code, 0, f'{name}: --force installs: {err!r}')
     t.expect_eq(read(t.path('ext2.img'))[1080:1082], b'\0\0', '--force wiped the ext2 magic')
-    path = write(t, 'twokib.img', mbr_with()[:2048])
-    code, out, err = install(t, path)
-    t.check(code != 0 and 'Install failed, undoing work...' in err and read(path) == mbr_with()[:2048],
-            f'a disk too short for stage 2: {err!r}')
-    path = write(t, 'short.img', mbr_with()[:600])
-    code, out, err = install(t, path)
-    t.check(code != 0 and 'Install failed, undoing work...' in err and read(path) == mbr_with()[:600],
-            f'a disk too short to look for a filesystem on: {err!r}')
+    for what, size in (('for stage 2', 2048), ('to look for a filesystem on', 600)):
+        if whole_blocks(size):
+            path = write(t, 'short.img', mbr_with()[:size])
+            code, out, err = install(t, path)
+            t.check(code != 0 and 'Install failed, undoing work...' in err and read(path) == mbr_with()[:size],
+                    f'a disk too short {what}: {err!r}')
     if os.path.exists('/dev/full'):
         code, out, err = install(t, '/dev/full', '--force')
         t.check(code != 0 and 'Install failed, undoing work...' in err, f'a disk that takes no writes: {err!r}')
 
 
+def limine_iso(t, name, files, **boot):
+    """An ISO image with these files of Limine's, of a size that a disk of
+    4096-byte blocks can have too."""
+    t.skip_unless_built(*files)
+    tree = Tree({'/boot/' + f: HostFile(t.env.bin(f)) for f in files})
+    path = t.path(name)
+    for i in range(4):
+        Iso(tree, **boot).build(path, t.workdir)
+        if os.path.getsize(path) % 4096 == 0:
+            return path
+        tree.add(f'/pad{i}', bytes(2048))
+    t.fail(f'no ISO image of a multiple of 4096 bytes, but {os.path.getsize(path)}')
+
+
 def bios_only_iso(t, name):
     """A hybrid ISO made without an EFI boot image, before bios-install: no
     GPT, only xorriso's MBR entry over the image."""
-    files = ('limine-bios.sys', 'limine-bios-cd.bin')
-    t.skip_unless_built(*files)
-    tree = Tree()
-    for f in files:
-        tree.add('/boot/' + f, HostFile(t.env.bin(f)))
-    path = t.path(name)
-    Iso(tree, bios_boot='/boot/limine-bios-cd.bin').build(path, t.workdir)
-    return path
+    return limine_iso(t, name, ('limine-bios.sys', 'limine-bios-cd.bin'), bios_boot='/boot/limine-bios-cd.bin')
 
 
 @check(ports=['bios'], tags=['host', 'iso'])
@@ -465,14 +478,8 @@ def host_gpt_checks(t):
 def hybrid_iso(t, name):
     """A hybrid ISO as USAGE.md makes one, before bios-install: the GPT in it
     is the one xorriso writes."""
-    files = ('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin')
-    t.skip_unless_built(*files)
-    tree = Tree()
-    for f in files:
-        tree.add('/boot/' + f, HostFile(t.env.bin(f)))
-    path = t.path(name)
-    Iso(tree, bios_boot='/boot/limine-bios-cd.bin', uefi_boot='/boot/limine-uefi-cd.bin').build(path, t.workdir)
-    return path
+    return limine_iso(t, name, ('limine-bios.sys', 'limine-bios-cd.bin', 'limine-uefi-cd.bin'),
+                      bios_boot='/boot/limine-bios-cd.bin', uefi_boot='/boot/limine-uefi-cd.bin')
 
 
 def chs(lba):
@@ -631,6 +638,8 @@ def host_gpt_verify(t):
     signature = header_edit(pristine, put('8s', 0, bytes(8)))
     for name, data, wanted, other in [(name, data, invalid, too_low) for name, data in variants.items()] \
             + [('signature', signature, too_low, invalid)]:
+        if not whole_blocks(len(data)):
+            continue
         path = write(t, name.replace(' ', '-') + '.img', data)
         for args in ((), ('--force',)):
             code, out, err = install(t, path, *args)
@@ -657,6 +666,8 @@ def host_gpt_not_iso(t):
         code, out, err = install(t, write(t, f'{name}.img', bytes(data)))
         t.check(code == 0 and 'ISOHYBRID' not in err and 'Installing to GPT' in err,
                 f'{name}: installed to GPT, unconverted: {err!r}')
+    if not whole_blocks(60 * 512):
+        return
     # A GPT of 4 entries, so that it fits in 60 blocks.
     tiny = bytearray(60 * 512)
     struct.pack_into('<B3sB3sII', tiny, 446, 0, b'\0\2\0', 0xee, b'\xff\xff\xff', 1, 59)
@@ -803,3 +814,39 @@ def host_gpt_array_budget(t):
     code, out, err = install(t, write(t, 'two.img', bytes(data)))
     t.check(code == 0 and 'using the alternate header' in err and 'Autodetected partition 1' in err,
             f'with the one at the end gone, the alternate the primary names used: {err!r}')
+
+
+@check(ports=['bios'], tags=['host', 'iso'], timeout=600)
+def host_whole_block_devices(t):
+    """All that the checks above have of the tool holds for a device that
+    takes nothing but whole blocks, of 512, 2048, or 4096 bytes, and the tool
+    asks it for nothing else, whether the C library's buffer is smaller than
+    a block or larger [intent]: checks/sim/blockdev.h stands in for both."""
+    exe = t.path('limine-blockdev')
+    res = subprocess.run(build_cc(t) + ['-O2', '-DLIMINE_DATADIR=""', '-I', t.env.bindir, '-include',
+                                        os.path.join(SIM, 'blockdev.h'), t.env.bin('limine.c'), '-o', exe],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    t.require(res.returncode == 0, 'building the tool failed:\n' + res.stdout.decode(errors='replace'))
+    workdir, host_tool, environ = t.workdir, t.env.host_tool, dict(os.environ)
+    log = t.path('refused.log')
+    try:
+        t.env.host_tool = exe
+        for block, buffer in itertools.product((512, 2048, 4096), (1024, 65536)):
+            os.environ.update(BLOCKDEV_BLOCK=str(block), BLOCKDEV_BUFFER=str(buffer), BLOCKDEV_LOG=log)
+            for func in (host_mbr_checks, host_mbr_checks_iso, host_gpt_checks, host_gpt_verify, host_gpt_not_iso,
+                         host_gpt_array_budget, host_isohybrid_conversion, host_isohybrid_conversion_edges,
+                         host_uninstall_data_edges, host_uninstall_keeps_partitions):
+                t.workdir = os.path.join(workdir, func.__name__)
+                os.makedirs(t.workdir)
+                known = len(t.soft_failures)
+                func(t)
+                what = f'blocks of {block} bytes, a buffer of {buffer}: {func.__name__}'
+                t.soft_failures[known:] = [f'{what}: {msg}' for msg in t.soft_failures[known:]]
+                if os.path.exists(log):
+                    t.check(False, f'{what}: refused: ' + ', '.join(read(log).decode().splitlines()[:8]))
+                    os.unlink(log)
+                shutil.rmtree(t.workdir)
+    finally:
+        t.workdir, t.env.host_tool = workdir, host_tool
+        os.environ.clear()
+        os.environ.update(environ)
