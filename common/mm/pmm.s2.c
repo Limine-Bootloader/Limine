@@ -27,7 +27,14 @@ static uint64_t rom_memory_length = 0;
 // Option ROMs and PXE stacks take memory below the EBDA too, and lower 40:13h
 // for it (PXE 2.1, 4.4.6), whatever E820 says.
 static void reserve_rom_memory(uint64_t loader_top) {
-    uint64_t base = MAX(ALIGN_DOWN((uint64_t)mminw(0x413) * 1024, 4096), loader_top);
+    uint64_t free_base_memory = (uint64_t)mminw(0x413) * 1024;
+
+    // The BIOS gives no size, which leaves the EBDA to go by.
+    if (free_base_memory == 0) {
+        return;
+    }
+
+    uint64_t base = MAX(ALIGN_DOWN(free_base_memory, 4096), loader_top);
     uint64_t top = ALIGN_DOWN((uint64_t)EBDA, 4096);
 
     if (base >= top) {
@@ -59,7 +66,7 @@ void *conv_mem_alloc(uint64_t count) {
     for (;;) {
         if (base + count > 0x100000) {
 #if defined(BIOS)
-            // Memory a ROM may be done with is better than none.
+            // Nothing else is left, and the ROM may be done with its memory.
             if (rom_memory_length != 0) {
                 memmap_alloc_range(
                     rom_memory_base, rom_memory_length, MEMMAP_USABLE, MEMMAP_RESERVED, true,

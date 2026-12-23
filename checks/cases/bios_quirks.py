@@ -1,4 +1,5 @@
 import re
+import struct
 
 from harness.api import check
 from harness.elf import ElfFile
@@ -14,25 +15,42 @@ from cases.menu import boot_menu, menu_entry
 MEDIA_OPTICAL = 1
 
 
-def record_disk(t, record):
+def limine_symbols(t):
+    with open(t.env.limine_elf('bios'), 'rb') as f:
+        return ElfFile(f.read()).symbols()
+
+
+def limine_end(t):
+    """Where the pages of Limine's image end, in KiB."""
+    return -(-limine_symbols(t)['bss_end'][0] // 4096) * 4
+
+
+def record_disk(t, record, free_kib=0):
+    """free_kib: the free base memory size quirk-lowered.bin is to give."""
     path = t.path(f'{record}.img')
     with open(t.env.payload('bios', f'{record}.bin'), 'rb') as f:
         data = f.read()
+    if free_kib != 0:
+        data = data[:438] + struct.pack('<H', free_kib) + data[440:]
     with open(path, 'wb') as f:
         f.write(data.ljust(1 << 20, b'\0'))
     return Drive(path, bootindex=1)
 
 
-def boot_with_quirk(t, quirk, cd=False, **machine):
-    """Boot the check executable from the second disk, or from a CD; return
-    its report."""
+def quirk_machine(t, quirk, cd=False, free_kib=0, **machine):
+    """Boot the check executable from the second disk, or from a CD."""
     tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
     t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
     if cd:
         drive = Drive(t.iso(tree, hybrid=False).path, media='cdrom')
     else:
         drive = Drive(t.boot_disk(tree).path)
-    m = t.boot(drives=[record_disk(t, f'quirk-{quirk}'), drive], **machine)
+    return t.boot(drives=[record_disk(t, f'quirk-{quirk}', free_kib), drive], **machine)
+
+
+def boot_with_quirk(t, quirk, **kwargs):
+    """The report of the check executable, booted by quirk_machine()."""
+    m = quirk_machine(t, quirk, **kwargs)
     r = t.kernel_report(m, timeout=20)
     t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
     check_report_clean(t, r)
@@ -62,28 +80,36 @@ def bios_unaligned_memory_map(t):
 def bios_rom_memory_left_alone(t):
     """Memory an option ROM took below the EBDA, lowering the free base memory
     size to 592KiB for it, is neither used nor handed on as usable, though
-    E820 calls it that (PXE 2.1, 4.4.6) [spec]; a size of 0, leaving Limine
-    nothing to work with, is not held to [intent]."""
+    E820 calls it that (PXE 2.1, 4.4.6) [spec]; a size of 0 is none given,
+    which leaves all below the EBDA to use [intent]."""
     top = 592 * 1024
     entries = memory_map(boot_with_quirk(t, 'rom'))
     held = [e for e in entries if e[0] < 0xa0000 and e[1] > top and e[2] != 'reserved']
     t.expect_eq(held, [], f'memory above {top:#x} used or usable')
     t.check(any(end == top for _, end, kind in entries if kind != 'reserved'), f'the rest used up to it: {entries}')
-    boot_with_quirk(t, 'nofree')
+    entries = memory_map(boot_with_quirk(t, 'nofree'))
+    t.check(any(base < 0xa0000 and end > top for base, end, kind in entries if kind != 'reserved'),
+            f'no size given: memory above {top:#x} free: {entries}')
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_rom_memory_last_resort(t):
+    """With all memory above Limine taken by option ROMs, theirs is used, as
+    they may be done with it [intent]."""
+    boot_with_quirk(t, 'lowered', free_kib=limine_end(t))
 
 
 @check(ports=['bios'], tags=['memory'])
 def bios_transfer_buffer_place(t):
     """The 32KiB that disks are read through are the first above Limine that
     cross no 64KiB boundary, which some BIOSes fail a transfer over [intent]."""
-    with open(t.env.limine_elf('bios'), 'rb') as f:
-        sym = ElfFile(f.read()).symbols()
-    first = -(-sym['bss_end'][0] // 4096) * 4096
+    first = limine_end(t) * 1024
     if first // 0x10000 != (first + 0x7fff) // 0x10000:
         first = -(-first // 0x10000) * 0x10000
     m = boot_menu(t, 'timeout: no\n' + menu_entry(1, 'Only', 'x'))
     t.wait_text(m, 'ARROWS')
-    t.expect_eq(int.from_bytes(m.read_phys(sym['xfer_buf'][0], 4), 'little'), first, 'the transfer buffer')
+    pointer = m.read_phys(limine_symbols(t)['xfer_buf'][0], 4)
+    t.expect_eq(int.from_bytes(pointer, 'little'), first, 'the transfer buffer')
 
 
 @check(ports=['bios'], tags=['memory'])

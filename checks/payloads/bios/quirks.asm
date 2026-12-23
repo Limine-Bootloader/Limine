@@ -5,10 +5,12 @@
 ;     a page boundary.
 ;   FREE_KIB: the free base memory size at 40:13h is lowered to it, and an INT
 ;     13h handler lies where that memory ends, as an option ROM would have it.
-;     With 0, a size no BIOS gives, there is no handler.
+;     With 0, for a BIOS that gives no size, there is no handler.
 ;   GOOD_READS: past that many extended reads, each one more fails unless a
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
+;   LOWERED: 40:13h is lowered to the size that the check puts at offset 438, by
+;     an option ROM that is done with the memory.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
 ;   PLAIN_CD: INT 13h AH=48h gives the first CD as a fixed disk.
 ;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
@@ -81,6 +83,10 @@ relocated:
     xor ax, ax
     mov es, ax
 %endif
+%endif
+%ifdef LOWERED
+    mov ax, [free_kib]
+    mov [0x413], ax
 %endif
 %ifdef GOOD_READS
     hook 0x13, int13
@@ -278,6 +284,7 @@ dap:
 s_boot: db "Quirk in place before Limine", 10, 0
 s_fail: db "Quirk boot record: disk read failed", 10, 0
 
-times 440-($-$$) db 0
+times 438-($-$$) db 0
+free_kib: dw 0
 times 510-($-$$) db 0
 dw 0xaa55
