@@ -672,6 +672,15 @@ static bool validate_or_force(uint64_t offset, bool force, bool *err) {
             device_write(hintc, offset + 3, 5);
         }
     }
+    device_read(hintc, offset + 3, 8);
+    if (memcmp(hintc, "EXFAT   ", 8) == 0) {
+        if (!force) {
+            return false;
+        } else {
+            memset(hintc, 0, 8);
+            device_write(hintc, offset + 3, 8);
+        }
+    }
     uint16_t hint16 = 0;
     device_read(&hint16, offset + 1080, sizeof(uint16_t));
     hint16 = ENDSWAP(hint16);
