@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <lib/time.h>
@@ -7,6 +8,7 @@
 #  include <efi.h>
 #endif
 #include <lib/misc.h>
+#include <sys/cpu.h>
 
 // Julian date calculation from https://en.wikipedia.org/wiki/Julian_day
 static int get_jdn(int days, int months, int years) {
@@ -32,14 +34,25 @@ static uint64_t get_unix_epoch(uint8_t seconds, uint8_t minutes, uint8_t  hours,
 }
 
 #if defined(BIOS)
+// Carry means that the clock is not running or in the middle of an update
+// (Ralf Brown's Interrupt List 61, INT 1Ah AH=02h), which takes about 2ms.
+static bool read_clock(uint32_t function, struct rm_regs *r) {
+    for (size_t i = 0; i < 10; i++) {
+        *r = (struct rm_regs){ .eax = function };
+        rm_int(0x1a, r, r);
+        if ((r->eflags & EFLAGS_CF) == 0) {
+            return true;
+        }
+        stall(1000);
+    }
+    return false;
+}
+
 uint64_t time(void) {
     struct rm_regs r;
 
 again:
-    r = (struct rm_regs){0};
-    r.eax = 0x0400;
-    rm_int(0x1a, &r, &r);
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_clock(0x0400, &r)) {
         return 0;
     }
 
@@ -48,10 +61,7 @@ again:
     uint16_t year   = bcd_to_int( r.ecx & 0x00ff) +
     /* century */     bcd_to_int((r.ecx & 0xff00) >> 8) * 100;
 
-    r = (struct rm_regs){0};
-    r.eax = 0x0200;
-    rm_int(0x1a, &r, &r);
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_clock(0x0200, &r)) {
         return 0;
     }
 
@@ -60,10 +70,7 @@ again:
     uint8_t hour    = bcd_to_int((r.ecx & 0xff00) >> 8);
 
     // Check RTC day wraparound
-    r = (struct rm_regs){0};
-    r.eax = 0x0400;
-    rm_int(0x1a, &r, &r);
-    if (r.eflags & EFLAGS_CF) {
+    if (!read_clock(0x0400, &r)) {
         return 0;
     }
     if (bcd_to_int(r.edx & 0x00ff) != day) {

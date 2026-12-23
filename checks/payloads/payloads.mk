@@ -328,6 +328,10 @@ $(OUT)/bios/a20off-noint15.bin: $(PAYLOADS)/bios/a20off.asm
 
 # name:defines
 override BIOS_QUIRKS := \
+    busydate:CLOCK_BUSY=1,CLOCK_BUSY_CALLS=2 \
+    busytime:CLOCK_BUSY=2,CLOCK_BUSY_CALLS=2 \
+    busydateagain:CLOCK_BUSY=3,CLOCK_BUSY_CALLS=2 \
+    noclock:CLOCK_BUSY=1,CLOCK_BUSY_CALLS=0xffff \
     e820:E820_MAP \
     rom:FREE_KIB=0x250 \
     nofree:FREE_KIB=0 \
