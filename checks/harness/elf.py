@@ -168,13 +168,17 @@ class ElfFile(ElfImage):
         return bytes(out)
 
     def symbols(self):
-        """{name: (value, size)} from the symbol table, for ELF64 files."""
+        """{name: (value, size)} from the symbol table."""
         i = self.sections['.symtab']
         off, size, link = self.field(f'sh_offset{i}'), self.field(f'sh_size{i}'), self.field(f'sh_link{i}')
         strtab = self.field(f'sh_offset{link}')
+        elf64 = self.field('ei_class') == 2
         out = {}
-        for at in range(off, off + size, 24):
-            name, _, _, _, value, sym_size = struct.unpack_from('<IBBHQQ', self.data, at)
+        for at in range(off, off + size, 24 if elf64 else 16):
+            if elf64:
+                name, _, _, _, value, sym_size = struct.unpack_from('<IBBHQQ', self.data, at)
+            else:
+                name, value, sym_size = struct.unpack_from('<III', self.data, at)
             if name:
                 out[self.data[strtab + name:self.data.index(b'\0', strtab + name)].decode()] = (value, sym_size)
         return out
