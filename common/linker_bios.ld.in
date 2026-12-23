@@ -122,6 +122,9 @@ SECTIONS
         bss_end = .;
     } :data_s3
 
+    /* Memory from 0x80000 up may be the EBDA's or a ROM's. */
+    ASSERT(bss_end <= 0x80000, "the BIOS image reaches past 0x80000")
+
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note .note.*)
