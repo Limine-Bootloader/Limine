@@ -8,7 +8,7 @@ from harness.ports import ALL_PORTS, UEFI_PORTS
 from harness.report import unescape
 from cases._common import (check_file, check_report_clean, entry, kernel_file, panics_in_turn, read, screen_text,
                            wait_panic)
-from cases.bios_quirks import memory_map
+from cases.bios_quirks import limine_end, memory_map
 from cases.chainload import probe, probe_report
 from cases.multiboot import mb2_kernel, mb2_report, mb2_tags
 
@@ -168,6 +168,14 @@ def pxe_rom_memory_left_alone(t):
     held = [e for e in memory_map(t.kernel_report(m, timeout=30))
             if e[0] < 0xa0000 and e[1] > top and e[2] != 'reserved']
     t.expect_eq(held, [], f'memory above {top:#x} used or usable')
+
+
+@check(ports=['bios'], tags=['pxe', 'memory'])
+def pxe_rom_memory_kept(t):
+    """Booted over PXE, Limine stops rather than use memory that option ROMs
+    took, as the PXE stack it loads through runs from there [user]."""
+    msg, _ = wait_panic(t, pxe_quirk_machine(t, 'lowered', free_kib=limine_end(t)))
+    t.expect_eq(msg, 'Conventional memory allocation failed', 'panic')
 
 
 @check(ports=UEFI_PORTS, tags=['pxe'])

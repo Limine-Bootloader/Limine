@@ -92,7 +92,7 @@ noreturn void entry(uint8_t boot_drive, int boot_from) {
     uint64_t usec_at_entry = rdtsc_usec();
 
     init_e820();
-    init_memmap();
+    init_memmap(boot_from == BOOTED_FROM_PXE);
 
     init_idt();
 

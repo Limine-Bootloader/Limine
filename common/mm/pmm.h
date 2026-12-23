@@ -45,7 +45,11 @@ extern size_t untouched_memmap_entries;
 
 extern bool allocations_disallowed;
 
+#if defined(BIOS)
+void init_memmap(bool booted_from_pxe);
+#elif defined(UEFI)
 void init_memmap(void);
+#endif
 struct memmap_entry *get_memmap(size_t *entries);
 struct memmap_entry *get_raw_memmap(size_t *entry_count);
 size_t get_raw_memmap_max_entries(void);
