@@ -441,18 +441,22 @@ static bool has_macro_references(const char *config, size_t config_size) {
     return false;
 }
 
-int init_config(size_t config_size) {
-    config_b2sum += sizeof(CONFIG_B2SUM_SIGNATURE) - 1;
+static const char *enrolled_checksum(void) {
+    return config_b2sum + sizeof(CONFIG_B2SUM_SIGNATURE) - 1;
+}
 
-    if (hash_enrolled_empty(config_b2sum)) {
-        secure_boot_active = false;
-    } else {
+bool config_checksum_enrolled(void) {
+    return !hash_enrolled_empty(enrolled_checksum());
+}
+
+int init_config(size_t config_size) {
+    if (config_checksum_enrolled()) {
         editor_enabled = false;
 
         struct hash_reference ref;
         uint8_t out_buf[HASH_MAX_BYTES];
 
-        if (!hash_reference_from_enrolled(&ref, config_b2sum)) {
+        if (!hash_reference_from_enrolled(&ref, enrolled_checksum())) {
             panic(false, "!!! INVALID CHARACTER IN CONFIG CHECKSUM !!!");
         }
 

@@ -179,3 +179,20 @@ def sb_setup_mode(t):
     m.press('ret')
     t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'secure boot', '[spec] a kernel without a hash boots')
 
+
+@check(ports=UEFI_PORTS, tags=['secureboot', 'menu'])
+def sb_without_config(t):
+    """With no config found the menu is as locked down as with one: with a
+    config hash enrolled, no editor and no UEFI Shell key, and without, the
+    blank entry editor and the UEFI Shell key are there."""
+    code, _ = need_firmware(t)
+    for enrolled in (True, False):
+        tree = Tree()
+        tree.add('/EFI/BOOT/' + t.port.efi_name, HostFile(limine_efi(t, 'timeout: 0\n' if enrolled else None)))
+        tree.add('/' + t.port.shell_name, b'not a real shell, never loaded')
+        vars_path = secureboot.enrolled_vars(t.env, t.port, t.path(f'sbvars{enrolled}.fd'))
+        m = t.boot(t.boot_disk(tree), code_file=code, vars_file=vars_path, **secureboot.machine_options(t.port))
+        text = screen_text(t.wait_text(m, 'config file not found'))
+        for label in ('Blank Entry', 'UEFI Shell'):
+            t.expect_eq(label in text, not enrolled, f'enrolled: {enrolled}, {label} offered')
+        m.stop()
