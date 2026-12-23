@@ -1892,6 +1892,55 @@ static void EFI_API unused_notify(efi_event event, void *context) {
     (void)context;
 }
 
+// Mode "late" has a device whose event fires until 4 reads found no key, and
+// once more 2 seconds later, with a key.
+#define LATE_KEY_TICKS 40
+static struct efi_simple_text_input_protocol late_input;
+static volatile size_t late_empty_reads, late_ticks;
+
+EFI_API static efi_status late_read(
+    struct efi_simple_text_input_protocol *proto,
+    struct efi_input_key *key
+) {
+    if (late_ticks >= LATE_KEY_TICKS) {
+        return read_second_entry(proto, key);
+    }
+    late_empty_reads++;
+    return EFI_NOT_READY;
+}
+
+EFI_API static void late_tick(efi_event event, void *context) {
+    (void)event;
+    (void)context;
+    if (late_empty_reads < 4 || ++late_ticks == LATE_KEY_TICKS) {
+        bs->signal_event(late_input.wait_for_key);
+    }
+}
+
+static efi_status install_late_input(void) {
+    struct efi_guid sg = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
+    late_input = bad_conin_sproto;
+    late_input.read_key_stroke = late_read;
+    efi_status s = bs->create_event(0, 0, NULL, NULL, &late_input.wait_for_key);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    efi_event timer;
+    s = bs->create_event(
+        EFI_EVT_TIMER | EFI_EVT_NOTIFY_SIGNAL, EFI_TPL_CALLBACK, late_tick, NULL, &timer
+    );
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    // In units of 100ns.
+    s = bs->set_timer(timer, EFI_TIMER_PERIODIC, 500000);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    efi_handle h = NULL;
+    return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &late_input);
+}
+
 // badconin:MODE can replace the console and add an independent device
 // in the same boot. The probe stays resident while Limine runs.
 static efi_status cmd_badconin(const char *mode) {
@@ -1929,6 +1978,9 @@ static efi_status cmd_badconin(const char *mode) {
             ? NULL
             : st->con_in->wait_for_key;
         return replace_input(&exg, &bad_conin_exproto);
+    }
+    if (sprefix(mode, "late")) {
+        return install_late_input();
     }
 
     static struct efi_simple_text_input_protocol simple;

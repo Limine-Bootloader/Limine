@@ -763,12 +763,24 @@ out:
     return ret;
 }
 
+// A device that sleep_ms_core() gave up on may have a key yet, so it is asked
+// again every second.
+static int sleep_ms(uint64_t milliseconds, bool deliver_mouse) {
+    int ret;
+    do {
+        uint64_t slice = MIN(milliseconds, (uint64_t)1000);
+        ret = sleep_ms_core(slice, deliver_mouse);
+        milliseconds -= slice;
+    } while (ret == 0 && milliseconds != 0);
+    return ret;
+}
+
 int pit_sleep_ms_and_quit_on_keypress(uint64_t milliseconds) {
-    return sleep_ms_core(milliseconds, false);
+    return sleep_ms(milliseconds, false);
 }
 
 int pit_sleep_ms_and_quit_on_input(uint64_t milliseconds) {
-    return sleep_ms_core(milliseconds, true);
+    return sleep_ms(milliseconds, true);
 }
 
 int pit_sleep_and_quit_on_keypress(int seconds) {

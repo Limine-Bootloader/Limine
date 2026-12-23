@@ -447,6 +447,15 @@ def uefi_console_input_fallback(t):
 
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
+def uefi_console_input_late_key(t):
+    """An input device whose event fires four times in a row without a key is
+    heard again when it has one, in a menu that waits without a timeout
+    [user]."""
+    m = console_input_menu(t, 'late')
+    t.expect_eq(booted_cmdline(t, m, timeout=20), 'second', 'the key 2 taken')
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
 def uefi_console_input_timer(t):
     """If SetTimer fails, the menu still responds to input and the default
     entry still boots in the absence of input [intent]."""
