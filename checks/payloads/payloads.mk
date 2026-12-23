@@ -331,6 +331,7 @@ override BIOS_QUIRKS := \
     e820:E820_MAP \
     rom:FREE_KIB=0x250 \
     nofree:FREE_KIB=0 \
+    lowered:LOWERED \
     badreads:GOOD_READS=63 \
     badcd:GOOD_READS=0,FROM_CD,MAX_SECTORS=8 \
     halves:LOWER_HALVES \
