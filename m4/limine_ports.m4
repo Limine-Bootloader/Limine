@@ -124,8 +124,8 @@ LIMINE_PORT_FLAGS([UEFI_AARCH64], [the aarch64 UEFI port], [aarch64], [aarch64-u
     [$limine_ldflags -m aarch64elf -pie -z text --hash-style=gnu --fix-cortex-a53-843419], [
     # LLD 7 takes no symbol map, which is not allocated, among read-only data.
     TCH_LINKER([UEFI_AARCH64], [8])
-    # GNU as 2.37 does not know ICH_HCR_EL2.
-    TCH_MIN_DRIVER_GNU_AS([UEFI_AARCH64], [2.38])
+    # GNU as 2.24 rejects base instructions under +nosimd.
+    TCH_MIN_DRIVER_GNU_AS([UEFI_AARCH64], [2.25])
     TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_AARCH64], [-fno-stack-clash-protection])
     TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_AARCH64], [-mbranch-protection=none])
     # Clang does not take this ABI name.

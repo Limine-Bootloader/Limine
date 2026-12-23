@@ -1,6 +1,10 @@
 #ifndef LIB__MACROS_AARCH64_ASM_H
 #define LIB__MACROS_AARCH64_ASM_H
 
+// GNU as only knows both of these by name from 2.38 on.
+#define ICC_SRE_EL2 s3_4_c12_c9_5
+#define ICH_HCR_EL2 s3_4_c12_c11_0
+
 // Branch to \el1 if in EL1, or to \el2 if in EL2
 // Uses \reg, halts if not in EL1 or EL2
 .macro PICK_EL reg, el1, el2
@@ -150,18 +154,18 @@
     ubfx \tmp1, \tmp1, #24, #4 // GIC
     cbz \tmp1, .L_el2_gic_done\@
     mov \tmp1, #0xf
-    msr icc_sre_el2, \tmp1
+    msr ICC_SRE_EL2, \tmp1
 
     // ICH_HCR_EL2 traps unless the SRE just written is in effect (12.4.5,
     // D24.1.2.2), and SRE is RAZ/WI where EL3 withholds the interface
     // (12.2.24).
     isb
-    mrs \tmp1, icc_sre_el2
+    mrs \tmp1, ICC_SRE_EL2
     tbz \tmp1, #0, .L_el2_gic_done\@
 
     // ICH_HCR_EL2 (12.4.5): the virtual CPU interface off, and no trap of
     // EL1's ICC_* accesses.
-    msr ich_hcr_el2, xzr
+    msr ICH_HCR_EL2, xzr
 .L_el2_gic_done\@:
 
     // The caller's TLB maintenance reads the VMID, and its ERET reads
