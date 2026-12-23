@@ -779,15 +779,21 @@ static bool gpt_entry_array_crc(uint64_t loc, uint64_t size, uint32_t *out) {
 // UEFI 2.11 section 5.3.2 requires four checks before a GPT may be used: the
 // signature, the header CRC, that MyLBA names the block the header was read
 // from, and the entry array CRC.
-static bool gpt_verify_header(const struct gpt_table_header *header,
-                              uint64_t header_lba, uint64_t lb_size,
-                              uint64_t device_blocks, uint64_t *budget) {
+static bool gpt_verify_header(
+    const struct gpt_table_header *header,
+    uint64_t header_lba,
+    uint64_t lb_size,
+    uint64_t device_blocks,
+    uint64_t *budget,
+    bool *found
+) {
     uint32_t header_size, entry_size, crc;
     uint64_t header_loc, array_loc, array_size;
 
     if (strncmp(header->signature, "EFI PART", 8) != 0) {
         return false;
     }
+    *found = true;
 
     if (ENDSWAP(header->revision) != 0x00010000) {
         return false;
@@ -949,14 +955,21 @@ static bool gpt_protective_mbr(void) {
 // larger one keeps its alternate where the smaller one ended, so the block the
 // primary names is tried after the last block rather than instead of it: a
 // genuine alternate at the end wins over whatever a corrupt primary points at.
-static bool gpt_locate_header(struct gpt_table_header *header,
-                              uint64_t *lb_size_out, uint64_t *header_lba_out) {
+// *found tells whether there was any header, valid or not.
+static bool gpt_locate_header(
+    struct gpt_table_header *header,
+    uint64_t *lb_size_out,
+    uint64_t *header_lba_out,
+    bool *found
+) {
     // Probed, not taken from the device: the size a table was written for
     // belongs to the image. 2048 is optical, and matches device_init().
     uint64_t lb_guesses[] = { 512, 2048, 4096 };
     // A header that fails its array CRC has already paid for it, so the budget
     // covers the two locations the recovery rule names rather than one call.
     uint64_t budget = GPT_MAX_ARRAY_SIZE * 2;
+
+    *found = false;
 
     // A disk reformatted to MBR keeps the GPT the new table did not reach, and
     // LBA 0 is what says whether that GPT is still live.
@@ -975,7 +988,7 @@ static bool gpt_locate_header(struct gpt_table_header *header,
         }
 
         if (device_read_raw(header, lb_size, sizeof(*header))) {
-            if (gpt_verify_header(header, 1, lb_size, device_blocks, &budget)) {
+            if (gpt_verify_header(header, 1, lb_size, device_blocks, &budget, found)) {
                 *lb_size_out = lb_size;
                 *header_lba_out = 1;
                 return true;
@@ -1010,7 +1023,7 @@ static bool gpt_locate_header(struct gpt_table_header *header,
             }
 
             if (device_read_raw(header, loc, sizeof(*header))
-             && gpt_verify_header(header, candidates[j], lb_size, device_blocks, &budget)) {
+             && gpt_verify_header(header, candidates[j], lb_size, device_blocks, &budget, found)) {
                 *lb_size_out = lb_size;
                 *header_lba_out = candidates[j];
                 return true;
@@ -1178,10 +1191,11 @@ static int bios_install(int argc, char *argv[]) {
     struct gpt_table_header gpt_header;
     uint64_t lb_size = 0;
     uint64_t gpt_header_lba = 0;
+    bool gpt_found = false;
     bool gpt_from_alternate = false;
     uint32_t gpt_entry_count = 0;
 
-    if (gpt_locate_header(&gpt_header, &lb_size, &gpt_header_lba)) {
+    if (gpt_locate_header(&gpt_header, &lb_size, &gpt_header_lba, &gpt_found)) {
         gpt_from_alternate = gpt_header_lba != 1;
         gpt = 1;
         gpt_entry_count = ENDSWAP(gpt_header.number_of_partition_entries);
@@ -1609,7 +1623,11 @@ no_mbr_conv:;
 
         if (0) {
 part_too_low:
-            fprintf(stderr, "error: A partition's start sector is less than 63, aborting.\n");
+            if (gpt_found && gpt == 0) {
+                fprintf(stderr, "error: Found a GPT, but it is not valid, aborting.\n");
+            } else {
+                fprintf(stderr, "error: A partition's start sector is less than 63, aborting.\n");
+            }
             goto cleanup;
         }
 
