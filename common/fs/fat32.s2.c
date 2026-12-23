@@ -300,9 +300,9 @@ static int read_cluster_from_map(struct fat32_context *context, uint32_t cluster
 static uint32_t *cache_cluster_chain(struct fat32_context *context,
                                      uint32_t initial_cluster,
                                      size_t *_chain_length) {
-    uint32_t cluster_limit = (context->type == 12 ? 0xfef     : 0)
-                           | (context->type == 16 ? 0xffef    : 0)
-                           | (context->type == 32 ? 0xfffffef : 0);
+    uint32_t cluster_limit = (context->type == 12 ? 0xff5 : 0)
+                           | (context->type == 16 ? 0xfff5 : 0)
+                           | (context->type == 32 ? 0xffffff5 : 0);
     if (initial_cluster < 0x2 || initial_cluster > cluster_limit)
         return NULL;
 

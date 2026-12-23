@@ -4,6 +4,7 @@ import subprocess
 
 from harness.api import check
 from harness import media
+from harness.env import which
 from harness.media import Disk, Fat, HostFile, Iso, Part, Tree, BASIC_DATA_TYPE, ESP_TYPE
 from harness.ports import ALL_PORTS, Drive
 from harness.report import fnv1a, unescape
@@ -231,6 +232,27 @@ def fs_fat32_few_clusters(t):
                                                           cluster_sectors=1, few_clusters=True),
                                        type=BASIC_DATA_TYPE)])
     disks = [('FEW32', data, disk.build(t.path('few32.img'), t.workdir))]
+    check_modules(t, boot_with_data_disks(t, disks), disks)
+
+
+@check(ports=ALL_PORTS, tags=['fs'])
+def fs_fat_last_clusters(t):
+    """[spec] Clusters up to FF5h on FAT12 and FFF5h on FAT16 hold data as any
+    other (Microsoft FAT Specification of 30 August 2005, section 4.1): a
+    module in the last eight of a volume that has them all loads."""
+    from cases.partitions import boot_with_data_disks, check_modules
+    disks = []
+    for fat, sectors, cluster, clusters in ((12, 16396, 2048, 4084), (16, 66070, 512, 65524)):
+        label = f'LAST{fat}'
+        data = b''.join(b'%07d\n' % i for i in range(cluster))
+        files = {'/fill': bytes((clusters - 8) * cluster), '/m.bin': data}
+        disk = Disk('gpt', 40, parts=[Part(size_sectors=sectors, type=BASIC_DATA_TYPE,
+                                           fs=Fat(fat, label=label, files=files, cluster_sectors=cluster // 512))])
+        path = disk.build(t.path(f'{label}.img'), t.workdir)
+        chain = subprocess.run([which('mshowfat'), '-i', f'{path}@@{disk.parts[0].start_sector * 512}', '::/m.bin'],
+                               stdout=subprocess.PIPE, check=True).stdout.decode()
+        t.require(f'<{clusters - 6}-{clusters + 1}>' in chain, f'{label}: the module in the last clusters: {chain}')
+        disks.append((label, data, path))
     check_modules(t, boot_with_data_disks(t, disks), disks)
 
 
