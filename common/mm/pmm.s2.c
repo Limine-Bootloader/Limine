@@ -26,7 +26,7 @@ static uint64_t rom_memory_length = 0;
 
 // Option ROMs and PXE stacks take memory below the EBDA too, and lower 40:13h
 // for it (PXE 2.1, 4.4.6), whatever E820 says.
-static void reserve_rom_memory(uint64_t loader_top) {
+static void reserve_rom_memory(uint64_t loader_top, bool booted_from_pxe) {
     uint64_t free_base_memory = (uint64_t)mminw(0x413) * 1024;
 
     // The BIOS gives no size, which leaves the EBDA to go by.
@@ -57,7 +57,8 @@ static void reserve_rom_memory(uint64_t loader_top) {
         memmap_alloc_range(
             piece_base, piece_top - piece_base, MEMMAP_RESERVED, MEMMAP_USABLE, true, false, false
         );
-        if (piece_base == base) {
+        // A PXE boot loads through a stack that runs from there.
+        if (piece_base == base && !booted_from_pxe) {
             rom_memory_base = piece_base;
             rom_memory_length = piece_top - piece_base;
         }
@@ -356,7 +357,7 @@ struct memmap_entry *get_memmap(size_t *entries) {
 }
 
 #if defined(BIOS)
-void init_memmap(void) {
+void init_memmap(bool booted_from_pxe) {
     for (size_t i = 0; i < e820_entries; i++) {
         if (memmap_entries == memmap_max_entries) {
             panic(false, "Memory map exhausted.");
@@ -392,7 +393,7 @@ void init_memmap(void) {
         4096, loader_top - 4096, MEMMAP_BOOTLOADER_RECLAIMABLE, 0, true, false, false
     );
 
-    reserve_rom_memory(loader_top);
+    reserve_rom_memory(loader_top, booted_from_pxe);
 
     pmm_sanitise_entries(memmap, &memmap_entries, false);
 
