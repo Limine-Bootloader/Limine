@@ -120,6 +120,9 @@ void *spinup_tramp_low(void *hi) {
 
 bool editor_enabled = true;
 bool help_hidden = false;
+// Whether the firmware has Secure Boot enabled, and whether Limine enforces it
+// too.
+bool misc_firmware_secure_boot = false;
 bool secure_boot_active = false;
 
 uint64_t usec_at_bootloader_entry;
