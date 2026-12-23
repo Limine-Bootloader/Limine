@@ -63,18 +63,6 @@ struct dap {
 static const size_t xfer_sizes[] = { 1, 2, 4, 8, 16, 24, 32, 48, 64 };
 static uint8_t *xfer_buf = NULL;
 
-// Some BIOSes fail a transfer that crosses a 64KiB physical boundary (EDD
-// information flags bit 0 clear), so a buffer that does is passed over.
-static uint8_t *xfer_buf_alloc(void) {
-    for (;;) {
-        uint8_t *buf = conv_mem_alloc(XFER_BUF_SIZE);
-
-        if ((uintptr_t)buf / 0x10000 == ((uintptr_t)buf + XFER_BUF_SIZE - 1) / 0x10000) {
-            return buf;
-        }
-    }
-}
-
 // A drive may fail a read for a passing reason, such as a motor that has yet
 // to spin up (Ralf Brown's Interrupt List 61, INT 13h AH=02h).
 #define READ_ATTEMPTS 3
@@ -135,7 +123,7 @@ static bool read_to_xfer_buf(
 
 static size_t fastest_xfer_size(struct volume *volume) {
     if (xfer_buf == NULL) {
-        xfer_buf = xfer_buf_alloc();
+        xfer_buf = conv_mem_alloc(XFER_BUF_SIZE);
     }
 
     size_t fastest_size = 1;
@@ -172,7 +160,7 @@ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t c
         panic(false, "XFER");
 
     if (xfer_buf == NULL) {
-        xfer_buf = xfer_buf_alloc();
+        xfer_buf = conv_mem_alloc(XFER_BUF_SIZE);
     }
 
     if (!read_to_xfer_buf(volume, block, count, -1, NULL)) {
@@ -187,7 +175,7 @@ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t c
 
 static bool detect_sector_size(struct volume *volume) {
     if (xfer_buf == NULL) {
-        xfer_buf = xfer_buf_alloc();
+        xfer_buf = conv_mem_alloc(XFER_BUF_SIZE);
     }
 
     if (!read_to_xfer_buf(volume, 0, 1, 0, NULL)) {

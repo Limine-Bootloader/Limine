@@ -1,9 +1,11 @@
 import re
 
 from harness.api import check
+from harness.elf import ElfFile
 from harness.media import HostFile, Tree
 from harness.ports import Drive
 from cases._common import check_report_clean, entry, kernel_file
+from cases.menu import boot_menu, menu_entry
 
 # BIOSes doing what SeaBIOS does not: a boot record on the first disk makes
 # them, then boots Limine's MBR from the second, or its CD.
@@ -68,6 +70,20 @@ def bios_rom_memory_left_alone(t):
     t.expect_eq(held, [], f'memory above {top:#x} used or usable')
     t.check(any(end == top for _, end, kind in entries if kind != 'reserved'), f'the rest used up to it: {entries}')
     boot_with_quirk(t, 'nofree')
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_transfer_buffer_place(t):
+    """The 32KiB that disks are read through are the first above Limine that
+    cross no 64KiB boundary, which some BIOSes fail a transfer over [intent]."""
+    with open(t.env.limine_elf('bios'), 'rb') as f:
+        sym = ElfFile(f.read()).symbols()
+    first = -(-sym['bss_end'][0] // 4096) * 4096
+    if first // 0x10000 != (first + 0x7fff) // 0x10000:
+        first = -(-first // 0x10000) * 0x10000
+    m = boot_menu(t, 'timeout: no\n' + menu_entry(1, 'Only', 'x'))
+    t.wait_text(m, 'ARROWS')
+    t.expect_eq(int.from_bytes(m.read_phys(sym['xfer_buf'][0], 4), 'little'), first, 'the transfer buffer')
 
 
 @check(ports=['bios'], tags=['memory'])

@@ -73,6 +73,13 @@ void *conv_mem_alloc(uint64_t count) {
             panic(false, "Conventional memory allocation failed");
         }
 
+        // Some BIOSes fail a disk transfer that crosses a 64KiB boundary (Ralf
+        // Brown's Interrupt List 61, INT 13h error 09h).
+        if (count <= 0x10000 && base / 0x10000 != (base + count - 1) / 0x10000) {
+            base = ALIGN_UP(base, 0x10000, panic(false, "Alignment overflow"));
+            continue;
+        }
+
         if (memmap_alloc_range(base, count, MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE, false, false, false)) {
             void *ret = (void *)(uintptr_t)base;
             // Zero out allocated space
