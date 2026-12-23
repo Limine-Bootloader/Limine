@@ -1941,6 +1941,32 @@ static efi_status install_late_input(void) {
     return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &late_input);
 }
 
+// Mode "esc" has a device with two keys queued, Esc and 2.
+EFI_API static efi_status esc_read(
+    struct efi_simple_text_input_protocol *proto,
+    struct efi_input_key *key
+) {
+    *key = (struct efi_input_key){ .scan_code = EFI_SCAN_ESC };
+    proto->read_key_stroke = read_second_entry;
+    return bs->signal_event(proto->wait_for_key);
+}
+
+static efi_status install_esc_input(void) {
+    struct efi_guid sg = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
+    static struct efi_simple_text_input_protocol input;
+    input = bad_conin_sproto;
+    input.read_key_stroke = esc_read;
+    efi_status s = bs->create_event(0, 0, NULL, NULL, &input.wait_for_key);
+    if (s == EFI_SUCCESS) {
+        s = bs->signal_event(input.wait_for_key);
+    }
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    efi_handle h = NULL;
+    return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &input);
+}
+
 // badconin:MODE can replace the console and add an independent device
 // in the same boot. The probe stays resident while Limine runs.
 static efi_status cmd_badconin(const char *mode) {
@@ -1981,6 +2007,9 @@ static efi_status cmd_badconin(const char *mode) {
     }
     if (sprefix(mode, "late")) {
         return install_late_input();
+    }
+    if (sprefix(mode, "esc")) {
+        return install_esc_input();
     }
 
     static struct efi_simple_text_input_protocol simple;

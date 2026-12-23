@@ -723,25 +723,25 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
         if (src == NULL) {
             continue;
         }
+        if (kd.key.scan_code == EFI_SCAN_ESC) {
+            efi_status status = read_sequence_key(src, &kd);
+            if (status == EFI_SUCCESS
+             && (kd.key.unicode_char == '[' || kd.key.unicode_char == 'O')) {
+                ret = input_sequence(kd.key.unicode_char == 'O', src);
+                break;
+            }
+            // Any other key that comes right after Esc takes its place.
+            if (status != EFI_SUCCESS || kd.key.scan_code == EFI_SCAN_ESC) {
+                ret = GETCHAR_ESCAPE;
+                break;
+            }
+        }
         if ((kd.key_state.key_shift_state & EFI_SHIFT_STATE_VALID) == 0) {
             kd.key_state.key_shift_state = 0;
         }
         if (serial && kd.key.scan_code == 0x08) {
             ret = '\b';
             break;
-        }
-        if (kd.key.scan_code == EFI_SCAN_ESC) {
-            efi_status status = read_sequence_key(src, &kd);
-            if (status == EFI_TIMEOUT) {
-                ret = GETCHAR_ESCAPE;
-                break;
-            }
-            if (status == EFI_SUCCESS
-             && (kd.key.unicode_char == '[' || kd.key.unicode_char == 'O')) {
-                ret = input_sequence(kd.key.unicode_char == 'O', src);
-                break;
-            }
-            continue;
         }
 
         // Narrowing a wider code would alias an unrelated key.

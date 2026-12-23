@@ -455,6 +455,14 @@ def uefi_console_input_late_key(t):
     t.expect_eq(booted_cmdline(t, m, timeout=20), 'second', 'the key 2 taken')
 
 
+@check(ports=UEFI_PORTS, tags=['uefi'])
+def uefi_console_input_key_after_esc(t):
+    """A key that follows Esc at once, without continuing an escape sequence,
+    counts as that key [user]."""
+    m = console_input_menu(t, 'esc')
+    t.expect_eq(booted_cmdline(t, m, timeout=20), 'second', 'the key 2 taken')
+
+
 @check(ports=UEFI_PORTS, tags=['uefi', 'hostile'])
 def uefi_console_input_timer(t):
     """If SetTimer fails, the menu still responds to input and the default
