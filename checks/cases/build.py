@@ -111,3 +111,20 @@ def build_relocator_unprotected(t):
     t.check('__stack_chk' not in out,
             'the relocator uses the stack protector: ' +
             '; '.join(line.strip() for line in out.splitlines() if '__stack_chk' in line))
+
+
+@check(tags=['build'])
+def build_rewind_state_outside(t):
+    """The menu's rewind does not save and restore its own variables."""
+    with open(t.env.limine_elf(t.port.name), 'rb') as f:
+        sym = ElfFile(f.read()).symbols()
+    bounds = [('data_begin', 'data_end')]
+    if t.port.firmware == 'bios':
+        bounds += [('s2_data_begin', 's2_data_end'), ('bss_begin', 'bss_end')]
+    state = sorted(name for name in sym if name.startswith('rewound_'))
+    t.require({'rewound_memmap', 'rewound_memmap_entries', 'rewound_data'} <= set(state),
+              f'the variables of the rewind found: {state}')
+    for name in state:
+        for begin, end in bounds:
+            t.check(not sym[begin][0] <= sym[name][0] < sym[end][0],
+                    f'{name} at {sym[name][0]:#x} lies between {begin} and {end}')

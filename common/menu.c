@@ -1463,8 +1463,8 @@ skip_line:
     return max_entries;
 }
 
-static struct memmap_entry *rewound_memmap = NULL;
-static size_t rewound_memmap_entries = 0;
+static no_unwind struct memmap_entry *rewound_memmap = NULL;
+static no_unwind size_t rewound_memmap_entries = 0;
 static no_unwind uint8_t *rewound_data;
 #if defined(BIOS)
 static no_unwind uint8_t *rewound_s2_data;
@@ -1688,6 +1688,9 @@ noreturn void _menu(bool first_run) {
     uefi_shell_volume = boot_volume;
 #endif
 
+    // The compiler cannot see what the copies below touch.
+    asm volatile ("" ::: "memory");
+
     if (rewound_memmap != NULL) {
         memcpy(data_begin, rewound_data, data_size);
 #if defined(BIOS)
@@ -1712,6 +1715,8 @@ noreturn void _menu(bool first_run) {
         memcpy(rewound_bss, bss_begin, bss_size);
 #endif
     }
+
+    asm volatile ("" ::: "memory");
 
     term_fallback();
 
