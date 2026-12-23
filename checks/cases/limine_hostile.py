@@ -6,7 +6,7 @@ from harness.elf import ElfFile
 from harness.ports import ALL_PORTS
 from harness.report import fnv1a
 from cases._common import (boot_entry, boot_kernel, check_file, check_report_clean, entry, kernel_file,
-                           panics_in_turn, read)
+                           panics_in_turn, read, screen_text, wait_panic)
 from cases.limine_protocol import INTERNAL_COMPRESSED, INTERNAL_REQUIRED, internal_module_files
 
 # Executables whose requests point where they must not, built by patching the
@@ -106,3 +106,16 @@ def limine_compressed_executable(t):
                disk=disk)
     check_file(t, r, 'module.03', path='/boot/im/compressed.bin.gz', data=INTERNAL_COMPRESSED,
                string='internal compressed', disk=disk)
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'console', 'hostile'])
+def limine_panic_in_graphics_mode(t):
+    """A panic once the framebuffer is set up for the executable, here over a
+    stack larger than all memory, is shown [intent]."""
+    e = ElfFile(read(kernel_file(t, 'full')))
+    # struct limine_stack_size_request: stack_size.
+    image = e.with_bytes(e.offset_of(e.symbols()['stack_size_request'][0]) + 48, q(1 << 31))
+    m, _ = boot_entry(t, 'timeout: 0\n' + entry('Test', path='boot():/boot/h.elf'), files={'/boot/h.elf': image})
+    msg, scr = wait_panic(t, m)
+    t.expect_eq(msg, 'High memory allocator: Out of memory', 'panic')
+    t.check('Press CTRL+ALT+DEL to reboot.' in screen_text(scr), 'what to do next shown')
