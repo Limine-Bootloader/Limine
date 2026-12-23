@@ -249,16 +249,19 @@ def tpm_linux_measurements(t):
     from cases.linux import bzimage, stub, stub_report, x86_report
     image = bzimage(t) if t.port.is_x86 else stub(t)
     path, kernel = ('/bzImage' if t.port.is_x86 else '/Image'), read(image.path)
-    initrd = b'measured initrd\n' * 9
+    initrd, second = b'measured initrd\n' * 9, b'the second module'
     config = 'timeout: 0\nmeasured_boot: yes\n' + entry('Linux', protocol='linux', path=f'boot():{path}',
-                                                         cmdline='tcg2 linux', modules=[('boot():/initrd', None)])
-    m = tcg2_boot(t, 4, config, {path: kernel, '/initrd': initrd})
+                                                         cmdline='tcg2 linux',
+                                                         modules=[('boot():/initrd', None), ('boot():/second', None)])
+    m = tcg2_boot(t, 4, config, {path: kernel, '/initrd': initrd, '/second': second})
     r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
     text = m.stream(t.kernel_channel).text()
     evs = [e for e in tcg2_extends(text) if e[0] >= 8]
     want = [(8, b'tcg2 linux', 'cmdline: tcg2 linux'), (8, f'boot():{path}'.encode(), f'path: boot():{path}'),
-            (8, b'boot():/initrd', 'module_path: boot():/initrd'), (9, config.encode(), 'limine_cfg'),
-            (9, kernel, f'path: boot():{path}'), (9, initrd, 'module_path: boot():/initrd')]
+            (8, b'boot():/initrd', 'module_path: boot():/initrd'),
+            (8, b'boot():/second', 'module_path: boot():/second'), (9, config.encode(), 'limine_cfg'),
+            (9, kernel, f'path: boot():{path}'), (9, initrd, 'module_path: boot():/initrd'),
+            (9, second, 'module_path: boot():/second')]
     t.expect_eq(sorted(evs, key=lambda e: e[0]),
                 [(pcr, EV_IPL, int(fnv1a(data), 16), len(data), desc) for pcr, data, desc in want],
                 '[spec] PCR 8 and 9 events')

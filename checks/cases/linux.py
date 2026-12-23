@@ -1,11 +1,13 @@
+import gzip
 import os
 import re
 import struct
+from hashlib import blake2b
 
 from harness.api import check
 from harness import efivars
 from harness.media import HostFile, Tree
-from harness.ports import UEFI_PORTS
+from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from harness.report import Report, fnv1a, unescape
 from cases._common import descriptor, entry, wait_panic, wait_done_or_panic
 
@@ -78,8 +80,8 @@ def check_common(t, r, cmdline, modules):
             start = int(r['chosen.linux,initrd-start'], 16)
             end = int(r['chosen.linux,initrd-end'], 16)
             t.expect_eq(end - start, len(image), 'initrd size in /chosen')
-            t.expect_eq(r['initrd.hash'], '0x' + fnv1a(image).lstrip('0'), 'initrd contents')
             t.expect_eq(int(r['initrd_table.base'], 16), start, 'initrd table base')
+        t.expect_eq(r['initrd.hash'], '0x' + fnv1a(image).lstrip('0'), 'initrd contents')
         t.expect_eq(int(r['initrd_table.size'], 16), len(image), 'initrd table size')
         t.check(int(r['initrd_table.base'], 16) % 4096 == 0, 'initrd page aligned')
     else:
@@ -469,6 +471,115 @@ def linux_x86_initrd_addr_max(t):
     m = boot_bzimage(t, 'lowinitrd', modules=[('/i', b'q' * 300000)])
     r = x86_report(t, m)
     t.check(hexint(r, 'bp.ramdisk_image') + 300000 - 1 <= 0x07ffffff, f'ramdisk at {r["bp.ramdisk_image"]}')
+
+
+@check(ports=['uefi-x86-64'], tags=['linux'])
+def linux_x86_initrd_above_addr_max(t):
+    """With no room for the initrd under initrd_addr_max, a kernel that can be
+    loaded above 4GiB, which can have it anywhere, still gets it, through the
+    64-bit entry point [intent]."""
+    kernel = patched_bzimage(t, {0x22c: struct.pack('<I', 0x1ffffff), 0x258: struct.pack('<Q', PREF_ADDRESS)},
+                             'above4g')
+    data = bytes(range(251)) * (24 * 1024 * 1024 // 251)
+    m = boot_modules(t, {'/i': data, '/j': b'the second'}, ['boot():/i', 'boot():/j'], kernel)
+    r = x86_report(t, m)
+    t.check('K mode=64' in r.raw, 'entered through the 64-bit entry point')
+    image = initrd_image([('/i', data), ('/j', b'the second')])
+    t.expect_eq(hexint(r, 'bp.ramdisk_size'), len(image), 'ramdisk size')
+    t.expect_eq(hexint(r, 'ramdisk.hash'), int(fnv1a(image), 16), 'ramdisk contents')
+
+
+def boot_modules(t, files, uris, kernel=None, globals_='', size_mb=64, **machine):
+    """Boot the port's stub kernel, or the one given, with modules of these
+    URIs."""
+    tree = Tree({'/Image': kernel or (bzimage(t) if t.port.is_x86 else stub(t)), **files})
+    config = 'timeout: 0\n' + globals_ + entry('Linux', protocol='linux', path='boot():/Image', cmdline='x',
+                                               modules=[(uri, None) for uri in uris])
+    return t.boot(t.boot_disk(t.limine_files(config, tree), size_mb=size_mb), **machine)
+
+
+def initrd_report(t, m):
+    """The size and the hash of the initrd that a stub kernel got."""
+    if t.port.is_x86:
+        r = x86_report(t, m)
+        return hexint(r, 'bp.ramdisk_size'), hexint(r, 'ramdisk.hash')
+    r = stub_report(t, m)
+    return hexint(r, 'initrd_table.size'), hexint(r, 'initrd.hash')
+
+
+def fnv1a_zero_filled(chunks):
+    """fnv1a() of each (data, zeros), the bytes data and then so many zero
+    ones, in a row."""
+    h = 0xcbf29ce484222325
+    for data, zeros in chunks:
+        for byte in data:
+            h = (h ^ byte) * 0x100000001b3 % (1 << 64)
+        h = h * pow(0x100000001b3, zeros, 1 << 64) % (1 << 64)
+    return h
+
+
+@check(ports=['bios', 'uefi-x86-64', 'uefi-aarch64'], tags=['linux', 'memory'])
+def linux_modules_over_half_of_memory(t):
+    """Modules that memory has no room for twice, one or several, reach the
+    kernel, their hashes checked [intent]."""
+    # UEFI firmware leaves less memory in one piece.
+    memory, total = (512, 270 << 20) if t.port.is_uefi else (128, 70 << 20)
+    for sizes in ([total], [total // 3 + 1, total // 2 + 3, total // 6]):
+        files = {f'/{i}': str(i).encode().ljust(size, b'\0') for i, size in enumerate(sizes)}
+        m = boot_modules(t, files, [f'boot():{path}#{blake2b(data).hexdigest()}' for path, data in files.items()],
+                         size_mb=(total >> 20) + 60, memory=f'{memory}M')
+        what, msg = wait_done_or_panic(t, m, t.kernel_channel)
+        t.require(what == 'done', f'{len(sizes)}: panicked: {msg}')
+        padded = [size + -size % 4 for size in sizes]
+        t.expect_eq(initrd_report(t, m), (sum(padded), fnv1a_zero_filled(
+            (str(i).encode(), size - 1) for i, size in enumerate(padded))), f'{len(sizes)}: the initrd')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['linux'])
+def linux_module_hashes(t):
+    """The hash of every module is checked, a compressed one's against what is
+    on the disk, and a mismatch panics, or asks with hash_mismatch_panic: no,
+    where Y boots with the module as it is."""
+    contents = [b'the first', b'', b'the third\n' * 5000, b'the fourth']
+    packed = gzip.compress(contents[2], mtime=0)
+    files = {'/a': contents[0], '/empty': b'', '/c.gz': packed, '/d': contents[3]}
+    good = [f'{"$" if path == "/c.gz" else ""}boot():{path}#{blake2b(data).hexdigest()}'
+            for path, data in files.items()]
+    image = initrd_image([(None, data) for data in contents])
+    expected = len(image), int(fnv1a(image), 16)
+    m = boot_modules(t, files, good)
+    t.expect_eq(initrd_report(t, m), expected, 'the hashes right: the initrd')
+    m.stop()
+
+    wrong = good[:3] + [f'boot():/d#{blake2b(b"other").hexdigest()}']
+    message = 'BLAKE2b hash for URI `boot():/d` does not match!'
+    m = boot_modules(t, files, wrong)
+    t.expect_eq(wait_panic(t, m)[0], message, 'one wrong')
+    m.stop()
+    m = boot_modules(t, files, wrong, globals_='hash_mismatch_panic: no\n')
+    t.wait_text(m, 'Press Y to continue')
+    m.press('y')
+    t.expect_eq(initrd_report(t, m), expected, 'one wrong, and Y pressed: the initrd')
+
+
+@check(ports=['bios'], tags=['linux', 'hostile'])
+def linux_module_of_4gib(t):
+    """A module too large for the address space, here one byte short of 4GiB as
+    its directory record has it, is refused [intent]."""
+    size = 54321
+    tree = Tree({'/bzImage': bzimage(t), '/i': b'i' * size})
+    t.limine_files('timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage',
+                                          modules=[('boot():/i', None)]), tree)
+    path = t.iso(tree, hybrid=False).path
+    with open(path, 'rb') as f:
+        data = f.read()
+    record = struct.pack('<I', size) + struct.pack('>I', size)
+    t.require(record in data, 'the size of the module in the image')
+    with open(path, 'wb') as f:
+        f.write(data.replace(record, b'\xff' * 8))
+    m = t.boot(drives=[Drive(path, media='cdrom')])
+    t.expect_eq(wait_panic(t, m)[0], 'linux: Total module size exceeds available address space', 'refused')
 
 
 @check(ports=['bios'], tags=['linux'])

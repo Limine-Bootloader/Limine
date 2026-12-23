@@ -215,3 +215,17 @@ def sb_linux(t):
             mode = hexint(stub_report(t, m), 'chosen.linux,uefi-secure-boot')
         t.expect_eq(mode, want, f'the keys enrolled: {keys}, a config checksum: {enrolled}')
         m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=['secureboot', 'linux'])
+def sb_linux_modules(t):
+    """Enforcing Secure Boot, Limine takes no Linux module without a hash, or
+    with a wrong one."""
+    image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
+    for uri, message in (('boot():/i', 'Secure Boot is active and URI `boot():/i` has no associated hash!'),
+                         (f'boot():/i#{b2(b"other")}', 'BLAKE2b hash for URI `boot():/i` does not match!')):
+        config = 'timeout: 0\nhash_mismatch_panic: no\n' + entry(
+            'Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x', modules=[(uri, None)])
+        m = sb_boot(t, config, files={'/Image': image, '/i': b'a module'})
+        t.expect_eq(wait_panic(t, m)[0], message, message)
+        m.stop()
