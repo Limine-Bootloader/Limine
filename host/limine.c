@@ -3,6 +3,25 @@
 #define IS_WINDOWS 1
 #endif
 
+#if !defined(LIMINE_NO_BIOS)
+#if defined(IS_WINDOWS)
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#include <winioctl.h>
+#include <ntddstor.h>
+#elif (defined(__unix__) || defined(__APPLE__) || defined(__CYGWIN__)) \
+   && (!defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE >= 200112L)
+#define POSIX_BACKUP 1
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -351,16 +370,98 @@ static void free_uninstall_data(void) {
     }
 }
 
-static bool store_uninstall_data(const char *filename) {
-    if (!quiet) {
-        fprintf(stderr, "Storing uninstall data to file: `%s`...\n", filename);
+static bool open_uninstall_data(const char *filename, FILE **backup, bool create) {
+#if defined(IS_WINDOWS) || defined(POSIX_BACKUP)
+#ifdef IS_WINDOWS
+    int flags = create ? _O_CREAT | _O_EXCL : 0;
+    int fd = _open(filename, _O_WRONLY | _O_BINARY | flags, 0600);
+#else
+    int flags = create ? O_CREAT | O_EXCL : 0;
+    int fd = open(filename, O_WRONLY | flags, 0666);
+#endif
+    if (fd < 0) {
+        // Defer creation until the install succeeds. Exclusive creation
+        // then prevents a new alias from replacing the missing file.
+        if (!create && errno == ENOENT) {
+            return true;
+        }
+        perror_wrap("error: `%s`", filename);
+        return false;
     }
 
-    FILE *udfile = fopen(filename, "wb");
-    if (udfile == NULL) {
-        perror_wrap("error: `%s`", filename);
+#ifdef IS_WINDOWS
+    BY_HANDLE_FILE_INFORMATION src, dst;
+    HANDLE input = (HANDLE)_get_osfhandle(_fileno(device));
+    HANDLE output = (HANDLE)_get_osfhandle(fd);
+    STORAGE_DEVICE_NUMBER number;
+    DWORD bytes;
+    if (!GetFileInformationByHandle(output, &dst)) {
         goto error;
     }
+    if (GetFileInformationByHandle(input, &src)) {
+        if (src.dwVolumeSerialNumber == dst.dwVolumeSerialNumber
+         && src.nFileIndexHigh == dst.nFileIndexHigh && src.nFileIndexLow == dst.nFileIndexLow) {
+            goto error;
+        }
+    } else {
+        // A physical disk has no file index.
+        BOOL raw = DeviceIoControl(
+            input, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &number,
+            sizeof(STORAGE_DEVICE_NUMBER), &bytes, NULL
+        );
+        if (!raw) {
+            goto error;
+        }
+    }
+    *backup = _fdopen(fd, "wb");
+#else
+    struct stat src, dst;
+    if (fstat(fileno(device), &src) != 0 || fstat(fd, &dst) != 0
+     || (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino)
+     || (src.st_rdev == dst.st_rdev
+      && ((S_ISBLK(src.st_mode) && S_ISBLK(dst.st_mode))
+       || (S_ISCHR(src.st_mode) && S_ISCHR(dst.st_mode))))) {
+        goto error;
+    }
+    *backup = fdopen(fd, "wb");
+#endif // IS_WINDOWS
+    if (*backup != NULL) {
+        return true;
+    }
+
+error:
+    fprintf(stderr, "error: Cannot safely use `%s` for uninstall data.\n", filename);
+#ifdef IS_WINDOWS
+    _close(fd);
+#else
+    close(fd);
+#endif
+#else // defined(IS_WINDOWS) || defined(POSIX_BACKUP)
+    (void)backup;
+    (void)create;
+    fprintf(stderr, "error: Cannot verify the identity of `%s` on this host.\n", filename);
+#endif // defined(IS_WINDOWS) || defined(POSIX_BACKUP)
+    return false;
+}
+
+static bool store_uninstall_data(FILE *udfile) {
+    if (!quiet) {
+        fprintf(stderr, "Storing uninstall data to file: `%s`...\n", uninstall_file);
+    }
+
+#if defined(IS_WINDOWS) || defined(POSIX_BACKUP)
+#ifdef IS_WINDOWS
+    if (_chsize(_fileno(udfile), 0) != 0) {
+#else
+    struct stat dst;
+    int fd = fileno(udfile);
+    if (fstat(fd, &dst) != 0 || (S_ISREG(dst.st_mode) && ftruncate(fd, 0) != 0)) {
+#endif
+        perror_wrap("error: Cannot truncate uninstall data file");
+        fclose(udfile);
+        return false;
+    }
+#endif
 
     if (fwrite(&uninstall_data_i, sizeof(uint64_t), 1, udfile) != 1) {
         goto fwrite_error;
@@ -388,11 +489,7 @@ static bool store_uninstall_data(const char *filename) {
 
 fwrite_error:
     perror_wrap("error: store_uninstall_data(): fwrite()");
-
-error:
-    if (udfile != NULL) {
-        fclose(udfile);
-    }
+    fclose(udfile);
     return false;
 }
 
@@ -1084,6 +1181,7 @@ static int bios_install(int argc, char *argv[]) {
     const uint8_t *bootloader_img = binary_limine_hdd_bin_data;
     size_t   bootloader_file_size = sizeof(binary_limine_hdd_bin_data);
     void *empty_lba = NULL;
+    FILE *backup = NULL;
     const char *part_ndx = NULL;
 
 #ifndef __BYTE_ORDER__
@@ -1170,6 +1268,10 @@ static int bios_install(int argc, char *argv[]) {
         } else {
             ok = EXIT_SUCCESS;
         }
+        goto uninstall_mode_cleanup;
+    }
+
+    if (uninstall_file != NULL && !open_uninstall_data(uninstall_file, &backup, false)) {
         goto uninstall_mode_cleanup;
     }
 
@@ -1862,9 +1964,13 @@ cleanup:
     reverse_uninstall_data();
     // An install whose uninstall data could not be saved is undone too: a
     // rerun would record the installed sectors as the originals.
-    if (ok == EXIT_SUCCESS && uninstall_file != NULL
-     && !store_uninstall_data(uninstall_file)) {
-        ok = EXIT_FAILURE;
+    if (ok == EXIT_SUCCESS && uninstall_file != NULL) {
+        if ((backup == NULL && !open_uninstall_data(uninstall_file, &backup, true))
+         || !store_uninstall_data(backup)) {
+            ok = EXIT_FAILURE;
+        }
+    } else if (backup != NULL) {
+        fclose(backup);
     }
     if (ok != EXIT_SUCCESS) {
         // If we failed, attempt to reverse install process
