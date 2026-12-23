@@ -41,11 +41,13 @@ noreturn void panic(bool allow_menu, const char *fmt, ...) {
         mouse_erase_pointer();
     }
 
-    if (
 #if defined(BIOS)
-      stage3_loaded == true &&
+    bool no_terminal = stage3_loaded && term_backend == _NOT_READY;
+#elif defined(UEFI)
+    bool no_terminal = term_backend == _NOT_READY;
 #endif
-      term_backend == _NOT_READY) {
+
+    if (no_terminal) {
         term_fallback();
     }
 
@@ -57,6 +59,12 @@ noreturn void panic(bool allow_menu, const char *fmt, ...) {
     // which a message written from the top corner would run into.
     if (term_backend == FALLBACK && !efi_boot_services_exited) {
         print("\e[2J\e[H");
+    }
+#elif defined(BIOS)
+    // What took the terminal down may have set a graphics mode, where the
+    // fallback's text would not show. Clearing its screen sets a text mode.
+    if (no_terminal) {
+        FOR_TERM(TERM->clear(TERM, true));
     }
 #endif
 
