@@ -1,5 +1,6 @@
 ; A network boot program that boots the one appended to it in its place, after
 ; giving the PXE stack the quirk that one of these defines picks:
+;   LOWERED: 40:13h is lowered to the size that the check puts at offset 1022.
 ;   LOWER_HALVES: API calls destroy the upper halves of the 32-bit registers.
 ;   NO_REPLY: PXENV_GET_CACHED_INFO has no reply of a boot server.
 
@@ -54,6 +55,11 @@ relocated:
     neg al
     mov [es:bx + 5], al
 
+%ifdef LOWERED
+    mov ax, [free_kib]
+    mov [0x413], ax
+%endif
+
     mov si, s_boot
     call puts
     jmp 0:0x7c00
@@ -77,6 +83,9 @@ puts:
 
 ; The stack holds the opcode, and the offset and segment of its parameters.
 entry:
+%ifdef LOWERED
+    jmp far [cs:old_entry]
+%endif
 %ifdef LOWER_HALVES
     push bp
     mov bp, sp
@@ -124,4 +133,5 @@ old_entry: dd 0
 s_boot: db "Quirk in place before Limine", 10, 0
 s_fail: db "Quirk boot program: no !PXE structure", 10, 0
 
-times SIZE-($-$$) db 0
+times SIZE-2-($-$$) db 0
+free_kib: dw 0
