@@ -37,7 +37,8 @@ def elf_sections(data):
     return {'shentsize': shentsize, 'shnum': shnum, 'shstrndx': shstrndx, 'sections': out}
 
 
-def boot_mb1(t, kernel, cmdline='mb1 command line', modules=(), extra='', protocol='multiboot1', **machine):
+def boot_mb1(t, kernel, cmdline='mb1 command line', modules=(), extra='', protocol='multiboot1',
+             disk_kwargs=None, **machine):
     tree = Tree()
     tree.add('/boot/kernel', kernel)
     mods = []
@@ -47,7 +48,7 @@ def boot_mb1(t, kernel, cmdline='mb1 command line', modules=(), extra='', protoc
     config = 'timeout: 0\n' + entry('MB1', protocol=protocol, path='boot():/boot/kernel', cmdline=cmdline,
                                     modules=mods, extra=extra)
     t.limine_files(config, tree)
-    return t.boot(t.boot_disk(tree), **machine)
+    return t.boot(t.boot_disk(tree, **(disk_kwargs or {})), **machine)
 
 
 def mb1_report(t, m, begin='B MB1-TEST'):
@@ -807,4 +808,27 @@ def mb2_errors(t):
         m = t.boot(t.boot_disk(tree))
         msg, _ = wait_panic(t, m)
         t.expect_eq(msg, message, message)
+        m.stop()
+
+
+@check(ports=['bios'], tags=['multiboot1', 'multiboot2', 'memory'])
+def mb_modules_fill_memory(t):
+    """With a module that fits nowhere but where it was loaded, and many small
+    ones after it, all reach the kernel whole, each in memory of its own
+    [intent]."""
+    big = (bytes(range(251)) * (36 * 1024 * 1024 // 251 + 1))[:36 * 1024 * 1024]
+    modules = [('/big.bin', big, 'big')]
+    modules += [(f'/m{i:02}.bin', bytes([i + 1]) * 1000, f'module {i}') for i in range(24)]
+    digests = [fnv1a(data) for _, data, _ in modules]
+    for protocol, kernel, boot, report in (('multiboot1', mb1_kernel(t), boot_mb1, mb1_report),
+                                           ('multiboot2', mb2_kernel(t), boot_mb2, mb2_report)):
+        m = boot(t, HostFile(kernel), modules=modules, memory='64M', disk_kwargs={'size_mb': 80})
+        r = report(t, m)
+        mods = [tuple(int(x, 16) for x in v.split()) for v in r.multi['mod']]
+        t.expect_eq([end - start for start, end, *_ in mods], [len(data) for _, data, _ in modules],
+                    f'{protocol}: the size of each module')
+        t.expect_eq([f'{mod[-1]:016x}' for mod in mods], digests, f'{protocol}: the contents of each module')
+        lo, hi = kernel_range(kernel)
+        claimed = sorted([(lo, hi)] + [(start, end) for start, end, *_ in mods])
+        t.check(all(a[1] <= b[0] for a, b in zip(claimed, claimed[1:])), f'{protocol}: no overlaps: {claimed}')
         m.stop()

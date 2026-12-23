@@ -10,8 +10,22 @@ static bool elsewhere_overlap_check(uint64_t base1, uint64_t top1,
     return (base1 < top2 && base2 < top1);
 }
 
-static bool elsewhere_memmap_type(uint32_t type) {
-    return type == MEMMAP_USABLE || type == MEMMAP_BOOTLOADER_RECLAIMABLE;
+#if defined(BIOS)
+extern symbol bss_end;
+#endif
+
+// What the loader has allocated can be in use until the last range is copied.
+static bool elsewhere_target_free(uint64_t base, uint64_t top) {
+#if defined(BIOS)
+    // The loader's own image, from the second page on, is not.
+    if (base >= 4096 && top <= (uintptr_t)bss_end) {
+        return true;
+    }
+#endif
+
+    return memmap_alloc_range(
+        base, top - base, MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE, false, true, false
+    );
 }
 
 static bool elsewhere_next_memmap_candidate(uint64_t target, size_t length,
@@ -19,7 +33,7 @@ static bool elsewhere_next_memmap_candidate(uint64_t target, size_t length,
     uint64_t best = UINT64_MAX;
 
     for (size_t i = 0; i < memmap_entries; i++) {
-        if (!elsewhere_memmap_type(memmap[i].type)) {
+        if (memmap[i].type != MEMMAP_USABLE) {
             continue;
         }
 
@@ -56,17 +70,19 @@ static bool elsewhere_next_memmap_candidate(uint64_t target, size_t length,
     return true;
 }
 
-bool elsewhere_append(
-        bool allow_wraparound,
-        struct elsewhere_range *ranges, uint64_t *ranges_count,
-        uint64_t ranges_max,
-        void *elsewhere, uint64_t *target, size_t t_length) {
+static bool elsewhere_find_target(
+    bool allow_wraparound,
+    const struct elsewhere_range *ranges,
+    uint64_t ranges_count,
+    uint64_t *target,
+    size_t t_length
+) {
     // A target of -1 means "allocate after the top of all ranges".
     bool wrapped = false;
     if (*target == (uint64_t)-1) {
         uint64_t top = 0;
 
-        for (size_t i = 0; i < *ranges_count; i++) {
+        for (size_t i = 0; i < ranges_count; i++) {
             uint64_t r_top = CHECKED_ADD(ranges[i].target, ranges[i].length, continue);
 
             if (top < r_top) {
@@ -84,7 +100,7 @@ retry:
         return false;
     }
 
-    for (size_t i = 0; i < *ranges_count; i++) {
+    for (size_t i = 0; i < ranges_count; i++) {
         uint64_t t_top = CHECKED_ADD(*target, t_length, return false);
 
         // Ensure allocation stays within 32-bit address space.
@@ -124,24 +140,62 @@ retry:
             }
         }
 
-        // Make sure it is memory that actually exists.
-        if (!memmap_alloc_range(*target, t_length, MEMMAP_BOOTLOADER_RECLAIMABLE,
-                                MEMMAP_USABLE, false, true, false)) {
-            if (!memmap_alloc_range(*target, t_length, MEMMAP_BOOTLOADER_RECLAIMABLE,
-                                    MEMMAP_BOOTLOADER_RECLAIMABLE, false, true, false)) {
-                uint64_t next_target;
-                if (!elsewhere_next_memmap_candidate(*target, t_length, &next_target)) {
-                    if (allow_wraparound && !wrapped) {
-                        wrapped = true;
-                        *target = 0x100000;
-                        goto retry;
-                    }
-                    return false;
+        // Make sure it is memory that exists, and that nothing else uses.
+        if (!elsewhere_target_free(*target, t_top)) {
+            uint64_t next_target;
+            if (!elsewhere_next_memmap_candidate(*target, t_length, &next_target)) {
+                if (allow_wraparound && !wrapped) {
+                    wrapped = true;
+                    *target = 0x100000;
+                    goto retry;
                 }
-                *target = next_target;
-                goto retry;
+                return false;
             }
+            *target = next_target;
+            goto retry;
         }
+    }
+
+    return true;
+}
+
+// Whether data can stay where it was loaded: the stub's fields are 32-bit, and
+// no range may be copied over it.
+static bool elsewhere_can_stay(
+    const struct elsewhere_range *ranges,
+    uint64_t ranges_count,
+    uint64_t base,
+    size_t length
+) {
+    uint64_t top = CHECKED_ADD(base, length, return false);
+    if (top > 0x100000000) {
+        return false;
+    }
+
+    for (size_t i = 0; i < ranges_count; i++) {
+        uint64_t r_top = CHECKED_ADD(ranges[i].target, ranges[i].length, continue);
+        if (elsewhere_overlap_check(ranges[i].target, r_top, base, top)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool elsewhere_append(
+    bool allow_wraparound,
+    struct elsewhere_range *ranges,
+    uint64_t *ranges_count,
+    uint64_t ranges_max,
+    void *elsewhere,
+    uint64_t *target,
+    size_t t_length
+) {
+    if (!elsewhere_find_target(allow_wraparound, ranges, *ranges_count, target, t_length)) {
+        if (!elsewhere_can_stay(ranges, *ranges_count, (uintptr_t)elsewhere, t_length)) {
+            return false;
+        }
+        *target = (uintptr_t)elsewhere;
     }
 
     // Reserve the chosen target so later sources can't be placed over it.
