@@ -109,6 +109,10 @@ noreturn void panic(bool allow_menu, const char *fmt, ...) {
     } else {
 #if defined(BIOS)
         print("Press CTRL+ALT+DEL to reboot.");
+        // A mouse packet that nobody reads would hold up the keyboard.
+        if (stage3_loaded) {
+            mouse_stop();
+        }
         rm_hcf();
 #elif defined(UEFI)
         print("System halted.");

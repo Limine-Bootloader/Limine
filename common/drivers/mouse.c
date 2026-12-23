@@ -752,7 +752,7 @@ bool mouse_init(void) {
     return true;
 }
 
-void mouse_deinit(void) {
+void mouse_stop(void) {
     if (mouse_active) {
         mouse_erase_pointer();
         mouse_active = false;
@@ -762,6 +762,10 @@ void mouse_deinit(void) {
         keyboard_restore();
     }
     restore_command_byte();
+}
+
+void mouse_deinit(void) {
+    mouse_stop();
     free_backings();
 }
 
