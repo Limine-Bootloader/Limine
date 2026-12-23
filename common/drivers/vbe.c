@@ -189,9 +189,9 @@ struct fb_info *vbe_get_mode_list(size_t *count) {
                        : vbe_mode_info.lin_bytes_per_scanline;
         uint16_t bytes_per_pixel = vbe_mode_info.bpp / 8;
         if (bytes_per_pixel == 0
-         || pitch % bytes_per_pixel != 0
-         || pitch < (uint32_t)vbe_mode_info.res_x * bytes_per_pixel)
+         || pitch < (uint32_t)vbe_mode_info.res_x * bytes_per_pixel) {
             continue;
+        }
 
         ret[j].memory_model = vbe_mode_info.memory_model;
 
@@ -329,7 +329,6 @@ retry:
 
             uint16_t bytes_per_pixel = ret->framebuffer_bpp / 8;
             if (bytes_per_pixel == 0
-             || ret->framebuffer_pitch % bytes_per_pixel != 0
              || ret->framebuffer_pitch < (uint32_t)ret->framebuffer_width * bytes_per_pixel) {
                 printv("vbe: Mode %x has invalid pitch %u (width=%u, bpp=%u), skipping.\n",
                        vid_modes[i], (uint32_t)ret->framebuffer_pitch,

@@ -344,6 +344,7 @@ override BIOS_QUIRKS := \
     keyboardoff:KEYBOARD_OFF \
     plaincd:PLAIN_CD,FROM_CD \
     novbe1024:NO_1024 \
+    oddpitch:ODD_PITCH \
     noserial:NO_SERIAL
 
 override define bios_quirk

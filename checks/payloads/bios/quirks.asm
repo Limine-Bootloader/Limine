@@ -16,6 +16,8 @@
 ;   LOWERED: 40:13h is lowered to the size that the check puts at offset 438, by
 ;     an option ROM that is done with the memory.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
+;   ODD_PITCH: the rows of VBE modes are 2 bytes longer, or 32 at 24 bits per
+;     pixel, and so no longer a whole number of pixels.
 ;   PLAIN_CD: INT 13h AH=48h gives the first CD as a fixed disk.
 ;   NO_SERIAL: the BIOS data area names no serial port.
 ;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
@@ -116,6 +118,9 @@ relocated:
     hook 0x10, int10
 %endif
 %ifdef BAD_EDID
+    hook 0x10, int10
+%endif
+%ifdef ODD_PITCH
     hook 0x10, int10
 %endif
     sti
@@ -313,6 +318,27 @@ int10:
     jne .done
     mov dword [es:di + 0x28], 0
 .done:
+    iret
+%endif
+
+%ifdef ODD_PITCH
+int10:
+    cmp ax, 0x4f01
+    je .mode_info
+    jmp far [cs:old_int]
+.mode_info:
+    pushf
+    call far [cs:old_int]
+    push bx
+    mov bx, 2
+    cmp byte [es:di + 0x19], 24
+    jne .add
+    mov bx, 32
+.add:
+    ; BytesPerScanLine and LinBytesPerScanLine.
+    add [es:di + 0x10], bx
+    add [es:di + 0x32], bx
+    pop bx
     iret
 %endif
 
