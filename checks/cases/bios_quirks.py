@@ -1,3 +1,4 @@
+import calendar
 import re
 import struct
 
@@ -185,3 +186,16 @@ def vbe_modes_without_framebuffer(t):
     [intent]."""
     r = boot_with_quirk(t, 'novbe1024', display_dev='VGA,edid=off')
     t.expect_eq(r['framebuffer.0'].split()[0], '800x600x32', 'the mode after 1024x768')
+
+
+@check(ports=['bios'], tags=['limine-protocol'])
+def bios_clock_busy(t):
+    """The date at boot is given though the BIOS fails to read its date or its
+    time at first, the clock being in the middle of an update (Ralf Brown's
+    Interrupt List 61, INT 1Ah AH=02h) [spec]; a clock that is not running
+    gives 0 [intent]."""
+    base = calendar.timegm((2001, 2, 3, 4, 5, 6))
+    for quirk in ('busydate', 'busytime', 'busydateagain'):
+        date = boot_with_quirk(t, quirk, extra=['-rtc', 'base=2001-02-03T04:05:06']).int('date_at_boot')
+        t.check(base <= date <= base + 60, f'{quirk}: date at boot {date}, RTC started at {base}')
+    t.expect_eq(boot_with_quirk(t, 'noclock').int('date_at_boot'), 0, 'no clock running: date at boot')

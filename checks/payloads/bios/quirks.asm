@@ -1,6 +1,8 @@
 ; A boot record that boots the second disk's MBR in its place, or with FROM_CD
 ; the first CD's boot image, after giving the BIOS the quirk that one of these
 ; defines picks:
+;   CLOCK_BUSY: of the calls of INT 1Ah AH=02h and AH=04h, CLOCK_BUSY_CALLS in
+;     a row fail, from that one on, as while the clock is being updated.
 ;   E820_MAP: INT 15h AX=E820h gives a map of 512MiB whose main entry ends off
 ;     a page boundary.
 ;   FREE_KIB: the free base memory size at 40:13h is lowered to it, and an INT
@@ -65,6 +67,9 @@ relocated:
     call read
 
     cli
+%ifdef CLOCK_BUSY
+    hook 0x1a, int1a
+%endif
 %ifdef E820_MAP
     hook 0x15, int15
 %endif
@@ -138,6 +143,32 @@ puts:
     jmp puts
 .done:
     ret
+
+%ifdef CLOCK_BUSY
+int1a:
+    cmp ah, 0x02
+    je .clock
+    cmp ah, 0x04
+    je .clock
+    jmp far [cs:old_int]
+.clock:
+    cmp word [cs:good_clock_reads], 0
+    je .busy
+    dec word [cs:good_clock_reads]
+    jmp far [cs:old_int]
+.busy:
+    cmp word [cs:bad_clock_reads], 0
+    je .pass
+    dec word [cs:bad_clock_reads]
+    sti
+    stc
+    retf 2
+.pass:
+    jmp far [cs:old_int]
+
+good_clock_reads: dw CLOCK_BUSY - 1
+bad_clock_reads: dw CLOCK_BUSY_CALLS
+%endif
 
 %ifdef E820_MAP
 int15:
