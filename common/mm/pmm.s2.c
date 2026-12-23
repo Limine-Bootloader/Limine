@@ -37,16 +37,25 @@ static void reserve_rom_memory(uint64_t loader_top) {
     uint64_t base = MAX(ALIGN_DOWN(free_base_memory, 4096), loader_top);
     uint64_t top = ALIGN_DOWN((uint64_t)EBDA, 4096);
 
-    if (base >= top) {
-        return;
-    }
+    // E820 may leave out part of it itself, so what is usable is sought.
+    for (size_t i = 0; i < memmap_entries; i++) {
+        uint64_t entry_top = CHECKED_ADD(memmap[i].base, memmap[i].length, continue);
+        uint64_t piece_base = MAX(base, memmap[i].base);
+        uint64_t piece_top = MIN(top, entry_top);
 
-    bool reserved = memmap_alloc_range(
-        base, top - base, MEMMAP_RESERVED, MEMMAP_USABLE, false, false, false
-    );
-    if (reserved) {
-        rom_memory_base = base;
-        rom_memory_length = top - base;
+        if (memmap[i].type != MEMMAP_USABLE || piece_base >= piece_top) {
+            continue;
+        }
+
+        memmap_alloc_range(
+            piece_base, piece_top - piece_base, MEMMAP_RESERVED, MEMMAP_USABLE, true, false, false
+        );
+        if (piece_base == base) {
+            rom_memory_base = piece_base;
+            rom_memory_length = piece_top - piece_base;
+        }
+
+        i = (size_t)-1; // restart, as this moves entries
     }
 }
 #endif
