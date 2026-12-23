@@ -793,7 +793,9 @@ static bool elf64_apply_relocations(const struct elf64_reloc_state *st, uint8_t 
                     if (s->st_name >= strtab_size) {
                         panic(true, "elf: Symbol name offset out of bounds");
                     }
-                    panic(true, "elf: Unresolved symbol \"%S\"", elf + strtab_offset + s->st_name, (size_t)(strtab_size - s->st_name));
+                    const char *name = (const char *)elf + strtab_offset + s->st_name;
+                    size_t name_length = strnlen(name, strtab_size - s->st_name);
+                    panic(true, "elf: Unresolved symbol \"%S\"", name, name_length);
                 }
                 uint64_t value = s->st_value;
                 if (s->st_shndx != SHN_ABS) {
@@ -841,7 +843,9 @@ static bool elf64_apply_relocations(const struct elf64_reloc_state *st, uint8_t 
                     if (s->st_name >= strtab_size) {
                         panic(true, "elf: Symbol name offset out of bounds");
                     }
-                    panic(true, "elf: Unresolved symbol \"%S\"", elf + strtab_offset + s->st_name, (size_t)(strtab_size - s->st_name));
+                    const char *name = (const char *)elf + strtab_offset + s->st_name;
+                    size_t name_length = strnlen(name, strtab_size - s->st_name);
+                    panic(true, "elf: Unresolved symbol \"%S\"", name, name_length);
                 }
                 uint64_t value = s->st_value;
                 if (s->st_shndx != SHN_ABS) {
