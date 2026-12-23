@@ -1,15 +1,17 @@
 import ipaddress
 import struct
 import time
+from hashlib import blake2b
 
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS
-from harness.report import unescape
+from harness.report import fnv1a, unescape
 from cases._common import (check_file, check_report_clean, entry, kernel_file, panics_in_turn, read, screen_text,
                            wait_panic)
 from cases.bios_quirks import limine_end, memory_map
 from cases.chainload import probe, probe_report
+from cases.linux import bzimage, initrd_image, initrd_report, stub
 from cases.multiboot import mb2_kernel, mb2_report, mb2_tags
 
 # Booting over the network, as USAGE.md's BIOS/PXE and UEFI/PXE sections and
@@ -200,6 +202,18 @@ def pxe_many_files(t):
     m = pxe_boot(t, {'/limine.conf': config}, {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), **files})
     r = t.kernel_report(m, timeout=30)
     t.expect_eq([r[f'module.{i:02}.string'] for i in range(60)], [str(i) for i in range(60)], 'every module')
+
+
+@check(ports=ALL_PORTS, tags=['pxe', 'linux'])
+def pxe_linux_modules(t):
+    """The modules of a Linux kernel load over PXE, their hashes checked."""
+    files = {'/a': b'the first module' * 5000, '/b': b'the second'}
+    config = 'timeout: 0\n' + entry('Net', protocol='linux', path='boot():/Image', cmdline='x', modules=[
+        (f'boot():{path}#{blake2b(data).hexdigest()}', None) for path, data in files.items()])
+    kernel = bzimage(t) if t.port.is_x86 else stub(t)
+    m = pxe_boot(t, {'/limine.conf': config}, {'/Image': kernel, **files})
+    image = initrd_image(files.items())
+    t.expect_eq(initrd_report(t, m), (len(image), int(fnv1a(image), 16)), 'the initrd')
 
 
 @check(ports=UEFI_PORTS, tags=['pxe', 'chainload'])

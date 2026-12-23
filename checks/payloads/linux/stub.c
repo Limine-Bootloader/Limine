@@ -254,6 +254,11 @@ static void dump_efi(uint64_t systab) {
             uint64_t base = *(const uint64_t *)t, size = *(const uint64_t *)(t + 8);
             fact_hex("initrd_table.base", base);
             fact_hex("initrd_table.size", size);
+            // Kernels for LoongArch get no device tree to find it in.
+            if (initrd_end == 0) {
+                initrd_start = base;
+                initrd_end = base + size;
+            }
         } else if (guid_is(g, 0x800f683f, 0xd08b, 0x423a, 0xa2, 0x93)) {
             fact_hex("boot_memmap.map_size", *(const uint64_t *)t);
             fact_hex("boot_memmap.desc_size", *(const uint64_t *)(t + 8));
@@ -339,9 +344,6 @@ void stub_main(void) {
     fact_hex("image_base", stub_regs[9]);
     if (dtb != 0) {
         dump_dtb((const uint8_t *)(uintptr_t)dtb);
-        if (initrd_end > initrd_start) {
-            fact_hex("initrd.hash", fnv1a((const uint8_t *)(uintptr_t)initrd_start, initrd_end - initrd_start));
-        }
     }
 #if defined(__loongarch64)
     uint64_t systab = stub_regs[2];
@@ -373,6 +375,10 @@ void stub_main(void) {
 #endif
     if (systab != 0) {
         dump_efi(systab);
+    }
+    if (initrd_end > initrd_start) {
+        const uint8_t *initrd = (const uint8_t *)(uintptr_t)initrd_start;
+        fact_hex("initrd.hash", fnv1a(initrd, initrd_end - initrd_start));
     }
 #if defined(__loongarch64)
     if (efi_dtb != NULL) {

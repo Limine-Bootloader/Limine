@@ -471,7 +471,7 @@ noreturn void linux_load(char *config, char *cmdline) {
     ///////////////////////////////////////
     // Modules
     ///////////////////////////////////////
-    size_t size_of_all_modules = 0;
+    uint64_t size_of_all_modules = 0;
 
     size_t module_count;
     for (module_count = 0; ; module_count++) {
@@ -495,21 +495,20 @@ noreturn void linux_load(char *config, char *cmdline) {
             print("linux: Loading module `%#`...\n", module_path);
         }
 
-        struct file_handle *module;
-        if ((module = uri_open(module_path, MEMMAP_BOOTLOADER_RECLAIMABLE,
-#if defined(__i386__)
-            false, NULL, NULL
-#else
-            true
-#endif
-        )) == NULL)
-            panic(true, "linux: Failed to open module with path `%s`. Is the path correct?", module_path);
+        struct file_handle *module = uri_open_unread(module_path);
+        if (module == NULL) {
+            panic(
+                true, "linux: Failed to open module with path `%s`. Is the path correct?",
+                module_path
+            );
+        }
 
         // Align each module to 4 bytes so the kernel's initramfs unpacker,
         // which only accepts a raw cpio header at a 4-byte aligned offset,
         // can find concatenated archives.
-        size_t module_size = ALIGN_UP(module->size, 4,
-            panic(true, "linux: Total module size overflow"));
+        uint64_t module_size = ALIGN_UP(
+            module->size, 4, panic(true, "linux: Total module size overflow")
+        );
         size_of_all_modules = CHECKED_ADD(size_of_all_modules, module_size,
             panic(true, "linux: Total module size overflow"));
 
@@ -564,7 +563,7 @@ noreturn void linux_load(char *config, char *cmdline) {
         size_t padded_size = ALIGN_UP(module_size, 4,
             panic(true, "linux: Total module size overflow"));
 
-        fread(modules[i], (void *)_modules_mem_base, 0, module_size);
+        uri_read(modules[i], module_path, (void *)_modules_mem_base);
         memset((void *)(_modules_mem_base + module_size), 0,
                padded_size - module_size);
 

@@ -17,6 +17,7 @@
 #include <compress/gzip.h>
 
 static bool optional_resource = false;
+static bool leave_unread = false;
 
 // Only returns for an optional resource, which the caller then backs out of.
 #define URI_ERROR(FMT, ...) do { \
@@ -401,6 +402,10 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
         return NULL;
     }
 
+    if (leave_unread && !gz_compressed) {
+        return raw;
+    }
+
     uint8_t hash_buf[BLAKE2B_OUT_BYTES];
     if (hash != NULL) {
         for (size_t i = 0; i < sizeof(hash_buf); i++) {
@@ -733,4 +738,41 @@ struct file_handle *uri_open_optional(char *uri, uint32_t type, bool allow_high_
     );
     optional_resource = false;
     return ret;
+}
+
+struct file_handle *uri_open_unread(char *uri) {
+    leave_unread = true;
+#if defined(__i386__)
+    struct file_handle *ret = uri_open(uri, MEMMAP_BOOTLOADER_RECLAIMABLE, false, NULL, NULL);
+#else
+    struct file_handle *ret = uri_open(uri, MEMMAP_BOOTLOADER_RECLAIMABLE, true);
+#endif
+    leave_unread = false;
+    return ret;
+}
+
+void uri_read(struct file_handle *fh, char *uri, void *buf) {
+    char *resource, *root, *path, *hash;
+    if (!uri_resolve(uri, &resource, &root, &path, &hash)) {
+        panic(false, "uri: `%#` was not opened", uri);
+    }
+
+    fread(fh, buf, 0, fh->size);
+
+    // The hash of a compressed resource is not that of what it decodes to, and
+    // was checked before that.
+    if (hash == NULL || *resource == '$') {
+        return;
+    }
+
+    uint8_t hash_buf[BLAKE2B_OUT_BYTES];
+    for (size_t i = 0; i < sizeof(hash_buf); i++) {
+        hash_buf[i] = digit_to_int(hash[i * 2]) << 4 | digit_to_int(hash[i * 2 + 1]);
+    }
+    uint8_t digest[BLAKE2B_OUT_BYTES];
+    blake2b(digest, buf, fh->size);
+    if (memcmp(digest, hash_buf, sizeof(hash_buf)) != 0) {
+        // Only returns where the user has it used anyway.
+        uri_hash_mismatch(uri);
+    }
 }

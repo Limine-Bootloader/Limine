@@ -33,4 +33,11 @@ struct file_handle *uri_open_optional(char *uri, uint32_t type, bool allow_high_
 #endif
 );
 
+// Same as uri_open, for a caller that puts several resources into one area and
+// so needs their sizes first: one that need not be decoded is not read yet.
+// uri_read() then puts the whole of a resource at buf, its hash checked. It is
+// to be called once for each, with the same URI.
+struct file_handle *uri_open_unread(char *uri);
+void uri_read(struct file_handle *fh, char *uri, void *buf);
+
 #endif

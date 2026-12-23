@@ -213,7 +213,7 @@ static void load_module(struct boot_param *p, char *config) {
             print("linux: Loading module `%#`...\n", module_path);
         }
 
-        struct file_handle *module_file = uri_open(module_path, MEMMAP_BOOTLOADER_RECLAIMABLE, false);
+        struct file_handle *module_file = uri_open_unread(module_path);
         if (!module_file) {
             panic(true, "linux: failed to open module `%s`. Is the path correct?", module_path);
         }
@@ -239,11 +239,11 @@ static void load_module(struct boot_param *p, char *config) {
 
     size_t offset = 0;
     for (size_t i = 0; i < module_count; i++) {
-        size_t module_size = modules[i]->size;
-        fread(modules[i], p->module_base + offset, 0, module_size);
-        fclose(modules[i]);
-
         char *module_path = config_get_value(config, i, "MODULE_PATH");
+
+        size_t module_size = modules[i]->size;
+        uri_read(modules[i], module_path, p->module_base + offset);
+        fclose(modules[i]);
 
         tpm_measure_path(TPM_PCR_BOOT_AUTH, TPM_EV_IPL, "module_path: ", module_path);
         tpm_measure(TPM_PCR_LOADED_IMAGES, TPM_EV_IPL,
