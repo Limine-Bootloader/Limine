@@ -384,7 +384,8 @@ struct fake_gop {
 // writing its outputs, and reports what they held. Bit 6: mode 1 is the
 // current mode. Bit 7: the EDID is only the discovered one. Bit 8: there is an
 // active one too, of size 0. Bit 9: the last has a device path, and the EDID
-// in place of the first.
+// in place of the first. Bit 10: the EDID's checksum is wrong. Bit 11: its
+// header is.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -395,6 +396,8 @@ struct fake_gop {
 #define FAKEGOP_EDID_DISCOVERED 128
 #define FAKEGOP_EDID_ACTIVE_EMPTY 256
 #define FAKEGOP_DISPLAY_LAST 512
+#define FAKEGOP_EDID_BAD_CHECKSUM 1024
+#define FAKEGOP_EDID_BAD_HEADER 2048
 static uint64_t fakegop_flags;
 static efi_physical_address fake_fb;
 static uint8_t fake_edid[128];
@@ -481,6 +484,9 @@ static void cmd_fakegop(char *arg) {
         for (size_t i = 0; i < 8; i++) {
             fake_edid[i] = header[i];
         }
+        if ((fakegop_flags & FAKEGOP_EDID_BAD_HEADER) != 0) {
+            fake_edid[7] = 1;
+        }
         fake_edid[18] = 1;
         fake_edid[19] = 3;
         for (size_t i = 0; i < 18; i++) {
@@ -491,6 +497,9 @@ static void cmd_fakegop(char *arg) {
             sum += fake_edid[i];
         }
         fake_edid[127] = (uint8_t)-sum;
+        if ((fakegop_flags & FAKEGOP_EDID_BAD_CHECKSUM) != 0) {
+            fake_edid[127]++;
+        }
     }
     struct efi_guid gg = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
     struct efi_guid eg = EFI_EDID_ACTIVE_PROTOCOL_GUID;

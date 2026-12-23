@@ -1,6 +1,7 @@
 ; A boot record that boots the second disk's MBR in its place, or with FROM_CD
 ; the first CD's boot image, after giving the BIOS the quirk that one of these
 ; defines picks:
+;   BAD_EDID: the EDID that VBE/DDC gives has a wrong checksum.
 ;   CLOCK_BUSY: of the calls of INT 1Ah AH=02h and AH=04h, CLOCK_BUSY_CALLS in
 ;     a row fail, from that one on, as while the clock is being updated.
 ;   E820_MAP: INT 15h AX=E820h gives a map of 512MiB whose main entry ends off
@@ -112,6 +113,9 @@ relocated:
     hook 0x13, int13
 %endif
 %ifdef NO_1024
+    hook 0x10, int10
+%endif
+%ifdef BAD_EDID
     hook 0x10, int10
 %endif
     sti
@@ -309,6 +313,21 @@ int10:
     jne .done
     mov dword [es:di + 0x28], 0
 .done:
+    iret
+%endif
+
+%ifdef BAD_EDID
+int10:
+    cmp ax, 0x4f15
+    jne .pass
+    cmp bl, 0x01
+    je .read_edid
+.pass:
+    jmp far [cs:old_int]
+.read_edid:
+    pushf
+    call far [cs:old_int]
+    inc byte [es:di + 127]
     iret
 %endif
 

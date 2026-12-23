@@ -25,6 +25,8 @@ FAKEGOP_MODE1_CURRENT = 0x40
 FAKEGOP_EDID_DISCOVERED = 0x80
 FAKEGOP_EDID_ACTIVE_EMPTY = 0x100
 FAKEGOP_DISPLAY_LAST = 0x200
+FAKEGOP_EDID_BAD_CHECKSUM = 0x400
+FAKEGOP_EDID_BAD_HEADER = 0x800
 
 
 def boot_fake_gop(t, extra=''):
@@ -112,6 +114,20 @@ def gop_edid_discovered_only(t):
         r = boot_fake_gop_only(t, flags)
         t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', f'{what}: the EDID mode')
         t.expect_eq(r['framebuffer.edid_hash'], fnv1a(fake_edid()), f'{what}: the EDID passed on')
+
+
+@check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])
+def gop_edid_spoilt(t):
+    """[intent] An EDID whose checksum is wrong still gives the mode, and is
+    passed on as it is; one without the fixed header does neither."""
+    r = boot_fake_gop_only(t, FAKEGOP_EDID_BAD_CHECKSUM)
+    t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', 'wrong checksum: the EDID mode')
+    edid = bytearray(fake_edid())
+    edid[127] = (edid[127] + 1) & 0xff
+    t.expect_eq(r.get('framebuffer.edid_hash'), fnv1a(bytes(edid)), 'wrong checksum: the EDID passed on')
+    r = boot_fake_gop_only(t, FAKEGOP_EDID_BAD_HEADER)
+    t.expect_eq(r['framebuffer.0'].split()[0], '640x480x16', 'wrong header: the current mode')
+    t.expect_eq(r.int('framebuffer.edid_size'), 0, 'wrong header: no EDID passed on')
 
 
 @check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])
