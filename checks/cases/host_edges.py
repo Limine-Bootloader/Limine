@@ -602,8 +602,9 @@ def host_gpt_verify(t):
     together: revision 1.0, a header no shorter than 92 bytes and no longer
     than a block, entries of 128 x 2^n bytes, an array of some entries, at
     most 1MiB, outside the usable range and on the medium. Failing on both
-    headers, the disk is read as the MBR its protective one is, whose
-    partition starts at sector 1 [intent]."""
+    headers, the disk is refused, with --force too, as holding a GPT that is
+    not valid, or, with no signature left, as the MBR its protective one is,
+    whose partition starts at sector 1 [intent]."""
     pristine = read(gpt_disk(t, 'base.img'))
     variants = {
         'revision': header_edit(pristine, put('<I', 8, 0x00010001)),
@@ -625,11 +626,17 @@ def host_gpt_verify(t):
             struct.unpack_from('<Q', data, at + 72)[0] * 512 + 100, 0x5a), fix_crc=False),
         'medium too short': pristine[:5 * 512],
     }
-    for name, data in variants.items():
+    invalid = 'error: Found a GPT, but it is not valid, aborting.'
+    too_low = "error: A partition's start sector is less than 63, aborting."
+    signature = header_edit(pristine, put('8s', 0, bytes(8)))
+    for name, data, wanted, other in [(name, data, invalid, too_low) for name, data in variants.items()] \
+            + [('signature', signature, too_low, invalid)]:
         path = write(t, name.replace(' ', '-') + '.img', data)
-        code, out, err = install(t, path)
-        t.check(code != 0 and 'Installing to GPT' not in err and "start sector is less than 63" in err,
-                f'{name}: not taken for a GPT: {err!r}')
+        for args in ((), ('--force',)):
+            code, out, err = install(t, path, *args)
+            t.check(code != 0 and 'Installing to GPT' not in err and wanted in err and other not in err,
+                    f'{name} {args}: not taken for a GPT: {err!r}')
+            t.check(read(path) == data, f'{name} {args}: the disk is as it was')
     code, out, err = install(t, write(t, 'pristine.img', pristine))
     t.check(code == 0 and 'Installing to GPT' in err, f'the unspoilt disk installs to GPT: {err!r}')
 
