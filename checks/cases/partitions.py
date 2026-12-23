@@ -3,7 +3,7 @@ import zlib
 
 from harness.api import check
 from harness.media import BASIC_DATA_TYPE, Disk, Fat, HostFile, Iso, Part, Tree
-from harness.ports import ALL_PORTS, Drive
+from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from harness.report import fnv1a
 from cases._common import check_file, check_report_clean, entry, kernel_file, wait_panic
 
@@ -14,6 +14,7 @@ from cases._common import check_file, check_report_clean, entry, kernel_file, wa
 # a module on it found by label.
 
 MiB = 1 << 20
+MEDIA_OPTICAL = 1
 
 
 def gpt_data_disk(t, name, label, data, spoil):
@@ -299,3 +300,17 @@ def mbr_sectors_of_512_bytes(t):
     for i, (label, n) in enumerate(parts):
         t.expect_eq((r[f'module.{i:02}.hash'], r.int(f'module.{i:02}.partition_index')),
                     (fnv1a(label.encode()), n), f'{label}: the module loaded')
+
+
+@check(ports=UEFI_PORTS, tags=['fs', 'partitions', 'disk'])
+def disk_of_2048_byte_blocks(t):
+    """[user] A disk of 2048-byte blocks that is not write-protected is an
+    optical drive all the same."""
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
+                                          modules=[('odd(1:1):/m.bin', 'x')]), tree)
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path, bootindex=1),
+                       Drive(mbr_image(t, 'D2048'), kind='virtio', sector_size=2048)])
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    check_file(t, r, 'module.00', path='/m.bin', data=b'D20481', string='x', media_type=MEDIA_OPTICAL)
