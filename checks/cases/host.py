@@ -67,6 +67,22 @@ def host_bios_install_active_flag(t):
     t.expect_eq(booted_cmdline(t, m), 'host tool test', 'boots')
 
 
+@check(ports=['bios'], tags=['host'])
+def host_bios_install_exfat(t):
+    """[intent] A disk that is one exFAT volume, whose boot sector passes for an
+    MBR without partitions, is only installed to with --force."""
+    path = t.path('exfat.img')
+    with open(path, 'wb') as f:
+        f.write(b'\xeb\x76\x90EXFAT   ' + bytes(499) + b'\x55\xaa')
+        f.truncate(64 << 20)
+    before = read(path)
+    code, out, err = limine(t, 'bios-install', path)
+    t.check(code != 0 and 'valid partition table' in err, f'refused: {code}, {err!r}')
+    t.check(read(path) == before, 'the volume is as it was')
+    code, out, err = limine(t, 'bios-install', '--force', path)
+    t.expect_eq(code, 0, f'installed with --force: {err}')
+
+
 @check(ports=['bios'], tags=['host', 'iso'])
 def host_bios_install_bios_only_iso(t):
     """A hybrid ISO made as USAGE.md says but without an EFI boot image has no
