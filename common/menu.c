@@ -1481,13 +1481,14 @@ extern symbol bss_end;
 #endif
 
 static void menu_init_term(void) {
+    keyboard_layout_init();
+
     // If there is GRAPHICS config key and the value is "yes", enable graphics
 #if defined(BIOS)
     char *graphics = config_get_value(NULL, 0, "GRAPHICS");
 #elif defined(UEFI)
     char *graphics = "yes";
 #endif
-    keyboard_layout_init();
     if (graphics == NULL || strcmp(graphics, "no") != 0) {
         size_t req_width = 0, req_height = 0, req_bpp = 0;
 
