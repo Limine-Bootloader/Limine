@@ -37,6 +37,8 @@ void mouse_render_pointer_overlay(void);
 void mouse_erase_pointer(void);
 
 #if defined(BIOS)
+// As mouse_deinit(), but without freeing any memory, for panic() to use.
+void mouse_stop(void);
 int mouse_process_pending(void);
 #elif defined(UEFI)
 size_t mouse_get_efi_events(efi_event *events, size_t max);

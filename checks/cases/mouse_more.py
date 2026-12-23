@@ -8,7 +8,7 @@ from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from harness.report import Report
 from harness.screen import Font, flanterm_geometry
-from cases._common import kernel_file
+from cases._common import kernel_file, shown_panic
 from cases.bios_quirks import record_disk
 from cases.menu import booted_cmdline, menu_entry, tree_menu
 from cases.mouse import ABS_MAX, Pointer, selected
@@ -161,3 +161,34 @@ def mouse_setup_keys_simulated(t):
                  'off_ignores_gating'):
         runs, failures = r[name].split()
         t.expect_eq(failures, '0', f'{name}: of {runs} runs, those failing, first {r.get(name + ".first")}')
+
+
+@check(ports=['bios'], tags=['mouse', 'hostile'])
+def mouse_moved_after_halting_panic(t):
+    """After a panic in the menu that halts, here over an NMI, moving the
+    mouse does not keep Ctrl+Alt+Del from rebooting [intent]."""
+    deadline = time.monotonic() + 60 * t.port.timeout_scale
+    m = msg = None
+    while msg is None:
+        t.require(time.monotonic() < deadline, 'no NMI reached Limine')
+        if m is None:
+            m = boot_with_mouse(t, tree_menu(), 'ps2')
+            t.wait_text(m, 'ARROWS')
+        # The BIOS takes those that come while the menu waits for input, so
+        # the pointer moves, for Limine to have work of its own.
+        try:
+            for step in (30, -30) * 10:
+                m.mouse_move(step, step)
+                m.qmp.cmd('inject-nmi')
+        except ConnectionError:
+            # One that comes while the processor changes modes for a BIOS call
+            # finds no handler, and resets the machine.
+            m = None
+            continue
+        msg, _ = shown_panic(t, m)
+    t.check(msg.startswith('NMI exception'), f'the panic: {msg!r}')
+    for step in (30, -30) * 5:
+        m.mouse_move(step, step)
+        time.sleep(0.05)
+    m.send_key('ctrl', 'alt', 'delete')
+    m.wait_exit(10)

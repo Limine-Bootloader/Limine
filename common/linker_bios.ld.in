@@ -41,6 +41,7 @@ SECTIONS
         getchar = .;
         menu = .;
         mouse_erase_pointer = .;
+        mouse_stop = .;
         booting_from_editor = .;
         flanterm_write = .;
         term_backend = .;
