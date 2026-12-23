@@ -218,3 +218,15 @@ def bios_serial_port_unnamed(t):
     _, m = boot_machine_with_quirk(t, 'noserial', globals_='serial: yes\n',
                                    extra=['-global', 'isa-serial.iobase=0x2f8'])
     t.check(loading not in t.serial_plain(m), 'no output on a UART at 0x2f8')
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'vbe'])
+def vbe_edid_checksum_wrong(t):
+    """The display's preferred mode is taken from its EDID, which is passed
+    on, though its checksum is wrong [intent]."""
+    display = 'VGA,xres=800,yres=600'
+    good = boot_with_quirk(t, 'halves', display_dev=display)
+    r = boot_with_quirk(t, 'badedid', display_dev=display)
+    t.expect_eq(r['framebuffer.0'].split()[0], '800x600x32', "the EDID's mode")
+    t.expect_eq(r.int('framebuffer.edid_size'), 128, 'the EDID passed on')
+    t.check(r.get('framebuffer.edid_hash') != good['framebuffer.edid_hash'], 'the EDID passed on as it is')

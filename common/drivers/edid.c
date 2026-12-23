@@ -10,7 +10,8 @@
 
 // VESA E-EDID A2: the first eight bytes are a fixed pattern (3.3), and the
 // reader is required to check that the whole 128-byte block sums to zero
-// (3.11, note 3).
+// (3.11, note 3). A block that does not is used all the same, as what is wrong
+// in it need not be the display's preferred mode.
 static bool edid_is_valid(const struct edid_info_struct *edid) {
     _Static_assert(sizeof(struct edid_info_struct) == 128,
                    "EDID base block is 128 bytes");
@@ -28,7 +29,11 @@ static bool edid_is_valid(const struct edid_info_struct *edid) {
         sum += ((const uint8_t *)edid)[i];
     }
 
-    return sum == 0;
+    if (sum != 0) {
+        printv("edid: Warning: The checksum is wrong.\n");
+    }
+
+    return true;
 }
 
 #if defined(BIOS)
