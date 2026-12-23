@@ -343,6 +343,8 @@ override BIOS_QUIRKS := \
     halvescd:LOWER_HALVES,FROM_CD \
     keyboardoff:KEYBOARD_OFF \
     plaincd:PLAIN_CD,FROM_CD \
+    nosize:MEDIUM_SIZE=0 \
+    largesize:MEDIUM_SIZE=1000 \
     novbe1024:NO_1024 \
     oddpitch:ODD_PITCH \
     noserial:NO_SERIAL

@@ -72,11 +72,12 @@ static uint8_t *xfer_buf = NULL;
 
 // Unless `fill` is -1, xfer_buf is filled with it before each attempt, as a
 // failed one may leave data behind. `error`, if not NULL, gets the code of the
-// last attempt that failed.
+// last attempt that failed. The drive is reset after each, for the next read.
 static bool read_to_xfer_buf(
     struct volume *volume,
     uint64_t lba,
     size_t count,
+    size_t attempts,
     int fill,
     uint8_t *error
 ) {
@@ -106,18 +107,22 @@ static bool read_to_xfer_buf(
         }
 
         uint8_t code = (r.eax >> 8) & 0xff;
+        if (error != NULL) {
+            *error = code;
+        }
 
         // An empty drive stays empty, and some BIOSes take long to say so.
-        if (code == ERROR_NO_MEDIA || attempt == READ_ATTEMPTS) {
-            if (error != NULL) {
-                *error = code;
-            }
+        if (code == ERROR_NO_MEDIA) {
             return false;
         }
 
         struct rm_regs reset_regs = { 0 };
         reset_regs.edx = volume->drive;
         rm_int(0x13, &reset_regs, &reset_regs);
+
+        if (attempt == attempts) {
+            return false;
+        }
     }
 }
 
@@ -137,7 +142,7 @@ static size_t fastest_xfer_size(struct volume *volume) {
         uint64_t start_timestamp = rdtsc();
         for (size_t j = 0; j < XFER_BUF_SIZE / 512; j += xfer_sizes[i]) {
             uint8_t error;
-            if (!read_to_xfer_buf(volume, j, xfer_sizes[i], -1, &error)) {
+            if (!read_to_xfer_buf(volume, j, xfer_sizes[i], READ_ATTEMPTS, -1, &error)) {
                 print("Disk error %x. Drive %x", error, volume->drive);
                 return 8;
             }
@@ -155,7 +160,13 @@ static size_t fastest_xfer_size(struct volume *volume) {
     return fastest_size;
 }
 
-int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t count) {
+int disk_read_sectors(
+    struct volume *volume,
+    void *buf,
+    uint64_t block,
+    size_t count,
+    bool retry
+) {
     if (count * volume->sector_size > XFER_BUF_SIZE)
         panic(false, "XFER");
 
@@ -163,8 +174,9 @@ int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t c
         xfer_buf = conv_mem_alloc(XFER_BUF_SIZE);
     }
 
-    if (!read_to_xfer_buf(volume, block, count, -1, NULL)) {
-        return DISK_FAILURE;
+    uint8_t error;
+    if (!read_to_xfer_buf(volume, block, count, retry ? READ_ATTEMPTS : 1, -1, &error)) {
+        return error == ERROR_NO_MEDIA ? DISK_NO_MEDIA : DISK_FAILURE;
     }
 
     if (buf != NULL)
@@ -178,7 +190,7 @@ static bool detect_sector_size(struct volume *volume) {
         xfer_buf = conv_mem_alloc(XFER_BUF_SIZE);
     }
 
-    if (!read_to_xfer_buf(volume, 0, 1, 0, NULL)) {
+    if (!read_to_xfer_buf(volume, 0, 1, READ_ATTEMPTS, 0, NULL)) {
         return false;
     }
 
@@ -190,7 +202,7 @@ static bool detect_sector_size(struct volume *volume) {
         }
     }
 
-    if (!read_to_xfer_buf(volume, 0, 1, 0xff, NULL)) {
+    if (!read_to_xfer_buf(volume, 0, 1, READ_ATTEMPTS, 0xff, NULL)) {
         return false;
     }
 
@@ -354,7 +366,16 @@ void disk_create_index(uint8_t boot_drive, bool booted_from_cd) {
 
 #if defined(UEFI)
 
-int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t count) {
+int disk_read_sectors(
+    struct volume *volume,
+    void *buf,
+    uint64_t block,
+    size_t count,
+    bool retry
+) {
+    // The firmware's drivers do their own retrying.
+    (void)retry;
+
     efi_status status;
 
     status = volume->block_io->read_blocks(volume->block_io,
@@ -878,13 +899,13 @@ static bool is_efi_handle_indexed(efi_handle handle) {
     return false;
 }
 
-// Halve the transfer size until the device reads it. index_disks() has
-// already read block 0 alone, so a failure here is down to the size. Reading
-// through the cache spares the partition table a second read.
+// Settle for the transfer size that the device reads, which volume_read()
+// halves until it does. index_disks() has already read block 0 alone, so a
+// failure here is down to the size.
 static void probe_xfer_size(struct volume *block) {
     uint8_t byte;
-    while (block->fastest_xfer_size > 1 && !volume_read(block, &byte, 0, 1)) {
-        block->fastest_xfer_size /= 2;
+    if (volume_read(block, &byte, 0, 1)) {
+        block->fastest_xfer_size = block->cached_count;
     }
 }
 

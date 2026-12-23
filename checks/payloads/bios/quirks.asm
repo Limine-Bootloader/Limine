@@ -20,6 +20,9 @@
 ;     pixel, and so no longer a whole number of pixels.
 ;   PLAIN_CD: INT 13h AH=48h gives the first CD as a fixed disk.
 ;   NO_SERIAL: the BIOS data area names no serial port.
+;   MEDIUM_SIZE: with 0, INT 13h AH=48h gives no size for the third disk, and
+;     with anything else, one that is that many sectors too large. A read of it
+;     that fails puts a "!" on the debug console.
 ;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
 ;     their attributes promise one.
 
@@ -112,6 +115,9 @@ relocated:
     hook 0x13, int13
 %endif
 %ifdef PLAIN_CD
+    hook 0x13, int13
+%endif
+%ifdef MEDIUM_SIZE
     hook 0x13, int13
 %endif
 %ifdef NO_1024
@@ -318,6 +324,38 @@ int10:
     jne .done
     mov dword [es:di + 0x28], 0
 .done:
+    iret
+%endif
+
+%ifdef MEDIUM_SIZE
+int13:
+    cmp dl, 0x82
+    jne .pass
+    cmp ah, 0x42
+    je .read
+    cmp ah, 0x48
+    je .parameters
+.pass:
+    jmp far [cs:old_int]
+.read:
+    pushf
+    call far [cs:old_int]
+    jnc .done
+    push ax
+    mov al, '!'
+    out 0xe9, al
+    pop ax
+.done:
+    sti
+    retf 2
+.parameters:
+    pushf
+    call far [cs:old_int]
+%if MEDIUM_SIZE = 0
+    mov dword [si + 0x10], 0
+%else
+    add dword [si + 0x10], MEDIUM_SIZE
+%endif
     iret
 %endif
 

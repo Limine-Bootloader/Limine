@@ -58,6 +58,9 @@ struct volume {
     int cache_status;
     uint8_t *cache;
     uint64_t cached_block;
+    // The part of the block that the cache holds, in sectors.
+    size_t cached_first;
+    size_t cached_count;
 
     // The extended partition whose chain the last logical partition probe
     // walked, which the next probe carries on from.

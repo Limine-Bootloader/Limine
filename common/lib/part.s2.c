@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <lib/part.h>
@@ -14,9 +15,14 @@
 #define CACHE_NOT_READY 0
 #define CACHE_READY 1
 
-static bool cache_block(struct volume *volume, uint64_t block) {
-    if (volume->cache_status == CACHE_READY && block == volume->cached_block)
+// Caches the block, or, where the medium ends within it or has a bad sector in
+// it, what can be read of it from `sector`, which counts from its start.
+static bool cache_block(struct volume *volume, uint64_t block, size_t sector) {
+    bool in_part = volume->cache_status == CACHE_READY && block == volume->cached_block;
+    if (in_part && sector >= volume->cached_first
+     && sector - volume->cached_first < volume->cached_count) {
         return true;
+    }
 
     volume->cache_status = CACHE_NOT_READY;
 
@@ -43,10 +49,12 @@ static bool cache_block(struct volume *volume, uint64_t block) {
 
     uint64_t first_sect = volume->first_sect / (volume->sector_size / 512);
 
-    uint64_t xfer_size = volume->fastest_xfer_size;
+    // The whole block has already failed where only a part of it is cached.
+    size_t first = in_part ? sector : 0;
+    uint64_t xfer_size = volume->fastest_xfer_size - first;
 
     uint64_t block_offset = CHECKED_MUL(block, (uint64_t)volume->fastest_xfer_size, return false);
-    uint64_t read_sector = CHECKED_ADD(first_sect, block_offset, return false);
+    uint64_t read_sector = CHECKED_ADD(first_sect, block_offset + first, return false);
 
     // Clamp xfer_size to remaining sectors in volume
     if (volume->sect_count != (uint64_t)-1) {
@@ -64,13 +72,29 @@ static bool cache_block(struct volume *volume, uint64_t block) {
         }
     }
 
-    int ret = disk_read_sectors(volume, volume->cache, read_sector, xfer_size);
-    if (ret != DISK_SUCCESS) {
-        return false;
+    // A drive can take seconds to fail a read, so few are made: the first
+    // alone is retried, and those after it are of half as many sectors each.
+    for (bool retry = true; ; retry = false) {
+        int ret = disk_read_sectors(volume, volume->cache, read_sector, xfer_size, retry);
+        if (ret == DISK_SUCCESS) {
+            break;
+        }
+        if (ret == DISK_NO_MEDIA || (first == sector && xfer_size == 1)) {
+            return false;
+        }
+        if (first != sector) {
+            read_sector += sector - first;
+            xfer_size -= sector - first;
+            first = sector;
+        } else {
+            xfer_size /= 2;
+        }
     }
 
     volume->cache_status = CACHE_READY;
     volume->cached_block = block;
+    volume->cached_first = first;
+    volume->cached_count = xfer_size;
 
     return true;
 }
@@ -98,14 +122,19 @@ bool volume_read(struct volume *volume, void *buffer, uint64_t loc, uint64_t cou
     uint64_t progress = 0;
     while (progress < count) {
         uint64_t block = (loc + progress) / block_size;
+        uint64_t offset = (loc + progress) % block_size;
 
-        if (!cache_block(volume, block))
+        if (!cache_block(volume, block, offset / volume->sector_size)) {
             return false;
+        }
+
+        offset -= volume->cached_first * volume->sector_size;
+        uint64_t cached = volume->cached_count * volume->sector_size;
 
         uint64_t chunk = count - progress;
-        uint64_t offset = (loc + progress) % block_size;
-        if (chunk > block_size - offset)
-            chunk = block_size - offset;
+        if (chunk > cached - offset) {
+            chunk = cached - offset;
+        }
 
         memcpy(buffer + progress, &volume->cache[offset], chunk);
         progress += chunk;

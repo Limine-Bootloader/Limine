@@ -29,6 +29,13 @@ void disk_create_index(void);
 // were any.
 bool disk_connect_all(void);
 #endif
-int disk_read_sectors(struct volume *volume, void *buf, uint64_t block, size_t count);
+// `retry` has a read that fails tried again, where that can help.
+int disk_read_sectors(
+    struct volume *volume,
+    void *buf,
+    uint64_t block,
+    size_t count,
+    bool retry
+);
 
 #endif
