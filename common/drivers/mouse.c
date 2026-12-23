@@ -10,9 +10,10 @@
 #include <flanterm.h>
 #include <flanterm_backends/fb.h>
 #if defined(BIOS)
-#  include <sys/cpu.h>
+#   include <lib/real.h>
+#   include <sys/cpu.h>
 #elif defined(UEFI)
-#  include <efi.h>
+#   include <efi.h>
 #endif
 
 static bool mouse_active = false;
@@ -425,6 +426,8 @@ void mouse_render_pointer_overlay(void) {
 #define I8042_STATUS_IN_FULL 0x02
 #define I8042_STATUS_AUX_DATA 0x20
 
+#define COMMAND_BYTE_KEYBOARD_OFF 0x10
+
 // Default PS/2 resolution is 4 counts/mm; use 8 counts (2mm) per cell
 // horizontally and 16 counts (4mm) vertically.
 #define COUNTS_TO_FIXED_X(d) ((int64_t)(d) * 256 / 8)
@@ -437,6 +440,8 @@ static size_t packet_index;
 // so it has to outlive the state rewind that the rest of this file relies on.
 static no_unwind uint8_t saved_command_byte;
 static no_unwind bool have_saved_command_byte;
+// Whether the firmware left the keyboard enabled.
+static bool keyboard_was_enabled;
 
 static bool i8042_wait_write(void) {
     for (size_t i = 0; i < 10000; i++) {
@@ -448,12 +453,35 @@ static bool i8042_wait_write(void) {
     return false;
 }
 
+static bool i8042_command(uint8_t command) {
+    if (!i8042_wait_write()) {
+        return false;
+    }
+    outb(I8042_COMMAND, command);
+    return true;
+}
+
 static int i8042_read_data(bool *is_aux) {
     for (size_t i = 0; i < 10000; i++) {
         uint8_t status = inb(I8042_STATUS);
         if (status & I8042_STATUS_OUT_FULL) {
             *is_aux = (status & I8042_STATUS_AUX_DATA) != 0;
             return inb(I8042_DATA);
+        }
+        stall(10);
+    }
+    return -1;
+}
+
+// A byte that is not from the mouse.
+static int i8042_read_answer(size_t tries) {
+    for (size_t i = 0; i < tries; i++) {
+        uint8_t status = inb(I8042_STATUS);
+        if ((status & I8042_STATUS_OUT_FULL) != 0) {
+            uint8_t b = inb(I8042_DATA);
+            if ((status & I8042_STATUS_AUX_DATA) == 0) {
+                return b;
+            }
         }
         stall(10);
     }
@@ -520,6 +548,89 @@ static void aux_drain(void) {
     packet_index = 0;
 }
 
+// Has the BIOS take the keys that wait or are on their way, and on request
+// disables the keyboard, which then holds further ones back: during an
+// exchange with the mouse, they would be lost.
+static void keyboard_settle(bool disable) {
+    for (size_t i = 0; i < 16; i++) {
+        // The BIOS may enable the keyboard around taking a key.
+        if (disable && !i8042_command(0xad)) {
+            return;
+        }
+        // A byte that was on its way can still arrive.
+        stall(2000);
+        uint8_t status = inb(I8042_STATUS);
+        if ((status & I8042_STATUS_OUT_FULL) == 0) {
+            return;
+        }
+        if ((status & I8042_STATUS_AUX_DATA) != 0) {
+            inb(I8042_DATA);
+            continue;
+        }
+        // Interrupts are on during a BIOS call, so IRQ 1 has the BIOS take it.
+        struct rm_regs r = { .eax = 0x0200 };
+        rm_int(0x16, &r, &r);
+    }
+    // What the BIOS never takes would pass for an answer.
+    aux_drain();
+}
+
+static void keyboard_restore(void) {
+    if (keyboard_was_enabled) {
+        i8042_command(0xae);
+    }
+}
+
+// Saves the command byte as the firmware left it, disables the keyboard, and
+// returns the byte as it then is, or -1. It has to be read before that, for
+// whether the keyboard was enabled, but keys can arrive beside that answer.
+static int save_command_byte(void) {
+    uint8_t bytes[16];
+    size_t count = 0, saved = 0;
+
+    keyboard_was_enabled = false;
+    keyboard_settle(false);
+    int b = i8042_command(0x20) ? i8042_read_answer(10000) : -1;
+    if (b == -1) {
+        return -1;
+    }
+    i8042_command(0xad);
+    while (b != -1 && count < sizeof(bytes)) {
+        bytes[count++] = b;
+        b = i8042_read_answer(200);
+    }
+    // No key was on its way, so only an enabled keyboard can have sent more.
+    keyboard_was_enabled = count > 1 || (bytes[0] & COMMAND_BYTE_KEYBOARD_OFF) == 0;
+
+    // This answer comes alone, and tells which byte was the first one.
+    b = i8042_command(0x20) ? i8042_read_answer(10000) : -1;
+    if (b == -1) {
+        return -1;
+    }
+    saved_command_byte = b & ~COMMAND_BYTE_KEYBOARD_OFF;
+    if (!keyboard_was_enabled) {
+        saved_command_byte |= COMMAND_BYTE_KEYBOARD_OFF;
+    }
+    while (saved < count && bytes[saved] != saved_command_byte) {
+        saved++;
+    }
+    if (saved == count) {
+        // Only keys came.
+        keyboard_was_enabled = true;
+        return -1;
+    }
+    have_saved_command_byte = true;
+
+    // The rest are keys, which the controller hands out again.
+    for (size_t i = 0; i < count; i++) {
+        if (i != saved && i8042_command(0xd2) && i8042_wait_write()) {
+            outb(I8042_DATA, bytes[i]);
+            keyboard_settle(true);
+        }
+    }
+    return b;
+}
+
 static bool restore_command_byte(void) {
     if (!have_saved_command_byte) {
         return true;
@@ -536,20 +647,14 @@ static bool restore_command_byte(void) {
     return true;
 }
 
-bool mouse_init(void) {
+static bool aux_init(void) {
     bool is_aux;
     int b;
 
-    mouse_deinit();
-
-    if (mouse_config_disabled() || terms_i == 0) {
+    int command_byte = save_command_byte();
+    if (command_byte == -1) {
         return false;
     }
-
-    if (inb(I8042_STATUS) == 0xff) {
-        return false;
-    }
-
     aux_drain();
 
     // Aux interface test
@@ -563,38 +668,27 @@ bool mouse_init(void) {
         return false;
     }
 
-    if (!i8042_wait_write()) {
-        return false;
-    }
-    outb(I8042_COMMAND, 0x20);
-    b = i8042_read_data(&is_aux);
-    if (b == -1) {
-        return false;
-    }
-    saved_command_byte = b;
-    have_saved_command_byte = true;
-
     // Aux IRQ off (bit 1) so the BIOS cannot steal packets
     if (!i8042_wait_write()) {
-        goto fail;
+        return false;
     }
     outb(I8042_COMMAND, 0x60);
     if (!i8042_wait_write()) {
-        goto fail;
+        return false;
     }
-    outb(I8042_DATA, (b & ~0x22));
+    outb(I8042_DATA, (command_byte & ~0x22));
 
     if (!i8042_wait_write()) {
-        goto fail;
+        return false;
     }
     outb(I8042_COMMAND, 0xa8);
 
     if (!aux_command(0xf5)) {
-        goto fail;
+        return false;
     }
     aux_drain();
     if (!aux_command(0xf6)) {
-        goto fail;
+        return false;
     }
 
     // IntelliMouse magic sample rate sequence to unlock the wheel.
@@ -623,28 +717,49 @@ bool mouse_init(void) {
     }
 
     if (!aux_command(0xf4)) {
-        goto fail;
+        return false;
     }
 
     aux_drain();
+    return true;
+}
+
+bool mouse_init(void) {
+    mouse_deinit();
+
+    if (mouse_config_disabled() || terms_i == 0) {
+        return false;
+    }
+
+    if (inb(I8042_STATUS) == 0xff) {
+        return false;
+    }
+
+    bool found = aux_init();
+    if (!found) {
+        restore_command_byte();
+    }
+    keyboard_restore();
+    if (!found) {
+        return false;
+    }
+
     reset_transient_state();
     place_pointer();
     moved_pending = pointer_shown;
     init_backings();
     mouse_active = true;
     return true;
-
-fail:
-    restore_command_byte();
-    return false;
 }
 
 void mouse_deinit(void) {
     if (mouse_active) {
         mouse_erase_pointer();
         mouse_active = false;
+        keyboard_settle(true);
         aux_command(0xf5);
         aux_drain();
+        keyboard_restore();
     }
     restore_command_byte();
     free_backings();
@@ -704,7 +819,9 @@ void mouse_flush(void) {
     if (!mouse_active) {
         return;
     }
+    keyboard_settle(true);
     aux_drain();
+    keyboard_restore();
     reset_transient_state();
 }
 

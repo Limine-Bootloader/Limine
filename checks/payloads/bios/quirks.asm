@@ -9,6 +9,7 @@
 ;   GOOD_READS: past that many extended reads, each one more fails unless a
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
+;   KEYBOARD_OFF: the keyboard interface is left disabled.
 ;   LOWERED: 40:13h is lowered to the size that the check puts at offset 438, by
 ;     an option ROM that is done with the memory.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
@@ -83,6 +84,10 @@ relocated:
     xor ax, ax
     mov es, ax
 %endif
+%endif
+%ifdef KEYBOARD_OFF
+    mov al, 0xad
+    out 0x64, al
 %endif
 %ifdef LOWERED
     mov ax, [free_kib]

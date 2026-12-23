@@ -1,15 +1,22 @@
+import os
+import subprocess
 import time
 
 from harness.api import check
+from harness.env import SRCDIR
 from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
+from harness.report import Report
 from harness.screen import Font, flanterm_geometry
 from cases._common import kernel_file
-from cases.menu import booted_cmdline, tree_menu
+from cases.bios_quirks import record_disk
+from cases.menu import booted_cmdline, menu_entry, tree_menu
 from cases.mouse import ABS_MAX, Pointer, selected
+from cases.tsc import SIM, build_cc
 
 # The menu's pointer beyond what mouse.py covers: the pointer in VGA text
-# mode, and on a rotated interface.
+# mode, and on a rotated interface, and keys typed while a PS/2 mouse is set
+# up.
 
 
 def boot_with_mouse(t, config, mouse):
@@ -81,3 +88,76 @@ def mouse_rotated_absolute(t):
         m.mouse_click()
         t.expect_eq(booted_cmdline(t, m), 'last', f'{degrees}: a click where Last shows booted it')
         m.stop()
+
+
+@check(ports=['bios'], tags=['mouse'])
+def mouse_setup_keeps_keys(t):
+    """Keys typed while the menu comes up and sets the mouse up all count, and
+    the mouse works [intent]."""
+    names = [f'Entry {i}' for i in range(7)]
+    config = 'timeout: 60\nquiet: yes\n' + ''.join(menu_entry(1, name, name.lower()) for name in names)
+    m = boot_with_mouse(t, config, 'ps2')
+    # The countdown runs unseen, and the first key has the menu come up.
+    time.sleep(3 * t.port.timeout_scale)
+    m.send_key('spc', hold_ms=1)
+    for _ in names[1:]:
+        time.sleep(0.01 * t.port.timeout_scale)
+        m.send_key('j', hold_ms=1)
+    scr = t.wait_screen(m, lambda s: selected(s, names[-1]), timeout=10, desc=f'{names[-1]} selected')
+    p = Pointer(t, m, scr)
+    p.point_at(scr, names[2])
+    m.mouse_click()
+    t.expect_eq(booted_cmdline(t, m), names[2].lower(), 'a click booted the entry')
+
+
+@check(ports=['bios'], tags=['mouse'])
+def mouse_setup_keeps_keyboard_state(t):
+    """A keyboard interface that the firmware left disabled is so all the time,
+    and one that it left enabled is enabled at the end [intent]."""
+    tree = Tree()
+    tree.add('/boot/kernel.elf', HostFile(kernel_file(t, 'full')))
+    t.limine_files(tree_menu(), tree)
+    disk = t.boot_disk(tree).path
+    for disabled in (True, False):
+        desc = 'disabled' if disabled else 'enabled'
+        drives = ([record_disk(t, 'quirk-keyboardoff')] if disabled else []) + [Drive(disk)]
+        m = t.boot(drives=drives, mouse='ps2')
+        scr = t.wait_text(m, 'ARROWS')
+        # Kept by the keyboard while disabled, it would select another entry.
+        if disabled:
+            m.send_key('down', may_drop=True)
+            time.sleep(0.5 * t.port.timeout_scale)
+            t.check(selected(t.screen(m), 'First'), f'{desc}: no key reaches the menu')
+        p = Pointer(t, m, scr)
+        p.point_at(scr, 'Last')
+        m.mouse_click()
+        t.expect_eq(booted_cmdline(t, m), 'last', f'{desc}: a click booted Last')
+        m.hmp('o /b 0x64 0x20')
+        command_byte = int(m.hmp('i /b 0x60').split('=')[1], 16)
+        t.expect_eq((command_byte & 0x10) != 0, disabled, f'{desc}: so in the command byte {command_byte:#x}')
+        m.stop()
+
+
+@check(ports=['bios'], tags=['mouse'])
+def mouse_setup_keys_simulated(t):
+    """On the keyboard controller checks/sim/i8042.c simulates, keys typed at
+    any time while the mouse is set up, found or not, or shut down, reach the
+    BIOS, the keyboard stays enabled or disabled as the firmware left it, and
+    the command byte ends as it was [intent]."""
+    with open(os.path.join(SRCDIR, 'common', 'drivers', 'mouse.c')) as f:
+        code = f.read()
+    flush = code.index('void mouse_flush(void) {')
+    with open(t.path('mouse_i8042.h'), 'w') as f:
+        f.write(code[code.index('#define I8042_DATA'):code.index('static int process_packet_byte')]
+                + code[flush:code.index('\n}', flush) + 2] + '\n')
+    exe = t.path('i8042')
+    res = subprocess.run(build_cc(t) + ['-std=gnu11', '-O2', '-I', t.workdir, os.path.join(SIM, 'i8042.c'),
+                                        '-o', exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    t.require(res.returncode == 0, 'building the simulation failed:\n' + res.stdout.decode(errors='replace'))
+    r = Report(subprocess.run([exe], stdout=subprocess.PIPE, timeout=120).stdout.decode(), 'B I8042-SIM')
+    t.require(r.done is not None, 'the simulation did not finish')
+    for name in ('mouse', 'early_key', 'late_key', 'moving', 'aux_off', 'bios_gates', 'no_mouse', 'off',
+                 'off_early_key', 'off_late_key', 'off_bios_gates', 'off_no_irq', 'off_no_mouse', 'ignores_gating',
+                 'off_ignores_gating'):
+        runs, failures = r[name].split()
+        t.expect_eq(failures, '0', f'{name}: of {runs} runs, those failing, first {r.get(name + ".first")}')
