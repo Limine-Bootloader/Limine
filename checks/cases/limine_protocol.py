@@ -574,6 +574,20 @@ def aarch64_entry_el(t):
         m.stop()
 
 
+@check(ports=['uefi-aarch64'], tags=['limine-protocol'])
+def aarch64_entry_nonvhe(t):
+    """Enter at EL2 with VHE even if firmware ran without it and its
+    translation tables extend beyond 32 bits [intent]."""
+    from cases.chainload import probe_then_limine
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf')
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t))}
+    m = probe_then_limine(t, 'nonvhe', config, files, memory='4G',
+                          cpu='cortex-a76', machine_opts=['virtualization=on', 'gic-version=2'])
+    report = expect_report(t, m, 'nonvhe')
+    t.require('K nonvhe.root=100000000' in report.raw, 'the probe reserved the root at 4 GiB')
+    t.expect_eq(report.int('aarch64.el'), 2, '[spec] EL2 with VHE')
+
+
 @check(ports=ALL_PORTS, tags=['limine-protocol'])
 def randomise_memory(t):
     """randomise_memory: yes, or its alias randomize_memory, fills RAM with
