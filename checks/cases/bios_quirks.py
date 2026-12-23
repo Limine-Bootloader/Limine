@@ -5,7 +5,7 @@ from harness.api import check
 from harness.elf import ElfFile
 from harness.media import HostFile, Tree
 from harness.ports import Drive
-from cases._common import check_report_clean, entry, kernel_file
+from cases._common import check_report_clean, entry, kernel_file, wait_panic
 from cases.menu import boot_menu, menu_entry
 
 # BIOSes doing what SeaBIOS does not: a boot record on the first disk makes
@@ -97,6 +97,15 @@ def bios_rom_memory_last_resort(t):
     """With all memory above Limine taken by option ROMs, theirs is used, as
     they may be done with it [intent]."""
     boot_with_quirk(t, 'lowered', free_kib=limine_end(t))
+
+
+@check(ports=['bios'], tags=['memory'])
+def bios_free_memory_short(t):
+    """A BIOS with less free base memory than Limine itself takes up has it
+    stop and say so [user]."""
+    end = limine_end(t)
+    msg, _ = wait_panic(t, quirk_machine(t, 'lowered', free_kib=end - 4))
+    t.expect_eq(msg, f'The BIOS reports {end - 4}KiB of free base memory, {end}KiB are needed', 'panic')
 
 
 @check(ports=['bios'], tags=['memory'])
