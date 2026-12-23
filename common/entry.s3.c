@@ -64,8 +64,9 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
 
     disk_create_index();
 
-    // Detect UEFI Secure Boot
-    {
+    // Detect UEFI Secure Boot, which only an enrolled config checksum has
+    // Limine enforce (USAGE.md).
+    if (config_checksum_enrolled()) {
         struct efi_guid global_variable = EFI_GLOBAL_VARIABLE;
         uint8_t secure_boot = 0;
         size_t sb_size = sizeof(secure_boot);

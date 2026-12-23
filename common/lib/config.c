@@ -437,21 +437,26 @@ static bool has_macro_references(const char *config, size_t config_size) {
     return false;
 }
 
-int init_config(size_t config_size) {
-    config_b2sum += sizeof(CONFIG_B2SUM_SIGNATURE) - 1;
+static const char *enrolled_checksum(void) {
+    return config_b2sum + sizeof(CONFIG_B2SUM_SIGNATURE) - 1;
+}
 
-    if (memcmp((void *)config_b2sum, CONFIG_B2SUM_EMPTY, 128) == 0) {
-        secure_boot_active = false;
-    } else {
+bool config_checksum_enrolled(void) {
+    return memcmp(enrolled_checksum(), CONFIG_B2SUM_EMPTY, 128) != 0;
+}
+
+int init_config(size_t config_size) {
+    if (config_checksum_enrolled()) {
         editor_enabled = false;
 
         uint8_t out_buf[BLAKE2B_OUT_BYTES];
         blake2b(out_buf, config_addr, config_size - 2);
         uint8_t hash_buf[BLAKE2B_OUT_BYTES];
 
+        const char *checksum = enrolled_checksum();
         for (size_t i = 0; i < BLAKE2B_OUT_BYTES; i++) {
-            int hi = digit_to_int(config_b2sum[i * 2]);
-            int lo = digit_to_int(config_b2sum[i * 2 + 1]);
+            int hi = digit_to_int(checksum[i * 2]);
+            int lo = digit_to_int(checksum[i * 2 + 1]);
             if (hi == -1 || lo == -1) {
                 panic(false, "!!! INVALID CHARACTER IN CONFIG CHECKSUM !!!");
             }

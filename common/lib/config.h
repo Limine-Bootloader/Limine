@@ -31,6 +31,8 @@ extern struct menu_entry *menu_tree;
 int init_config_disk(struct volume *part);
 bool init_config_smbios(void);
 int init_config(size_t config_size);
+// Whether a checksum for the config is enrolled in the executable.
+bool config_checksum_enrolled(void);
 
 #if defined(UEFI)
 const char *config_get_raw(size_t *size_out);
