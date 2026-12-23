@@ -8,7 +8,8 @@ from harness.ports import UEFI_PORTS
 from harness.report import unescape
 from harness import images, secureboot
 from harness.screen import Font, builtin_font
-from cases._common import entry, kernel_file, screen_text, wait_panic
+from cases._common import entry, kernel_file, read, screen_text, wait_panic
+from cases.linux import bzimage, hexint, stub, stub_report, x86_report
 
 # UEFI Secure Boot: what USAGE.md ("Secure Boot") says Limine enforces once
 # Secure Boot is active and a config hash is enrolled, and that without an
@@ -195,4 +196,22 @@ def sb_without_config(t):
         text = screen_text(t.wait_text(m, 'config file not found'))
         for label in ('Blank Entry', 'UEFI Shell'):
             t.expect_eq(label in text, not enrolled, f'enrolled: {enrolled}, {label} offered')
+        m.stop()
+
+
+# On LoongArch the protocol has no place to tell it.
+@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=['secureboot', 'linux'])
+def sb_linux(t):
+    """The kernel is told that Secure Boot is enabled where Limine enforces
+    it, disabled where the firmware has it off, here in Setup Mode, and
+    nothing, 0, where the firmware alone enforces it [user]."""
+    image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x')
+    for keys, enrolled, want in ((True, True, 3), (True, False, 0), (False, True, 2), (False, False, 2)):
+        m = sb_boot(t, config, enrolled=enrolled, keys=keys, files={'/Image': image})
+        if t.port.is_x86:
+            mode = hexint(x86_report(t, m), 'bp.secure_boot')
+        else:
+            mode = hexint(stub_report(t, m), 'chosen.linux,uefi-secure-boot')
+        t.expect_eq(mode, want, f'the keys enrolled: {keys}, a config checksum: {enrolled}')
         m.stop()

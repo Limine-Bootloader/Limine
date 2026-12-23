@@ -306,9 +306,7 @@ static void prepare_device_tree_blob(struct boot_param *p) {
         panic(true, "linux: failed to set UEFI system table pointer: '%s'", fdt_strerror(ret));
     }
 
-    // Report UEFI Secure Boot state via the /chosen FDT property. Values
-    // match Linux's efi_secureboot_mode enum: 2 = disabled, 3 = enabled.
-    ret = fdt_set_chosen_uint32(dtb, "linux,uefi-secure-boot", secure_boot_active ? 3 : 2);
+    ret = fdt_set_chosen_uint32(dtb, "linux,uefi-secure-boot", linux_secure_boot_mode());
     if (ret < 0) {
         panic(true, "linux: failed to set UEFI secure boot state: '%s'", fdt_strerror(ret));
     }

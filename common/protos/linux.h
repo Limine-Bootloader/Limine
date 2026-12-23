@@ -85,6 +85,7 @@ struct linux_efi_tpm_event_log {
 } __attribute__((packed));
 
 void linux_install_efi_tpm_event_log(void);
+uint8_t linux_secure_boot_mode(void);
 
 #endif
 

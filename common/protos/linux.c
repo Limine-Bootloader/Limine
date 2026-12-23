@@ -65,4 +65,14 @@ out:
     tpm_release_event_log();
 }
 
+// The values are those of Linux's efi_secureboot_mode enum: 0 is unset, 2 is
+// disabled, and 3 is enabled. Secure Boot that only the firmware enforces is
+// neither of the latter: nothing has vouched for the kernel.
+uint8_t linux_secure_boot_mode(void) {
+    if (secure_boot_active) {
+        return 3;
+    }
+    return misc_firmware_secure_boot ? 0 : 2;
+}
+
 #endif

@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdnoreturn.h>
@@ -64,9 +65,8 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
 
     disk_create_index();
 
-    // Detect UEFI Secure Boot, which only an enrolled config checksum has
-    // Limine enforce (USAGE.md).
-    if (config_checksum_enrolled()) {
+    // Detect UEFI Secure Boot
+    {
         struct efi_guid global_variable = EFI_GLOBAL_VARIABLE;
         uint8_t secure_boot = 0;
         size_t sb_size = sizeof(secure_boot);
@@ -76,7 +76,10 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
             size_t sm_size = sizeof(setup_mode);
             efi_status sm_status = gRT->get_variable(L"SetupMode", &global_variable, NULL, &sm_size, &setup_mode);
             if (sm_status != EFI_SUCCESS || setup_mode == 0) {
-                secure_boot_active = true;
+                misc_firmware_secure_boot = true;
+                // Only an enrolled config checksum has Limine enforce it
+                // (USAGE.md).
+                secure_boot_active = config_checksum_enrolled();
             }
         }
     }
