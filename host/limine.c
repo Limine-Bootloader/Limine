@@ -232,7 +232,8 @@ static uint8_t *cache  = NULL;
 static FILE    *device = NULL;
 static size_t   block_size;
 
-static bool device_init(void) {
+static bool device_init(const char *path) {
+    static char buffer[4096];
     size_t guesses[] = { 512, 2048, 4096 };
 
     for (size_t i = 0; i < SIZEOF_ARRAY(guesses); i++) {
@@ -243,7 +244,18 @@ static bool device_init(void) {
         }
         cache = tmp;
 
-        rewind(device);
+        if (device != NULL) {
+            fclose(device);
+        }
+        device = fopen(path, "r+b");
+        if (device == NULL) {
+            perror_wrap("error: `%s`", path);
+            return false;
+        }
+        // The C library may fill the stream's whole buffer from the device: a
+        // larger one than the blocks hides a wrong guess, and a smaller one is
+        // refused. It can only be set before the stream is used.
+        setvbuf(device, buffer, _IOFBF, guesses[i]);
 
         size_t ret = fread(cache, guesses[i], 1, device);
         if (ret != 1) {
@@ -293,7 +305,9 @@ static bool device_flush_cache(void) {
     return true;
 }
 
-static bool device_cache_block(uint64_t block) {
+// probing is for a block that may lie past the end of the device, which is no
+// error then.
+static bool device_cache_block(uint64_t block, bool probing) {
     if (cached_block == block)
         return true;
 
@@ -303,7 +317,9 @@ static bool device_cache_block(uint64_t block) {
     }
 
     if (set_pos(device, block * block_size) != 0) {
-        perror_wrap("error: device_cache_block(): set_pos()");
+        if (!probing) {
+            perror_wrap("error: device_cache_block(): set_pos()");
+        }
         return false;
     }
 
@@ -312,7 +328,7 @@ static bool device_cache_block(uint64_t block) {
 
     size_t ret = fread(cache, block_size, 1, device);
     if (ret != 1) {
-        if (ferror(device)) {
+        if (!probing && ferror(device) != 0) {
             perror_wrap("error: device_cache_block(): fread()");
         }
         return false;
@@ -470,7 +486,7 @@ static bool device_read_raw(void *_buffer, uint64_t loc, size_t count) {
     while (progress < count) {
         uint64_t block = (loc + progress) / block_size;
 
-        if (!device_cache_block(block)) {
+        if (!device_cache_block(block, false)) {
             return false;
         }
 
@@ -521,7 +537,7 @@ skip_save:;
     while (progress < count) {
         uint64_t block = (loc + progress) / block_size;
 
-        if (!device_cache_block(block)) {
+        if (!device_cache_block(block, false)) {
             if (!uninstalling) {
                 free(ud->data);
                 ud->data = NULL;
@@ -883,7 +899,6 @@ static bool gpt_verify_header(
 // The last byte, not the first: a medium ending mid-block carries no such block,
 // and the loader counts blocks by dividing the medium rather than by probing.
 static bool device_block_present(uint64_t block, uint64_t lb_size) {
-    uint8_t probe;
     uint64_t loc;
 
     if (mul_u64_overflow(block, lb_size, &loc)
@@ -893,11 +908,7 @@ static bool device_block_present(uint64_t block, uint64_t lb_size) {
 
     // The end of the medium is found by probing past it: a block device refuses
     // that seek where a regular file accepts it, and neither is an error here.
-    if (set_pos(device, loc) != 0) {
-        return false;
-    }
-
-    return fread(&probe, 1, 1, device) == 1;
+    return device_cache_block(loc / block_size, true);
 }
 
 static bool device_last_block(uint64_t lb_size, uint64_t *out) {
@@ -1097,6 +1108,7 @@ static int bios_install(int argc, char *argv[]) {
     const uint8_t *bootloader_img = binary_limine_hdd_bin_data;
     size_t   bootloader_file_size = sizeof(binary_limine_hdd_bin_data);
     void *empty_lba = NULL;
+    const char *device_path = NULL;
     const char *part_ndx = NULL;
 
 #ifndef __BYTE_ORDER__
@@ -1140,31 +1152,31 @@ static int bios_install(int argc, char *argv[]) {
                 fprintf(stderr, "error: Uninstall data file has a zero-length name!\n");
                 return EXIT_FAILURE;
             }
-        } else if (device != NULL && argv[i][0] == '-') {
+        } else if (device_path != NULL && argv[i][0] == '-') {
             // A device path may begin with a dash where a partition index cannot.
             bios_install_usage();
             return EXIT_FAILURE;
         } else {
-            if (device != NULL) { // [GPT partition index]
+            // The device comes first, and then the GPT partition index.
+            if (device_path != NULL) {
                 if (part_ndx != NULL) {
                     bios_install_usage();
                     goto uninstall_mode_cleanup;
                 }
                 part_ndx = argv[i]; // TODO: Make this non-positional?
-            } else if ((device = fopen(argv[i], "r+b")) == NULL) { // <device>
-                perror_wrap("error: `%s`", argv[i]);
-                return EXIT_FAILURE;
+            } else {
+                device_path = argv[i];
             }
         }
     }
 
-    if (device == NULL) {
+    if (device_path == NULL) {
         fprintf(stderr, "error: No device specified\n");
         bios_install_usage();
         return EXIT_FAILURE;
     }
 
-    if (!device_init()) {
+    if (!device_init(device_path)) {
         goto uninstall_mode_cleanup;
     }
 
