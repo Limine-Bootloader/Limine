@@ -4,8 +4,9 @@ import struct
 
 from harness.api import check
 from harness.elf import ElfFile
-from harness.media import HostFile, Tree
+from harness.media import Fat, HostFile, Tree
 from harness.ports import Drive
+from harness.report import fnv1a
 from cases._common import check_report_clean, entry, kernel_file, wait_panic
 from cases.menu import boot_menu, menu_entry
 
@@ -251,3 +252,44 @@ def vbe_rows_of_part_pixels(t):
     t.expect_eq((img.width, img.height), (720, 400), 'the menu in text mode')
     m.press('ret')
     t.check(t.kernel_report(m)['framebuffer.0'].startswith('1024x768x32 pitch=4098'), 'booted from the menu')
+
+
+def full_medium(t, sectors):
+    """A disk image that is one FAT12 volume of so many sectors, and what the
+    one file in it, /last.bin, holds, down to the last of them."""
+    path = t.path('medium.img')
+
+    def build(files):
+        with open(path, 'wb') as f:
+            f.truncate(sectors * 512)
+        Fat(12, files=files, cluster_sectors=1).write_into(path, 0, sectors * 512, t.workdir)
+
+    build({})
+    with open(path, 'rb') as f:
+        reserved, fats, roots, _, _, fat = struct.unpack_from('<HBHHBH', f.read(512), 14)
+    data = b''.join(struct.pack('<I', i).ljust(512, bytes([i % 251 + 1]))
+                    for i in range(sectors - reserved - fats * fat - roots * 32 // 512))
+    build({'/last.bin': data})
+    with open(path, 'rb') as f:
+        t.require(f.read().endswith(data[-512:]), 'the file in the last sectors')
+    return path, data
+
+
+@check(ports=['bios'], tags=['disk'])
+def bios_medium_ends_within_transfer(t):
+    """The last sectors of a disk are read where the BIOS gives no size for it,
+    or too large a one, and no transfer of Limine's ends with them, without
+    reading past them over and over [intent]."""
+    path, data = full_medium(t, 2053)
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', modules=[('hdd(3:0):/last.bin', None)])
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    disk = t.boot_disk(t.limine_files(config, tree))
+    for quirk in ('nosize', 'largesize'):
+        m = t.boot(drives=[record_disk(t, f'quirk-{quirk}'), Drive(disk.path), Drive(path)])
+        r = t.kernel_report(m, timeout=20)
+        check_report_clean(t, r)
+        t.expect_eq(r['module.00.hash'], fnv1a(data), f'{quirk}: the contents of the file')
+        failed = m.stream('debugcon').text().count('!')
+        t.note(f'{quirk}: {failed} reads failed')
+        t.check(0 < failed <= 20, f'{quirk}: {failed} reads failed')
+        m.stop()
