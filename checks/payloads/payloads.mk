@@ -342,7 +342,8 @@ override BIOS_QUIRKS := \
     halvescd:LOWER_HALVES,FROM_CD \
     keyboardoff:KEYBOARD_OFF \
     plaincd:PLAIN_CD,FROM_CD \
-    novbe1024:NO_1024
+    novbe1024:NO_1024 \
+    noserial:NO_SERIAL
 
 override define bios_quirk
 $(OUT)/bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
