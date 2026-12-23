@@ -151,6 +151,13 @@ static bool serial_find_spcr(void) {
     return true;
 }
 
+static bool serial_find_port(uint16_t port) {
+    serial_base = port;
+    serial_mmio = false;
+
+    return serial_probe();
+}
+
 static bool serial_find_bda(void) {
     uint16_t bda_port = mminw(0x400);
     // Ports below 0x100 are fixed motherboard registers, and serial_probe()
@@ -159,16 +166,14 @@ static bool serial_find_bda(void) {
         return false;
     }
 
-    serial_base = bda_port;
-    serial_mmio = false;
-
-    return serial_probe();
+    return serial_find_port(bda_port);
 }
 
 static bool serial_find(void) {
     // The SPCR is firmware stating its console redirection, where the BDA word
-    // is only what a BIOS reports for COM1, so the table is asked first.
-    return serial_find_spcr() || serial_find_bda();
+    // is only what a BIOS reports for COM1, so the table is asked first. Where
+    // neither names a UART, there may still be one at COM1's usual address.
+    return serial_find_spcr() || serial_find_bda() || serial_find_port(0x3f8);
 }
 
 void serial_initialise(void) {

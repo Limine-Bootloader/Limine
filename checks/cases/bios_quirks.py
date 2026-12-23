@@ -38,10 +38,10 @@ def record_disk(t, record, free_kib=0):
     return Drive(path, bootindex=1)
 
 
-def quirk_machine(t, quirk, cd=False, free_kib=0, **machine):
+def quirk_machine(t, quirk, cd=False, free_kib=0, globals_='', **machine):
     """Boot the check executable from the second disk, or from a CD."""
     tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
-    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
+    t.limine_files('timeout: 0\n' + globals_ + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
     if cd:
         drive = Drive(t.iso(tree, hybrid=False).path, media='cdrom')
     else:
@@ -51,11 +51,16 @@ def quirk_machine(t, quirk, cd=False, free_kib=0, **machine):
 
 def boot_with_quirk(t, quirk, **kwargs):
     """The report of the check executable, booted by quirk_machine()."""
+    return boot_machine_with_quirk(t, quirk, **kwargs)[0]
+
+
+def boot_machine_with_quirk(t, quirk, **kwargs):
+    """boot_with_quirk()'s report, and the machine."""
     m = quirk_machine(t, quirk, **kwargs)
     r = t.kernel_report(m, timeout=20)
     t.check('Quirk in place before Limine' in m.stream('debugcon').text(), 'the quirk in place')
     check_report_clean(t, r)
-    return r
+    return r, m
 
 
 def memory_map(r):
@@ -199,3 +204,17 @@ def bios_clock_busy(t):
         date = boot_with_quirk(t, quirk, extra=['-rtc', 'base=2001-02-03T04:05:06']).int('date_at_boot')
         t.check(base <= date <= base + 60, f'{quirk}: date at boot {date}, RTC started at {base}')
     t.expect_eq(boot_with_quirk(t, 'noclock').int('date_at_boot'), 0, 'no clock running: date at boot')
+
+
+@check(ports=['bios'], tags=['console', 'serial'])
+def bios_serial_port_unnamed(t):
+    """With serial: yes, a UART at port 0x3f8 is used though neither the SPCR
+    nor the BIOS data area names it; one elsewhere, with nothing at 0x3f8, is
+    not, and the boot goes on without [intent]."""
+    loading = 'limine: Loading executable'
+    _, m = boot_machine_with_quirk(t, 'noserial', globals_='serial: yes\n')
+    t.check(loading in t.serial_plain(m), 'output on the UART at 0x3f8')
+    m.stop()
+    _, m = boot_machine_with_quirk(t, 'noserial', globals_='serial: yes\n',
+                                   extra=['-global', 'isa-serial.iobase=0x2f8'])
+    t.check(loading not in t.serial_plain(m), 'no output on a UART at 0x2f8')

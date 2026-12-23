@@ -16,6 +16,7 @@
 ;     an option ROM that is done with the memory.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
 ;   PLAIN_CD: INT 13h AH=48h gives the first CD as a fixed disk.
+;   NO_SERIAL: the BIOS data area names no serial port.
 ;   NO_1024: the VBE modes 1024 pixels wide have no framebuffer address, though
 ;     their attributes promise one.
 
@@ -97,6 +98,9 @@ relocated:
 %ifdef LOWERED
     mov ax, [free_kib]
     mov [0x413], ax
+%endif
+%ifdef NO_SERIAL
+    mov word [0x400], 0
 %endif
 %ifdef GOOD_READS
     hook 0x13, int13
