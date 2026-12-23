@@ -104,29 +104,28 @@ void fb_init(struct fb_info **ret, size_t *_fbs_count,
 
 void fb_clear(struct fb_info *fb) {
     for (size_t y = 0; y < fb->framebuffer_height; y++) {
+        uintptr_t line = fb->framebuffer_addr + y * fb->framebuffer_pitch;
+
         switch (fb->framebuffer_bpp) {
             case 32: {
-                uint32_t *fbp = (void *)(uintptr_t)fb->framebuffer_addr;
-                size_t row = (y * fb->framebuffer_pitch) / 4;
+                uint32_t *row = (void *)line;
                 for (size_t x = 0; x < fb->framebuffer_width; x++) {
-                    fbp[row + x] = 0;
+                    row[x] = 0;
                 }
                 break;
             }
             case 16: {
-                uint16_t *fbp = (void *)(uintptr_t)fb->framebuffer_addr;
-                size_t row = (y * fb->framebuffer_pitch) / 2;
+                uint16_t *row = (void *)line;
                 for (size_t x = 0; x < fb->framebuffer_width; x++) {
-                    fbp[row + x] = 0;
+                    row[x] = 0;
                 }
                 break;
             }
             default: {
-                uint8_t *fbp = (void *)(uintptr_t)fb->framebuffer_addr;
-                size_t row = y * fb->framebuffer_pitch;
+                uint8_t *row = (void *)line;
                 size_t row_bytes = fb->framebuffer_width * (fb->framebuffer_bpp / 8);
                 for (size_t x = 0; x < row_bytes; x++) {
-                    fbp[row + x] = 0;
+                    row[x] = 0;
                 }
                 break;
             }

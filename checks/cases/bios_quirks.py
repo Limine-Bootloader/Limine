@@ -38,10 +38,11 @@ def record_disk(t, record, free_kib=0):
     return Drive(path, bootindex=1)
 
 
-def quirk_machine(t, quirk, cd=False, free_kib=0, globals_='', **machine):
+def quirk_machine(t, quirk, cd=False, free_kib=0, timeout='0', globals_='', extra_entry='', **machine):
     """Boot the check executable from the second disk, or from a CD."""
     tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
-    t.limine_files('timeout: 0\n' + globals_ + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
+    t.limine_files(f'timeout: {timeout}\n{globals_}'
+                   + entry('Test', path='boot():/boot/kernel.elf', cmdline='x', extra=extra_entry), tree)
     if cd:
         drive = Drive(t.iso(tree, hybrid=False).path, media='cdrom')
     else:
@@ -230,3 +231,23 @@ def vbe_edid_checksum_wrong(t):
     t.expect_eq(r['framebuffer.0'].split()[0], '800x600x32', "the EDID's mode")
     t.expect_eq(r.int('framebuffer.edid_size'), 128, 'the EDID passed on')
     t.check(r.get('framebuffer.edid_hash') != good['framebuffer.edid_hash'], 'the EDID passed on as it is')
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'vbe', 'menu'])
+def vbe_rows_of_part_pixels(t):
+    """A VBE mode whose rows are not a whole number of pixels long, which VBE
+    3.0 does not ask for (LinBytesPerScanLine) [spec], is used and listed as
+    it is. The menu, which cannot draw in one of 32 bits per pixel, is shown
+    in text mode [intent]."""
+    for resolution, want in (('800x600x24', '800x600x24 pitch=2432'), ('1024x768x32', '1024x768x32 pitch=4098')):
+        r, m = boot_machine_with_quirk(t, 'oddpitch', extra_entry=f'resolution: {resolution}',
+                                       display_dev='VGA,edid=off')
+        m.stop()
+        t.check(r['framebuffer.0'].startswith(want), f'{resolution}: {r["framebuffer.0"]}')
+        t.check(any(mode.startswith(want) for mode in r.indexed('framebuffer.0.mode')), f'{resolution}: listed')
+    m = quirk_machine(t, 'oddpitch', timeout='no', display_dev='VGA,edid=off')
+    t.wait_text(m, 'ARROWS')
+    img = m.screendump()
+    t.expect_eq((img.width, img.height), (720, 400), 'the menu in text mode')
+    m.press('ret')
+    t.check(t.kernel_report(m)['framebuffer.0'].startswith('1024x768x32 pitch=4098'), 'booted from the menu')
