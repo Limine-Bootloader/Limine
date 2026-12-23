@@ -1982,6 +1982,76 @@ static efi_status cmd_badconin(const char *mode) {
     return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &simple);
 }
 
+#if defined(__aarch64__)
+// Where a CPU waits at EL2 for its release address, the pen's first 8 bytes,
+// to be written. SCTLR_EL1.M, which resets to an UNKNOWN value on a PE with
+// EL2 (Arm ARM, DDI 0487M.d, D24.2.174), is set, with nothing for the MMU to
+// walk.
+asm (
+    ".pushsection .text\n\t"
+    ".globl efiprobe_spin_pen\n\t"
+    ".globl efiprobe_spin_pen_end\n\t"
+    ".balign 8\n\t"
+    "efiprobe_spin_pen:\n\t"
+    ".quad 0\n\t"
+    "msr ttbr0_el1, xzr\n\t"
+    "msr ttbr1_el1, xzr\n\t"
+    "msr tcr_el1, xzr\n\t"
+    "mov x0, #0x0801\n\t"
+    "movk x0, #0x30d0, lsl #16\n\t"
+    "msr sctlr_el1, x0\n\t"
+    "isb\n\t"
+    ".Lspin_pen_wait:\n\t"
+    "wfe\n\t"
+    "adr x1, efiprobe_spin_pen\n\t"
+    "ldr x0, [x1]\n\t"
+    "cbz x0, .Lspin_pen_wait\n\t"
+    "br x0\n\t"
+    "efiprobe_spin_pen_end:\n\t"
+    ".popsection"
+);
+extern const uint8_t efiprobe_spin_pen[], efiprobe_spin_pen_end[];
+
+// spinpen:ADDRESS starts the second CPU over PSCI, by SMC, in a pen there, as
+// firmware does that has the OS release its CPUs through a spin table.
+static efi_status cmd_spinpen(const char *arg) {
+    efi_physical_address pen = parse_hex(arg, NULL);
+    efi_status s = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_RESERVED_MEMORY_TYPE, 1, &pen);
+    if (s != EFI_SUCCESS) {
+        return s;
+    }
+    size_t size = (size_t)(efiprobe_spin_pen_end - efiprobe_spin_pen);
+    memcpy((void *)(uintptr_t)pen, efiprobe_spin_pen, size);
+    // The CPU starts with its caches off.
+    for (uintptr_t line = pen; line < pen + 4096; line += 16) {
+        asm volatile ("dc cvac, %[line]" :: [line] "r"(line) : "memory");
+    }
+    asm volatile (
+        "dsb sy\n\t"
+        "ic iallu\n\t"
+        "dsb sy\n\t"
+        "isb"
+        :
+        :
+        : "memory"
+    );
+    uint64_t entry = pen + 8;
+    // CPU_ON (Arm PSCI, DEN0022F.b, 5.1.4).
+    register uint64_t x0 asm ("x0") = 0xc4000003;
+    register uint64_t x1 asm ("x1") = 1;
+    register uint64_t x2 asm ("x2") = entry;
+    register uint64_t x3 asm ("x3") = 0;
+    asm volatile (
+        "smc #0"
+        : [x0] "+r"(x0), [x1] "+r"(x1), [x2] "+r"(x2), [x3] "+r"(x3)
+        :
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+          "x17", "memory"
+    );
+    return x0 == 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+#endif
+
 // An OS loader's own memory type, UEFI 2.11 section 7.2.1, which no firmware
 // allocation shares.
 #define MEMATTR_TYPE 0x80000000
@@ -2308,6 +2378,10 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
 #if defined(__riscv)
         } else if (sprefix(tok, "satpoff")) {
             cmd_satpoff();
+#endif
+#if defined(__aarch64__)
+        } else if (sprefix(tok, "spinpen:")) {
+            out("K spinpen=%x\n", (uint64_t)cmd_spinpen(tok + 8));
 #endif
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {

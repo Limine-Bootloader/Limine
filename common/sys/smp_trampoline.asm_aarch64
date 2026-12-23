@@ -38,14 +38,31 @@ smp_trampoline_start:
     ldr x8, [x1, tpl_drop_to_el1]
     cbz x8, 6f
 
+    // SCTLR_EL1 can hold anything here, its M bit included (Arm ARM, DDI
+    // 0487M.d, D24.2.174), so the EL1 state, inactive at EL2 without VHE, goes
+    // in whole before the ERET brings it into use.
+    msr mair_el1, x3
+    msr tcr_el1, x4
+    msr ttbr0_el1, x5
+    msr ttbr1_el1, x6
+    msr sctlr_el1, x2
+
     // The BSP only asks for this having established the processor is Armv8.0.
     INIT_EL2_FOR_EL1 x8, x9
 
+    // The regime only comes into use at the ERET, so retire anything stale
+    // under the VMID selected above before it does.
+    tlbi vmalle1
+    dsb nsh
+    isb
+
+    adrp x8, 2f
+    add x8, x8, #:lo12:2f
+    add x8, x8, x7
+    msr elr_el2, x8
+
     mov x8, #0x3c4
     msr spsr_el2, x8
-
-    adr x8, 1f
-    msr elr_el2, x8
 
     eret
 

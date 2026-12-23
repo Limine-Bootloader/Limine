@@ -3,6 +3,7 @@ from harness.api import check
 from harness.media import HostFile
 from harness.ports import ALL_PORTS
 from cases._common import boot_entry, check_report_clean, entry, kernel_file, panics_in_turn
+from cases.chainload import probe_then_limine
 from cases.limine_protocol import boot_variant
 
 # Device trees given in the configuration (CONFIG.md's dtb_path and
@@ -179,6 +180,25 @@ def dtb_smp_aarch64(t):
             ('three address cells', arm_tree(t, [arm_cpu(0), arm_cpu(1)], cells=3)),
             ('no /cpus', tree(t, 'smp', cpus=False))):
         t.expect_eq(mp(boot_smp(t, dtb))[1], 0, f'{what}: no AP started')
+
+
+@check(ports=['uefi-aarch64'], tags=['limine-protocol', 'smp', 'dtb'])
+def dtb_smp_spin_table_el2(t):
+    """An AP that firmware holds at EL2 for a spin table, with the MMU bit of
+    its SCTLR_EL1 set, as it can be out of reset (Arm ARM, DDI 0487M.d,
+    D24.2.174), is entered at EL1 without VHE, like the BSP [spec]."""
+    pen = 0x50000000
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x',
+                                    extra='dtb_path: boot():/boot/test.dtb')
+    dtb = arm_tree(t, [arm_cpu(0), arm_cpu(1, method='spin-table', **{'cpu-release-addr': (0, pen)})])
+    m = probe_then_limine(t, f'spinpen:{pen:x}', config,
+                          {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), '/boot/test.dtb': dtb},
+                          smp=2, cpu='cortex-a72', machine_opts=['virtualization=on', 'acpi=off'])
+    r = t.kernel_report(m)
+    t.check('K spinpen=0' in m.stream(t.kernel_channel).text(), 'the AP put in the pen')
+    check_report_clean(t, r)
+    t.expect_eq(r.int('aarch64.el'), 1, 'the EL of the BSP')
+    t.expect_eq(mp(r), (2, 1), 'the AP started')
 
 
 @check(ports=['uefi-riscv64'], tags=['limine-protocol', 'smp', 'dtb'], timeout=900)
