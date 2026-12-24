@@ -605,13 +605,26 @@ int init_config(size_t config_size) {
 
 static const char *lastkey;
 
+struct value_buf {
+    char *data;
+    size_t size;
+};
+
+static char *value_buf_set(struct value_buf *buf, const char *value, size_t len) {
+    if (len >= buf->size) {
+        buf->data = pmm_realloc(buf->data, buf->size, len + 1);
+        buf->size = len + 1;
+    }
+    memcpy(buf->data, value, len);
+    buf->data[len] = '\0';
+    return buf->data;
+}
+
 struct conf_tuple config_get_tuple(const char *config, size_t index,
                                    const char *key1, const char *key2) {
-    // Static buffers for return values.
-    // Callers must copy the result if they need persistence across calls.
-    #define CONF_TUPLE_BUF_SIZE 4096
-    static char value1_buf[CONF_TUPLE_BUF_SIZE];
-    static char value2_buf[CONF_TUPLE_BUF_SIZE];
+    // Each call reuses the buffers for return values. Callers must copy the
+    // result if they need persistence across calls.
+    static struct value_buf value1_buf, value2_buf;
 
     struct conf_tuple conf_tuple;
 
@@ -619,25 +632,13 @@ struct conf_tuple config_get_tuple(const char *config, size_t index,
     if (tmp == NULL) {
         return (struct conf_tuple){0};
     }
-    size_t len = strlen(tmp);
-    if (len >= CONF_TUPLE_BUF_SIZE) {
-        len = CONF_TUPLE_BUF_SIZE - 1;
-    }
-    memcpy(value1_buf, tmp, len);
-    value1_buf[len] = '\0';
-    conf_tuple.value1 = value1_buf;
+    conf_tuple.value1 = value_buf_set(&value1_buf, tmp, strlen(tmp));
 
     const char *lk1 = lastkey;
 
     tmp = config_get_value(lk1, 0, key2);
     if (tmp != NULL) {
-        len = strlen(tmp);
-        if (len >= CONF_TUPLE_BUF_SIZE) {
-            len = CONF_TUPLE_BUF_SIZE - 1;
-        }
-        memcpy(value2_buf, tmp, len);
-        value2_buf[len] = '\0';
-        conf_tuple.value2 = value2_buf;
+        conf_tuple.value2 = value_buf_set(&value2_buf, tmp, strlen(tmp));
     } else {
         conf_tuple.value2 = NULL;
     }
@@ -658,10 +659,9 @@ struct conf_tuple config_get_tuple(const char *config, size_t index,
 }
 
 char *config_get_value(const char *config, size_t index, const char *key) {
-    // Static buffer for return values.
-    // Callers must copy the result if they need persistence across calls.
-    #define CONFIG_VALUE_BUF_SIZE 4096
-    static char buf[CONFIG_VALUE_BUF_SIZE];
+    // Each call reuses the buffer for return values. Callers must copy the
+    // result if they need persistence across calls.
+    static struct value_buf buf;
 
     if (!key || !config_ready)
         return NULL;
@@ -690,13 +690,8 @@ char *config_get_value(const char *config, size_t index, const char *key) {
             for (value_len = 0;
                  config[i + value_len] != SEPARATOR && config[i + value_len];
                  value_len++);
-            if (value_len >= CONFIG_VALUE_BUF_SIZE) {
-                value_len = CONFIG_VALUE_BUF_SIZE - 1;
-            }
-            memcpy(buf, config + i, value_len);
-            buf[value_len] = '\0';
             lastkey = config + i;
-            return buf;
+            return value_buf_set(&buf, config + i, value_len);
         }
     }
 

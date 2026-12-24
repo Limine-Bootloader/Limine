@@ -3,7 +3,7 @@ from harness.media import Disk, Fat, HostFile, Part, Tree, ESP_TYPE, BASIC_DATA_
 from harness.ports import ALL_PORTS, UEFI_PORTS
 from harness import media
 from harness.report import unescape
-from cases._common import entry, kernel_file, wait_panic
+from cases._common import boot_kernel, check_report_clean, entry, kernel_file, wait_panic
 
 # The configuration file: where it is found and how it is read. Expectations
 # come from CONFIG.md unless marked [intent].
@@ -197,12 +197,41 @@ def config_aliases(t):
     t.expect_eq(cmdline, 'through the aliases', 'command line')
 
 
+def long_text(length):
+    return ''.join(chr(ord('a') + i % 26) for i in range(length))
+
+
 @check(ports=ALL_PORTS, tags=['config'])
-def config_value_truncation(t):
-    """An option's value is truncated at 4095 characters."""
-    long = ''.join(chr(ord('a') + i % 26) for i in range(5000))
-    cmdline, _ = boot_config(t, kernel_config(long))
-    t.expect_eq(cmdline, long[:4095], 'command line truncated to 4095 characters')
+def config_long_values(t):
+    """An option's value is never truncated: a long command line and the
+    strings of modules, longer and shorter ones in turn, arrive whole."""
+    strings = [long_text(n) for n in (6000, 3, 8000, 4095, 4096)]
+    cmdline = long_text(5003)
+    r, _, _ = boot_kernel(t, cmdline=cmdline,
+                          modules=[(f'/boot/m{i}.bin', b'module', s) for i, s in enumerate(strings)])
+    check_report_clean(t, r)
+    t.expect_eq(unescape(r['cmdline']), cmdline, 'command line')
+    for i, s in enumerate(strings):
+        t.expect_eq(unescape(r[f'module.{i:02d}.string']), s, f'string of {len(s)} characters')
+
+
+@check(ports=ALL_PORTS, tags=['config', 'menu'])
+def config_long_values_after_return(t):
+    """Long values are also whole once a boot that failed after reading some
+    has returned to the menu."""
+    cmdline = long_text(8000)
+    config = ('timeout: no\n' + entry('Fails', path='boot():/boot/missing.elf', cmdline=long_text(5003))
+              + entry('Boots', path='boot():/boot/kernel.elf', cmdline=cmdline))
+    tree = with_kernel(t)
+    tree.add('/boot/limine.conf', config)
+    m = t.boot(t.boot_disk(tree))
+    wait_menu(t, m)
+    m.press('ret')
+    wait_panic(t, m)
+    m.press('ret')
+    wait_menu(t, m)
+    m.press('down', 'ret')
+    t.expect_eq(booted_cmdline(t, m), cmdline, 'command line')
 
 
 @check(ports=ALL_PORTS, tags=['config'])
@@ -377,6 +406,17 @@ def config_default_entry(t):
         cmdline, m = boot_config(t, tree_config(default))
         t.expect_eq(cmdline, want, f'default_entry: {default}')
         m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['config'])
+def config_default_entry_long_path(t):
+    """A default_entry path is followed to its end, however long."""
+    directory, name = long_text(1500), long_text(4000)
+    config = (f'timeout: 0\ndefault_entry: {directory}/{name}2\n' + entry('First', path='boot():/boot/kernel.elf')
+              + f'/{directory}\n' + ''.join('/' + entry(name + n, path='boot():/boot/kernel.elf', cmdline=n)
+                                            for n in ('1', '2')))
+    cmdline, _ = boot_config(t, config)
+    t.expect_eq(cmdline, '2', 'the entry booted')
 
 
 def wait_menu(t, m, timeout=30):

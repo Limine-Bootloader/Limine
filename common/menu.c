@@ -2002,18 +2002,14 @@ noreturn void _menu(bool first_run) {
                     selected_entry--;
                 }
             } else {
-                // Copy the path since find_entry_by_path calls config_get_value
-                // internally (via should_skip_entry), which clobbers the static buffer.
-                char default_entry_path[MENU_PATH_MAX];
-                size_t len = strlen(default_entry);
-                if (len >= sizeof(default_entry_path)) {
-                    len = sizeof(default_entry_path) - 1;
-                }
-                memcpy(default_entry_path, default_entry, len);
-                default_entry_path[len] = '\0';
+                // Copy the path since find_entry_by_path calls
+                // config_get_value internally (via should_skip_entry), which
+                // reuses its buffer.
+                char *default_entry_path = strdup(default_entry);
                 struct menu_entry *found_entry = NULL;
                 size_t found_index = 0;
                 find_entry_by_path(default_entry_path, menu_tree, 0, &found_entry, &found_index, true);
+                pmm_free(default_entry_path, strlen(default_entry_path) + 1);
                 if (found_entry != NULL) {
                     selected_entry = found_index;
                 } else {

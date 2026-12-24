@@ -35,6 +35,7 @@ CASES = [
     ('no such partition', 'boot(9):/boot/m', failed('boot(9):/boot/m')),
     ('no root', 'boot/m', failed('boot/m')),
     ('no path', 'boot():/', failed('boot():/')),
+    ('4096 characters', 'boot():/'.ljust(4096, 'm'), 'uri_resolve: URI too long (max 4095)'),
 ]
 
 
