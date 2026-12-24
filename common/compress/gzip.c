@@ -37,7 +37,6 @@
 #include <compress/gzip.h>
 #include <fs/file.h>
 #include <lib/libc.h>
-#include <lib/misc.h>
 #include <mm/pmm.h>
 
 struct gzip_handle {
@@ -47,6 +46,7 @@ struct gzip_handle {
     size_t scratch_sz;
     uint64_t src_pos; // next byte to pull from source
     uint64_t dec_pos; // current decompressed stream offset
+    bool failed; // the stream does not decompress
 };
 
 // The read callback for pdgzip: pull up to len bytes from the compressed
@@ -78,6 +78,9 @@ static void gz_reset(struct gzip_handle *gh) {
 
 static uint64_t gzip_read(struct file_handle *file, void *buf, uint64_t loc, uint64_t count) {
     struct gzip_handle *gh = file->fd;
+    if (gh->failed) {
+        return 0;
+    }
     // Rewind on backward seeks.
     if (loc < gh->dec_pos) {
         gz_reset(gh);
@@ -90,9 +93,9 @@ static uint64_t gzip_read(struct file_handle *file, void *buf, uint64_t loc, uin
         size_t chunk = gap > sizeof(discard) ? sizeof(discard) : (size_t)gap;
         int64_t n = pdgzip_read(gh->gz, discard, chunk);
         if (n < 0) {
-            panic(false, "gzip: decompression error during seek");
+            gh->failed = true;
         }
-        if (n == 0) {
+        if (n <= 0) {
             return 0;
         }
         gh->dec_pos += (uint64_t)n;
@@ -104,9 +107,9 @@ static uint64_t gzip_read(struct file_handle *file, void *buf, uint64_t loc, uin
         size_t chunk = remaining > 65536 ? 65536 : (size_t)remaining;
         int64_t n = pdgzip_read(gh->gz, dst, chunk);
         if (n < 0) {
-            panic(false, "gzip: decompression error");
+            gh->failed = true;
         }
-        if (n == 0) {
+        if (n <= 0) {
             break;
         }
         dst += n;
@@ -152,4 +155,9 @@ struct file_handle *gzip_open(struct file_handle *compressed) {
     memcpy(ret->pxe_ip, compressed->pxe_ip, 4);
     ret->pxe_port = compressed->pxe_port;
     return ret;
+}
+
+bool gzip_failed(struct file_handle *file) {
+    struct gzip_handle *gh = file->fd;
+    return gh->failed;
 }

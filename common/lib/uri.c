@@ -692,6 +692,17 @@ grew:;
 #endif
     }
 
+    if (gz_compressed && gzip_failed(top)) {
+        if (!optional_resource) {
+            panic(false, "gzip: decompression error");
+        }
+        print("gzip: decompression error in `%#`\n", uri);
+        fclose(top);
+        uri_release_range(buf_addr, buf_cap);
+        pmm_free(raw_path_copy, raw_path_len);
+        return NULL;
+    }
+
     // Finalise the hash check now that every byte has flowed through the filter.
     if (hash_fh != NULL && !hash_check(hash_fh, &hash_ref)
      && !uri_hash_mismatch(&hash_ref, uri)) {

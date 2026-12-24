@@ -449,6 +449,30 @@ def fs_gzip(t):
                 'a hash of the inflated data does not match')
 
 
+@check(ports=ALL_PORTS, tags=['fs', 'hostile'])
+def fs_gzip_damaged(t):
+    """[intent] A module that does not inflate stops the boot: no gzip file at
+    all, one cut short, or one with a wrong CRC. A wallpaper or a font like
+    that is done without."""
+    packed = gzip.compress(bytes(range(256)) * 300, mtime=0)
+    damaged = {'/plain': bytes(range(256)) * 300, '/cut': packed[:len(packed) // 2],
+               '/crc': packed[:-8] + bytes(4) + packed[-4:]}
+    for path, data in damaged.items():
+        tree = kernel_tree(t)
+        tree.add(path, data)
+        t.limine_files(modules_config([(f'$boot():{path}', None)]), tree)
+        m = t.boot(t.boot_disk(tree))
+        t.expect_eq(wait_panic(t, m)[0], 'gzip: decompression error', path)
+        m.stop()
+        tree = kernel_tree(t)
+        tree.add(path, data)
+        t.limine_files(modules_config([], globals_=f'timeout: no\nwallpaper: $boot():{path}\n'
+                                      f'term_font: $boot():{path}\n'), tree)
+        m = t.boot(t.boot_disk(tree))
+        t.wait_text(m, 'ARROWS')
+        m.stop()
+
+
 def uri_media(t):
     """A boot disk with a second partition (and on MBR an extended one with a
     logical partition), an unpartitioned FAT disk, and a data CD."""
