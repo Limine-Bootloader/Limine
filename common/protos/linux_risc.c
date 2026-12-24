@@ -828,7 +828,11 @@ noreturn void linux_load(char *config, char *cmdline) {
     }
 #endif
 
-    p.dtb = get_device_tree_blob(config, 0x1000, true, true);
+    // The 4KiB are for what goes into the tree beside the command line.
+    size_t dtb_room = CHECKED_ADD(
+        strlen(cmdline), 0x1000, panic(true, "linux: Command line too long")
+    );
+    p.dtb = get_device_tree_blob(config, dtb_room, true, true);
 
     prepare_device_tree_blob(&p);
 
