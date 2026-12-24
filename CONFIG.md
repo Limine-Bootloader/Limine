@@ -70,7 +70,8 @@ entry's title.
 *Options* are simple `option_name: string...` style "assignments".
 The string can have spaces and other special characters, without requiring
 quotations. New lines are delimiters. Option names are not case sensitive.
-An option's value is truncated at 4095 characters.
+An option's value is never truncated. A [path](#paths) may be at most 4095
+characters long, and an entry longer than that cannot be edited in the menu.
 
 Some *options* are part of an entry (*local*), some other options are *global*.
 *Global options* must come before the first *menu entry*. Any that come after
