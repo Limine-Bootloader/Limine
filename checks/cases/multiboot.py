@@ -38,15 +38,15 @@ def elf_sections(data):
 
 
 def boot_mb1(t, kernel, cmdline='mb1 command line', modules=(), extra='', protocol='multiboot1',
-             disk_kwargs=None, **machine):
+             globals_='timeout: 0\n', disk_kwargs=None, **machine):
     tree = Tree()
     tree.add('/boot/kernel', kernel)
     mods = []
     for path, data, string in modules:
         tree.add(path, data)
         mods.append((f'boot():{path}', string))
-    config = 'timeout: 0\n' + entry('MB1', protocol=protocol, path='boot():/boot/kernel', cmdline=cmdline,
-                                    modules=mods, extra=extra)
+    config = globals_ + entry('MB1', protocol=protocol, path='boot():/boot/kernel', cmdline=cmdline,
+                              modules=mods, extra=extra)
     t.limine_files(config, tree)
     return t.boot(t.boot_disk(tree, **(disk_kwargs or {})), **machine)
 
@@ -687,16 +687,20 @@ def mb2_no_video_request(t):
 
 @check(ports=X86_PORTS, tags=['multiboot2'])
 def mb2_efi_boot_services(t):
-    """[intent] Limine always terminates boot services: an optional EFI boot
-    services tag is passed over, a required one refused."""
-    m = boot_mb2(t, HostFile(mb2_kernel(t, 'efibs')))
-    r = mb2_report(t, m)
-    check_mb2_machine_state(t, r)
-    m.stop()
-    m = boot_mb2(t, HostFile(mb2_kernel(t, 'efibsreq')))
-    msg, _ = wait_panic(t, m)
-    t.expect_eq(msg, 'multiboot2: EFI_BS tag is required but not supported', 'required EFI boot services tag')
-    m.stop()
+    """[intent] Limine always terminates boot services: on UEFI an optional EFI
+    boot services tag is passed over with a warning, and a required one
+    refused; BIOS has none, so both are passed over without a word [user]."""
+    for variant in ('efibs', 'efibsreq'):
+        m = boot_mb2(t, HostFile(mb2_kernel(t, variant)), globals_='timeout: 0\nserial: yes\n')
+        if t.port.is_uefi and variant == 'efibsreq':
+            msg, _ = wait_panic(t, m)
+            t.expect_eq(msg, 'multiboot2: EFI_BS tag is required but not supported', 'required EFI boot services tag')
+        else:
+            check_mb2_machine_state(t, mb2_report(t, m))
+            text = t.serial_plain(m)
+            t.check('multiboot2: Loading executable' in text, f'{variant}: messages on the serial line')
+            t.expect_eq('EFI_BS' in text, t.port.is_uefi, f'{variant}: a warning')
+        m.stop()
     # The EFI entry address tags mean nothing without boot services kept, so
     # even required ones are passed over.
     data = bytearray(open(mb2_kernel(t, 'efibs'), 'rb').read())
