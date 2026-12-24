@@ -111,6 +111,15 @@ static struct iso9660_contexts_node *contexts = NULL;
 // Maximum directory size to prevent memory exhaustion (64MB)
 #define ISO9660_MAX_DIR_SIZE (64 * 1024 * 1024)
 
+// ECMA-119 6th edition, 7.8.1.4, has the length count whole sectors, as the
+// arithmetic that skips to the next sector needs, but not all writers do.
+static uint32_t iso9660_dir_size(uint32_t length) {
+    if (length > ISO9660_MAX_DIR_SIZE) {
+        return 0;
+    }
+    return ALIGN_UP(length, ISO9660_SECTOR_SIZE, return 0);
+}
+
 // The dispatcher tries each filesystem in turn, so failing to find a primary
 // volume descriptor just means this is not the one.
 static bool iso9660_find_PVD(struct iso9660_primary_volume *desc, struct volume *vol) {
@@ -176,12 +185,8 @@ static bool iso9660_cache_root(struct volume *vol,
         return false;
     }
 
-    *root_size = pv.root.extent_size.little;
-
-    // Validate root directory size to prevent memory exhaustion, and require
-    // sector alignment so directory-traversal sector-skip arithmetic is sound.
-    if (*root_size == 0 || *root_size > ISO9660_MAX_DIR_SIZE
-     || *root_size % ISO9660_SECTOR_SIZE != 0) {
+    *root_size = iso9660_dir_size(pv.root.extent_size.little);
+    if (*root_size == 0) {
         return false;
     }
 
@@ -679,16 +684,12 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
             pmm_free(current, current_size);
         }
 
-        // Validate directory size to prevent memory exhaustion, and require
-        // sector alignment so directory-traversal sector-skip arithmetic is
-        // sound.
-        if (next_size == 0 || next_size > ISO9660_MAX_DIR_SIZE
-         || next_size % ISO9660_SECTOR_SIZE != 0) {
+        current_size = iso9660_dir_size(next_size);
+        if (current_size == 0) {
             pmm_free(ret, sizeof(struct iso9660_file_handle));
             return NULL;
         }
 
-        current_size = next_size;
         current = ext_mem_alloc(current_size);
 
         first = false;
