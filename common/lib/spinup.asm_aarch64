@@ -112,8 +112,8 @@ enter_in_el2:
     msr spsel, #0
     mov sp, x1
 
-    // UEFI identity maps this code. Clean it to the PoC before fetching
-    // it with the MMU off and hence different cacheability attributes.
+    // UEFI identity maps this code. Clean it to the PoC before fetching it
+    // with the MMU off and hence different cacheability attributes.
     mrs x8, ctr_el0
     ubfx x8, x8, #16, #4
     mov x9, #4
@@ -128,9 +128,9 @@ enter_in_el2:
     cmp x10, x11
     b.lo .Lclean_line
 
-    // E2H changes the layout of TCR_EL2. The firmware's PS no longer
-    // sets the physical address size, so even the next fetch can fault
-    // if the code or a translation table is above 4 GiB.
+    // E2H changes the layout of TCR_EL2. The firmware's PS no longer sets the
+    // physical address size, so even the next fetch can fault if the code or a
+    // translation table is above 4 GiB.
     ldr x8, =0x488000002 // E2H + TGE + RW + SWIO
     mrs x9, sctlr_el2
     bic x9, x9, #1
@@ -142,8 +142,8 @@ enter_in_el2:
     msr hcr_el2, x8
     isb
 
-    // VHE now redirects the EL1 register names to EL2. Install both
-    // tables before re-enabling translation.
+    // VHE now redirects the EL1 register names to EL2. Install both tables
+    // before re-enabling translation.
     adr x8, .Lel2_high
     add x8, x8, x7
     msr vbar_el1, x8
@@ -153,9 +153,9 @@ enter_in_el2:
     msr tcr_el1, x4
     isb
 
-    // VMALLE1 reaches EL2&0 only with E2H and TGE set. ALLE2 also
-    // retires translations that cached the old value of E2H. Discard
-    // instruction cache aliases before fetching through the new map.
+    // VMALLE1 reaches EL2&0 only with E2H and TGE set. ALLE2 also retires
+    // translations that cached the old value of E2H. Discard instruction cache
+    // aliases before fetching through the new map.
     tlbi vmalle1
     tlbi alle2
     ic iallu

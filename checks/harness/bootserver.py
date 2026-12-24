@@ -48,7 +48,7 @@ def dhcp_options(data):
 
 class BootServer:
     """Serves root over TFTP and offers bootfile to whoever asks over DHCP,
-    with its size in the Boot File Size option (RFC 2132, 9.5) if told to, and
+    with its size in the Boot File Size option (RFC 2132, 3.15) if told to, and
     itself as the next server unless told not to. requests lists the (file
     name, options) of each read request."""
 

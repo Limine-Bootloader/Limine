@@ -1463,8 +1463,8 @@ skip_line:
     return max_entries;
 }
 
-static no_unwind struct memmap_entry *rewound_memmap = NULL;
-static no_unwind size_t rewound_memmap_entries = 0;
+no_unwind static struct memmap_entry *rewound_memmap = NULL;
+no_unwind static size_t rewound_memmap_entries = 0;
 static no_unwind uint8_t *rewound_data;
 #if defined(BIOS)
 static no_unwind uint8_t *rewound_s2_data;
