@@ -31,6 +31,7 @@
 #ifndef COMPRESS__GZIP_H
 #define COMPRESS__GZIP_H
 
+#include <stdbool.h>
 #include <fs/file.h>
 
 // Wrap a gzip-compressed file handle in a decompressing layer.
@@ -47,5 +48,8 @@
 // Supports very fast sequential reads and random-access reads (with an
 // implicit rewind + skip penalty inherent to the gzip format).
 struct file_handle *gzip_open(struct file_handle *compressed);
+
+// Whether a handle from gzip_open() ended early, as its data is not valid.
+bool gzip_failed(struct file_handle *file);
 
 #endif
