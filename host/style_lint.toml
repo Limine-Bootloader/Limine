@@ -1,0 +1,14 @@
+[project]
+name = "limine"
+standards = ["c99"]
+
+[files]
+include = ["*.c"]
+
+[build]
+flags = ["-D_FILE_OFFSET_BITS=64"]
+
+[[exception]]
+file = "limine.c"
+rule = "include.source-dir"
+reason = "The host tool is one file, beside its makefile."

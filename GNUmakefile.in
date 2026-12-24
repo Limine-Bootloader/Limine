@@ -243,6 +243,24 @@ edk2-ovmf-bins: edk2-ovmf-bins.tar.gz
 	rm -rf edk2-ovmf-bins
 	gunzip < edk2-ovmf-bins.tar.gz | tar -xf -
 
+# The style guides and their linter, at the commit the code is held to.
+override STYLE_COMMIT := 2d924c93c33bd830ad04ee0b9a2f0b95c68c6b7f
+
+# The revision that the work tree is compared with.
+LINT_SINCE = origin/trunk
+
+# Each style_lint.toml describes the part of the tree that it is in.
+.PHONY: lint
+lint:
+	test -d style || git clone https://github.com/Mintsuki/style.git style
+	cd style && { git cat-file -e $(STYLE_COMMIT) 2>/dev/null || git fetch; } && git checkout -q $(STYLE_COMMIT)
+	style="$$(pwd -P)/style" && cd '$(call SHESCAPE,$(SRCDIR))' && failed=false && \
+		for config in $$(git ls-files 'style_lint.toml' '*/style_lint.toml'); do \
+			echo "$$config:" && \
+			PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$$style" $(PYTHON3) -m style_lint --config "$$config" --changed-since '$(call SHESCAPE,$(LINT_SINCE))' || failed=true; \
+		done && \
+		! $$failed
+
 .PHONY: install
 install: all
 	$(INSTALL) -d '$(call SHESCAPE,$(DESTDIR)$(docdir))'
@@ -467,7 +485,7 @@ dist:
 # the source of the page too, and stays.
 .PHONY: distclean
 distclean: clean
-	rm -rf .cache compile_commands.json edk2-ovmf-bins edk2-ovmf-bins.tar.gz config.log config.status GNUmakefile config.h man/man1/limine.1
+	rm -rf .cache compile_commands.json edk2-ovmf-bins edk2-ovmf-bins.tar.gz style config.log config.status GNUmakefile config.h man/man1/limine.1
 	rmdir -p man/man1 2>/dev/null || :
 
 # Out of tree, make dist leaves its archives in the build directory.
