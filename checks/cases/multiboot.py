@@ -383,8 +383,6 @@ def mb1_errors(t):
         (patched(base, fields, None, None, KERNEL_BASE - 1), 'multiboot1: Load end address less than load address'),
         (patched(base, fields, None, None, KERNEL_BASE + 0x100, KERNEL_BASE + 0x80),
          'multiboot1: Illegal bss end address'),
-        (patched(base, fields, None, None, KERNEL_BASE + len(base) + 4),
-         'multiboot1: load_src + load_size exceeds kernel file size'),
         (patched(base, fields, None, None, None, None, KERNEL_BASE + len(base) + 0x1000),
          'multiboot1: Entry point is outside the executable'),
         (patched(base, fields, 0xf0000000 + hdr, 0xf0000000, 0, 0, 0xf0000000),
@@ -786,8 +784,6 @@ def mb2_errors(t):
         (patched(base, addr + 8, None, None, KERNEL_BASE - 1), 'multiboot2: Load end address less than load address'),
         (patched(base, addr + 8, None, None, KERNEL_BASE + 0x100, KERNEL_BASE + 0x80),
          'multiboot2: Illegal bss end address'),
-        (patched(base, addr + 8, None, None, KERNEL_BASE + len(base) + 8),
-         'multiboot2: load_src + load_size exceeds kernel file size'),
         # The entry address tag made an optional one Limine does not know.
         (patched(base, entry_tag, 0x18000), 'multiboot2: Using address tag but entry address tag missing'),
         (patched(base, entry_tag + 8, KERNEL_BASE + len(base) + 0x1000),
@@ -809,6 +805,28 @@ def mb2_errors(t):
         msg, _ = wait_panic(t, m)
         t.expect_eq(msg, message, message)
         m.stop()
+
+
+@check(ports=X86_PORTS, tags=['multiboot1', 'multiboot2'])
+def mb_load_end_past_file(t):
+    """[user] A flat image whose load_end_addr lies past the last byte of its
+    file, at the end of a page or of the bss, is loaded with zeroes for what
+    the file does not hold."""
+    for protocol, kernel, header, field, boot, report in (
+            ('multiboot1', mb1_kernel, struct.pack('<I', 0x1badb002), 20, boot_mb1, mb1_report),
+            ('multiboot2', mb2_kernel, struct.pack('<HHI', 2, 0, 24), 16, boot_mb2, mb2_report)):
+        image = read(kernel(t, 'aout', 'kernel.bin'))
+        at = image.index(header) + field
+        _, bss_end = kernel_range(kernel(t, 'aout'))
+        page_end = ((KERNEL_BASE + len(image)) | 0xfff) + 1
+        t.require(page_end < bss_end, f'{protocol}: the bss reaches past the page that the file ends in')
+        for ends in ((page_end, bss_end), (bss_end, 0)):
+            # Limine's copy of it follows the file in memory, for what reads
+            # past the file to come upon.
+            m = boot(t, patched(image, at, *ends), cmdline='x' * 32768)
+            r = report(t, m)
+            t.expect_eq(h(r, 'bss.zero'), 1, f'{protocol}: load and bss end {ends[0]:#x}, {ends[1]:#x}: bss zeroed')
+            m.stop()
 
 
 @check(ports=['bios'], tags=['multiboot1', 'multiboot2', 'memory'])
