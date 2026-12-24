@@ -1,0 +1,43 @@
+[project]
+name = "limine"
+standards = ["gnu11"]
+
+[files]
+include = ["**/*.c", "**/*.h"]
+
+[build]
+flags = ["-I", "stubs"]
+
+[[exception]]
+file = "**"
+rule = "include.source-dir"
+reason = "Each simulation is one file, beside the stubs of Limine's headers."
+
+[[exception]]
+file = "i8042.c"
+rule = "build.error"
+match = "mouse_i8042.h"
+reason = "The check that builds the file makes the header of common/drivers/mouse.c."
+
+[[exception]]
+file = "i8042.c"
+rule = "include.order"
+match = "mouse_i8042.h"
+reason = "The code under test needs what comes before it."
+
+[[exception]]
+file = "i8042.c"
+rule = "name.case"
+match = "no_unwind"
+reason = "Limine's own name for the attribute, which the code under test uses."
+
+[[exception]]
+file = "blockdev.h"
+rule = "name.*"
+match = "#define "
+reason = "The macros stand in for the standard functions, whose names they keep."
+
+[[exception]]
+files = ["blockdev.h", "i8042.c"]
+rule = "comment.blank-after"
+reason = "The comment is the file's overview."

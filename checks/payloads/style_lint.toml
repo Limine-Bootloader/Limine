@@ -1,0 +1,27 @@
+[project]
+name = "limine"
+standards = ["gnu11"]
+freestanding = true
+umbrella_headers = ["efi.h"]
+entry_points = ["efi_main"]
+
+[files]
+include = ["**/*.c", "**/*.h"]
+
+[build]
+flags = [
+    "-ffreestanding", "-nostdinc", "-isystem", "../../freestanding-c-hdrs/include", "-I", "../../picoefi/include",
+    "-I", "../../limine-protocol/include"
+]
+targets = [
+    "x86_64-unknown-none-elf",
+    "i686-unknown-none-elf",
+    "aarch64-unknown-none-elf",
+    "riscv64-unknown-none-elf",
+    "loongarch64-unknown-none-elf"
+]
+
+[[exception]]
+file = "**"
+rule = "include.source-dir"
+reason = "Each program that the checks boot has a directory of its own."

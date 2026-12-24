@@ -1,0 +1,88 @@
+[project]
+name = "limine"
+standards = ["gnu11"]
+freestanding = true
+umbrella_headers = ["efi.h"]
+entry_points = ["efi_main", "stage3_common"]
+
+[files]
+include = ["common/**/*.c", "common/**/*.h", "common/**/*.asm_*", "*.md", "ChangeLog"]
+# Fetched files, and nasm's sources.
+exclude = [
+    "common/compress/pdgzip.*", "common/freestanding-lgrt.s2.c", "common/lib/stb_image.h",
+    "common/**/*.asm_bios_ia32", "common/**/*.asm_ia32", "common/**/*.asm_x86", "common/**/*.asm_x86_64",
+    "common/**/*.asm_uefi_ia32", "common/**/*.asm_uefi_x86_64", "3RDPARTY.md"
+]
+assembly = ["common/**/*.asm_*", "common/lib/macros.*_asm.h"]
+
+[build]
+flags = [
+    "-ffreestanding", "-nostdinc", "-fshort-wchar", "-include", "common/hidden.h", "-I", "picoefi/include",
+    "-I", "common", "-I", "common/libc-compat", "-I", "limine-protocol/include", "-I", "flanterm/src",
+    "-I", "libfdt/src", "-isystem", "freestanding-c-hdrs/include", "-DCOM_OUTPUT=false", "-DE9_OUTPUT=false",
+    "-DFLANTERM_IN_FLANTERM", "-DUEFI"
+]
+targets = [
+    "x86_64-unknown-none-elf",
+    { target = "i686-unknown-none-elf", flags = ["-UUEFI", "-DBIOS"] },
+    "i686-unknown-none-elf",
+    "aarch64-unknown-none-elf",
+    "riscv64-unknown-none-elf",
+    "loongarch64-unknown-none-elf"
+]
+
+[[build.file]]
+paths = ["common/**/*.asm_aarch64", "common/**/*.asm_uefi_aarch64", "common/lib/macros.aarch64_asm.h"]
+clang_flags = ["--target=aarch64-unknown-none-elf"]
+
+[[build.file]]
+paths = ["common/**/*.asm_riscv64", "common/**/*.asm_uefi_riscv64"]
+clang_flags = ["--target=riscv64-unknown-none-elf", "-march=rv64imac_zicsr_zifencei", "-mabi=lp64"]
+
+[[build.file]]
+paths = ["common/**/*.asm_loongarch64", "common/**/*.asm_uefi_loongarch64"]
+clang_flags = ["--target=loongarch64-unknown-none-elf", "-mabi=lp64s", "-msoft-float"]
+
+[[exception]]
+file = "common/**"
+rule = "include.source-dir"
+reason = "The bootloader's sources and headers are in common/."
+
+[[exception]]
+files = ["common/**/*.s2.c", "common/**/*.s3.c"]
+rule = "name.file"
+reason = "The .s2 and .s3 tell which stage of the BIOS bootloader takes the file in."
+
+[[exception]]
+files = ["common/**/*.asm_*", "common/lib/macros.*_asm.h"]
+rule = "asmfile.extension"
+reason = "The extension tells the architecture that the file is for, and the makefiles go by it."
+
+[[exception]]
+file = "common/lib/config.c"
+rule = "name.file-prefix"
+match = "init_config"
+reason = "The name is older than the rule."
+
+[[exception]]
+files = ["common/mm/pmm.h", "common/mm/pmm.s2.c"]
+rule = "name.file-prefix"
+match = "init_memmap"
+reason = "The name is older than the rule."
+
+[[exception]]
+file = "common/**"
+rule = "type.address"
+match = "rm_"
+reason = "The segments and offsets of real mode are 16 bits wide."
+
+[[exception]]
+file = "common/sys/cpu_riscv.c"
+rule = "comment.short"
+match = "`g` is shorthand"
+reason = "The sentence starts with the name of an extension, which keeps its case."
+
+[[exception]]
+file = "common/compress/gzip.c"
+rule = "comment.blank-after"
+reason = "The comment is the file's overview."

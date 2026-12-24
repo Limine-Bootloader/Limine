@@ -1,0 +1,11 @@
+[project]
+name = "limine"
+standards = ["c99"]
+
+[files]
+include = ["*.c"]
+
+[[exception]]
+file = "*.c"
+rule = "include.source-dir"
+reason = "The tools that the build runs are one file each."
