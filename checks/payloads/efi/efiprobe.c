@@ -1606,6 +1606,27 @@ static void cmd_freelog(void) {
     out("K freelog=0\n");
 }
 
+static efi_text_reset real_conout_reset;
+
+EFI_API static efi_status logging_conout_reset(
+    struct efi_simple_text_output_protocol *this,
+    bool extended
+) {
+    out(
+        "\n"
+        "K conout_reset=%u\n",
+        (uint64_t)extended
+    );
+    return real_conout_reset(this, extended);
+}
+
+// ConOut's Reset() reporting each call as conout_reset=EXTENDED: resetlog.
+static void cmd_resetlog(void) {
+    real_conout_reset = st->con_out->reset;
+    st->con_out->reset = logging_conout_reset;
+    out("K resetlog=0\n");
+}
+
 static efi_status EFI_API strict_free_pages(efi_physical_address memory, size_t pages) {
     static uint8_t map[0x20000];
     size_t size = sizeof(map), key, desc_size;
@@ -2439,6 +2460,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_loadimagefail(tok + 14);
         } else if (sprefix(tok, "freelog")) {
             cmd_freelog();
+        } else if (sprefix(tok, "resetlog")) {
+            cmd_resetlog();
         } else if (sprefix(tok, "nolow")) {
             // The next chain: loads its image above 4GiB.
             nolow = true;

@@ -535,7 +535,7 @@ void term_fallback(void) {
 #if defined(UEFI)
     if (!efi_boot_services_exited) {
         if (prev_backend != FALLBACK && prev_backend != _NOT_READY) {
-            gST->con_out->reset(gST->con_out, true);
+            gST->con_out->reset(gST->con_out, false);
         }
 #endif
 
