@@ -77,6 +77,19 @@ def full_conformance(t):
     t.expect_eq(report['flanterm.0.font_hash'], fnv1a(builtin_font()), 'builtin font data')
 
 
+@check(ports=ALL_PORTS, tags=['limine-protocol'])
+def flanterm_font(t):
+    """A font from the config is handed on whole. Its file holds a byte a row
+    whatever its width, so the width reported is 8, which gives the size of
+    the data, and the other columns are spacing [intent]."""
+    font = bytes((c * 7 + y) & 0xff for c in range(256) for y in range(14))
+    report, _, _ = boot_kernel(t, config_globals='timeout: 0\nterm_font: boot():/boot/font.bin\n'
+                                                 'term_font_size: 9x14\n', files={'/boot/font.bin': font})
+    check_report_clean(t, report)
+    t.expect_eq(report['flanterm.0.font'], '8x14 spacing=2 scale=1x1 margin=0 rotation=0', 'font geometry')
+    t.expect_eq(report['flanterm.0.font_hash'], fnv1a(font), 'font data')
+
+
 # QEMU's RISC-V virt firmware keeps time with a virtual clock that ignores the
 # RTC, so the firmware's GetTime is what Limine must agree with there.
 @check(ports=[p for p in ALL_PORTS if p != 'uefi-riscv64'], tags=['limine-protocol'])

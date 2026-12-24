@@ -75,17 +75,37 @@ def gterm_font_scale(t):
 
 @check(ports=ALL_PORTS, tags=['gterm'])
 def gterm_font_file(t):
-    """term_font loads a font, of term_font_size if given; a width other
-    than 8, a size without term_font, a missing file, or one too short for
-    the size leaves the built-in font."""
+    """term_font loads a font, of term_font_size if given; a size without
+    term_font, a missing file, or one too short for the size leaves the
+    built-in font."""
     files = {'/boot/f8.bin': font8(), '/boot/shifted.bin': font_shifted()}
     for options, font in (('term_font: boot():/boot/shifted.bin\n', Font(data=font_shifted())),
                           ('term_font: boot():/boot/f8.bin\nterm_font_size: 8x8\n', Font(data=font8(), height=8)),
-                          ('term_font: boot():/boot/f8.bin\nterm_font_size: 9x8\n', Font()),
                           ('term_font_size: 8x8\n', Font()),
                           ('term_font: boot():/boot/missing.bin\n', Font()),
                           ('term_font: boot():/boot/f8.bin\n', Font())):
         m = boot_menu(t, menu(options), files=files)
+        t.wait_text(m, 'ARROWS', font=font)
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['gterm'])
+def gterm_font_width(t):
+    """The file of a font of any width holds a byte a row, all 8 dots of
+    which are drawn, so the width adds to term_font_spacing or takes from it.
+    Where fewer than 0 or more than 8 dots are left between glyphs, the
+    built-in font is used."""
+    data = font_shifted()
+    for options, font in (('9x16', Font(data=data, spacing=2)),
+                          ('9x16\nterm_font_spacing: 0', Font(data=data, spacing=1)),
+                          ('7x16', Font(data=data, spacing=0)),
+                          ('15x16', Font(data=data, spacing=8)),
+                          ('1x16\nterm_font_spacing: 8', Font(data=data, spacing=1)),
+                          ('6x16', Font()),
+                          ('16x16', Font()),
+                          ('9x16\nterm_font_spacing: 8', Font(spacing=8))):
+        m = boot_menu(t, menu(f'term_font: boot():/boot/font.bin\nterm_font_size: {options}\n'),
+                      files={'/boot/font.bin': data})
         t.wait_text(m, 'ARROWS', font=font)
         m.stop()
 

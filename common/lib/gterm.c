@@ -277,6 +277,9 @@ static const uint8_t builtin_font[] = {
 };
 
 #define FONT_MAX 16384
+// 640 is the narrowest framebuffer the fallback chain picks and menu.c wants
+// 40 columns, so a glyph has 16 dots and the font is 8 of them.
+#define FONT_SPACING_MAX 8
 
 static struct image *background;
 
@@ -669,24 +672,42 @@ static void gterm_parse_config(char *config, struct gterm_config *cfg) {
     cfg->font = ext_mem_alloc(FONT_MAX);
     memcpy(cfg->font, builtin_font, 4096);
 
-    size_t tmp_font_width, tmp_font_height;
+    cfg->font_spacing = 1;
+    char *font_spacing_str = config_get_value(config, 0, "TERM_FONT_SPACING");
+    if (font_spacing_str != NULL) {
+        const char *last;
+        uint64_t spacing = strtoui(font_spacing_str, &last, 10);
+        if (font_spacing_str != last && *last == 0 && spacing <= FONT_SPACING_MAX) {
+            cfg->font_spacing = spacing;
+        }
+    }
+
+    size_t tmp_font_height = cfg->font_height;
+    size_t tmp_font_spacing = cfg->font_spacing;
 
     char *menu_font_size = config_get_value(config, 0, "TERM_FONT_SIZE");
     if (menu_font_size != NULL) {
+        size_t tmp_font_width;
         if (!parse_resolution(&tmp_font_width, &tmp_font_height, NULL, menu_font_size)) {
             print("Could not parse TERM_FONT_SIZE. Using default font.\n");
             goto config_no_load_font;
         }
 
-        if (tmp_font_width != 8) {
-            print("Font width must be 8, got %U. Using default font.\n", (uint64_t)tmp_font_width);
+        // A row is always a byte in the file and 8 dots in the terminal, so
+        // any other width is a matter of spacing.
+        tmp_font_spacing = tmp_font_width + cfg->font_spacing - 8;
+        if (tmp_font_spacing > FONT_SPACING_MAX) {
+            print(
+                "Font width and spacing must add up to 8 to %u, got %U and %U. "
+                "Using default font.\n",
+                8 + FONT_SPACING_MAX, (uint64_t)tmp_font_width, (uint64_t)cfg->font_spacing
+            );
             goto config_no_load_font;
         }
 
-        size_t tmp_font_size = CHECKED_MUL(tmp_font_width, tmp_font_height,
-            goto config_no_load_font);
-        tmp_font_size = CHECKED_MUL(tmp_font_size, FLANTERM_FB_FONT_GLYPHS,
-            goto config_no_load_font) / 8;
+        size_t tmp_font_size = CHECKED_MUL(
+            tmp_font_height, FLANTERM_FB_FONT_GLYPHS, goto config_no_load_font
+        );
 
         if (tmp_font_size > FONT_MAX) {
             print("Font would be too large (%U bytes, %u bytes allowed). Not loading.\n", (uint64_t)tmp_font_size, FONT_MAX);
@@ -718,27 +739,13 @@ static void gterm_parse_config(char *config, struct gterm_config *cfg) {
                 goto config_no_load_font;
             }
             fread(f, cfg->font, 0, cfg->font_size);
-            if (menu_font_size != NULL) {
-                cfg->font_width = tmp_font_width;
-                cfg->font_height = tmp_font_height;
-            }
+            cfg->font_height = tmp_font_height;
+            cfg->font_spacing = tmp_font_spacing;
             fclose(f);
         }
     }
 
-config_no_load_font:;
-    cfg->font_spacing = 1;
-    char *font_spacing_str = config_get_value(config, 0, "TERM_FONT_SPACING");
-    if (font_spacing_str != NULL) {
-        // 640 is the narrowest framebuffer the fallback chain picks and menu.c
-        // wants 40 columns, so a glyph has 16 dots and the font is 8 of them.
-        const char *last;
-        uint64_t spacing = strtoui(font_spacing_str, &last, 10);
-        if (font_spacing_str != last && *last == 0 && spacing <= 8) {
-            cfg->font_spacing = spacing;
-        }
-    }
-
+config_no_load_font:
     cfg->font_scale_x = 1;
     cfg->font_scale_y = 1;
     cfg->font_scale_is_default = true;

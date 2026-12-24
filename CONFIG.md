@@ -216,13 +216,14 @@ These are ignored if using text mode.
   whole glyph by default; see `term_font_size`). See e.g. the
   [VGA text mode font](https://github.com/viler-int10h/vga-text-mode-fonts)
   collection for fonts.
-* `term_font_size` - The size of each glyph of the font in dots, which must
-  correspond to the font file, or display will be garbled or loading issues
-  will occur. All fonts are assumed to be of width 8, so the first value of
-  the pair (AKA the `8` in `8x16`) must be `8`; any other width is refused and
-  the default font is used in place of `term_font`. To set horizontal spacing
-  between glyphs on screen, see `term_font_spacing`. Defaults to `8x16`.
-  Ignored if `term_font` not set or if the font fails to load.
+* `term_font_size` - The size of the font in dots, which must correspond to the
+  font file or the display will be garbled. Note that glyphs are always one
+  byte wide, and columns over 8 are empty, except that the box drawing
+  characters `0xc0` to `0xdf` repeat their 8th there. Many fonts may be used in
+  both 8- and 9-dot wide variants. The width plus `term_font_spacing` must be
+  between 8 and 16, and the height at most 64; any other size is refused and
+  the default font is used in place of `term_font`. Defaults to `8x16`. Ignored
+  if `term_font` not set or if the font fails to load.
 * `term_font_scale` - Scaling for the font in the x and y directions. `2x2`
   would display the font in double size, which is useful on high-DPI displays
   at native resolution. `2x1` only makes the font twice as wide, similar to the
@@ -232,9 +233,9 @@ These are ignored if using text mode.
   follows the resolution: `1x1` below 2560x1440, `2x2` from there, and `4x4`
   from 5120x2880.
 * `term_font_spacing` - Horizontal spacing, in pixels, between glyphs on
-  screen. Also applies to the built-in Limine font. Defaults to 1. 0 is
-  allowed; a value above 8, or one that is not a number, is treated as if the
-  option were unset.
+  screen. It adds to the width given in `term_font_size`, and also applies to
+  the built-in Limine font. Defaults to 1. 0 is allowed; a value above 8, or
+  one that is not a number, is treated as if the option were unset.
 * `term_palette` - Specifies the colour palette used by the terminal (RRGGBB).
   It is a `;` separated array of 8 colours: black, red, green, brown, blue,
   magenta, cyan, and grey. Ignored if not using a graphical terminal.
