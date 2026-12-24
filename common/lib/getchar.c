@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include <limits.h>
 #include <lib/getchar.h>
-#include <lib/libc.h>
 #include <lib/misc.h>
 #include <lib/term.h>
 #include <lib/print.h>
@@ -484,8 +483,8 @@ static void add_input_handle(
 static size_t collect_input_sources(struct input_source *sources) {
     size_t count = 0;
 
-    // Give ConIn the first chance to drain its devices. Some firmware
-    // leaves a working keyboard detached from the console altogether.
+    // Give ConIn the first chance to drain its devices. Some firmware leaves a
+    // working keyboard detached from the console altogether.
     if (gST->console_in_handle != NULL) {
         add_input_handle(sources, &count, gST->console_in_handle, &exproto_guid);
         add_input_handle(sources, &count, gST->console_in_handle, &sproto_guid);
@@ -546,8 +545,8 @@ static efi_status read_key(const struct input_source *src, struct efi_key_data *
     return status;
 }
 
-// WaitForEvent consumes the signal. Try every reader sharing it before
-// waiting again, including SimpleTextInput on the same handle.
+// WaitForEvent consumes the signal. Try every reader sharing it before waiting
+// again, including SimpleTextInput on the same handle.
 static struct input_source *read_input_event(
     struct input_source *sources,
     size_t source_count,
@@ -631,8 +630,8 @@ static int input_sequence(bool ss3, const struct input_source *src) {
     }
 }
 
-// If the timer or WaitForEvent fails, keep accepting input and bound
-// the wait even when no events fire.
+// If the timer or WaitForEvent fails, keep accepting input and bound the wait
+// even when no events fire.
 static size_t poll_input_events(
     const efi_event *events,
     size_t count,
@@ -666,8 +665,8 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
     bool poll = timer == NULL;
     int ret = 0;
 
-    // Check the original timer on retries too. A stream of ignored keys
-    // can otherwise keep winning over it in WaitForEvent.
+    // Check the original timer on retries too. A stream of ignored keys can
+    // otherwise keep winning over it in WaitForEvent.
     do {
         efi_event events[MAX_INPUT_SOURCES + 1 + MAX_MOUSE_EVENTS];
         size_t timer_idx = prepare_input_events(sources, source_count, events);
@@ -786,4 +785,4 @@ int pit_sleep_ms_and_quit_on_input(uint64_t milliseconds) {
 int pit_sleep_and_quit_on_keypress(int seconds) {
     return pit_sleep_ms_and_quit_on_keypress((uint64_t)seconds * 1000);
 }
-#endif // defined(UEFI)
+#endif

@@ -13,8 +13,8 @@
 ;     reset came right before it. With MAX_SECTORS, those of more sectors than
 ;     that fail even so.
 ;   KEYBOARD_OFF: the keyboard interface is left disabled.
-;   LOWERED: 40:13h is lowered to the size that the check puts at offset 438, by
-;     an option ROM that is done with the memory.
+;   LOWERED: 40:13h is lowered to the size that the check puts at offset 438,
+;     by an option ROM that is done with the memory.
 ;   LOWER_HALVES: INT 13h destroys the upper halves of the 32-bit registers.
 ;   ODD_PITCH: the rows of VBE modes are 2 bytes longer, or 32 at 24 bits per
 ;     pixel, and so no longer a whole number of pixels.

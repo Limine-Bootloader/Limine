@@ -224,8 +224,8 @@ def fs_fat32_active_fat(t):
 def fs_fat32_few_clusters(t):
     """A volume laid out as FAT32, BPB_FATSz16 being 0, is read as that though
     it has fewer clusters than the type takes (Microsoft FAT Specification of
-    30 August 2005, section 3.5), as mkfs.fat -F 32 makes small ones and Linux
-    and GRUB read them [user]."""
+    30 August 2005, section 3.5), so that small volumes made as FAT32 can be
+    read [user]."""
     from cases.partitions import boot_with_data_disks, check_modules
     data = b'on a small FAT32 volume\n' * 100
     disk = Disk('gpt', 32, parts=[Part(size_mb=16, fs=Fat(32, label='FEW32', files={'/m.bin': data},

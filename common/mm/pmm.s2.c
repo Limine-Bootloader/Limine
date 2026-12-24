@@ -63,7 +63,8 @@ static void reserve_rom_memory(uint64_t loader_top, bool booted_from_pxe) {
             rom_memory_length = piece_top - piece_base;
         }
 
-        i = (size_t)-1; // restart, as this moves entries
+        // This moves entries, so start over.
+        i = (size_t)-1;
     }
 }
 #endif

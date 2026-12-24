@@ -378,14 +378,13 @@ struct fake_gop {
 // SetMode() refuses mode 1, the EDID's. Bit 2: the framebuffer lies in boot
 // services data, half a page into its pages. Bit 3: a GPU with no display
 // attached: no EDID, a current mode of 0x0 with no framebuffer, and a
-// SetMode() that never returns. Bit 4: as bit 3, but with no modes at all,
-// and a QueryMode() that returns EFI_SUCCESS without writing its outputs.
-// Bit 5: once installed, QueryMode() returns EFI_SUCCESS for mode 1 without
-// writing its outputs, and reports what they held. Bit 6: mode 1 is the
-// current mode. Bit 7: the EDID is only the discovered one. Bit 8: there is an
-// active one too, of size 0. Bit 9: the last has a device path, and the EDID
-// in place of the first. Bit 10: the EDID's checksum is wrong. Bit 11: its
-// header is.
+// SetMode() that never returns. Bit 4: as bit 3, but with no modes at all, and
+// a QueryMode() that returns EFI_SUCCESS without writing its outputs. Bit 5:
+// once installed, QueryMode() returns EFI_SUCCESS for mode 1 without writing
+// its outputs, and reports what they held. Bit 6: mode 1 is the current mode.
+// Bit 7: the EDID is only the discovered one. Bit 8: there is an active one
+// too, of size 0. Bit 9: the last has a device path, and the EDID in place of
+// the first. Bit 10: the EDID's checksum is wrong. Bit 11: its header is.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -1495,7 +1494,7 @@ static void cmd_wdfail(void) {
 static efi_set_timer real_set_timer;
 
 // Refuse just the menu's 937 ms wait, leaving firmware timers alone.
-static efi_status EFI_API failing_input_timer(efi_event event, uint32_t type, uint64_t ticks) {
+EFI_API static efi_status failing_input_timer(efi_event event, uint32_t type, uint64_t ticks) {
     if (type == EFI_TIMER_RELATIVE && ticks == 9370000) {
         out("K settimerfail=1\n");
         return EFI_DEVICE_ERROR;
@@ -1627,7 +1626,7 @@ static void cmd_resetlog(void) {
     out("K resetlog=0\n");
 }
 
-static efi_status EFI_API strict_free_pages(efi_physical_address memory, size_t pages) {
+EFI_API static efi_status strict_free_pages(efi_physical_address memory, size_t pages) {
     static uint8_t map[0x20000];
     size_t size = sizeof(map), key, desc_size;
     uint32_t desc_ver;
@@ -1773,7 +1772,7 @@ static void cmd_lateacpi(void) {
     out("K lateacpi=0\n");
 }
 
-static efi_status EFI_API bad_conin_reset(
+EFI_API static efi_status bad_conin_reset(
     struct efi_simple_text_input_protocol *proto,
     bool extended_verification
 ) {
@@ -1782,7 +1781,7 @@ static efi_status EFI_API bad_conin_reset(
     return EFI_SUCCESS;
 }
 
-static efi_status EFI_API bad_conin_read_not_ready(
+EFI_API static efi_status bad_conin_read_not_ready(
     struct efi_simple_text_input_protocol *proto,
     struct efi_input_key *key
 ) {
@@ -1791,7 +1790,7 @@ static efi_status EFI_API bad_conin_read_not_ready(
     return EFI_NOT_READY;
 }
 
-static efi_status EFI_API bad_conin_reset_ex(
+EFI_API static efi_status bad_conin_reset_ex(
     struct efi_simple_text_input_ex_protocol *proto,
     bool extended_verification
 ) {
@@ -1800,7 +1799,7 @@ static efi_status EFI_API bad_conin_reset_ex(
     return EFI_SUCCESS;
 }
 
-static efi_status EFI_API bad_conin_read_ex_not_ready(
+EFI_API static efi_status bad_conin_read_ex_not_ready(
     struct efi_simple_text_input_ex_protocol *proto,
     struct efi_key_data *key_data
 ) {
@@ -1809,7 +1808,7 @@ static efi_status EFI_API bad_conin_read_ex_not_ready(
     return EFI_NOT_READY;
 }
 
-static efi_status EFI_API bad_conin_set_state(
+EFI_API static efi_status bad_conin_set_state(
     struct efi_simple_text_input_ex_protocol *proto,
     efi_key_toggle_state *toggle_state
 ) {
@@ -1818,7 +1817,7 @@ static efi_status EFI_API bad_conin_set_state(
     return EFI_UNSUPPORTED;
 }
 
-static efi_status EFI_API bad_conin_reg_notify(
+EFI_API static efi_status bad_conin_reg_notify(
     struct efi_simple_text_input_ex_protocol *proto,
     struct efi_key_data *key_data,
     efi_key_notify_function fn,
@@ -1831,7 +1830,7 @@ static efi_status EFI_API bad_conin_reg_notify(
     return EFI_UNSUPPORTED;
 }
 
-static efi_status EFI_API bad_conin_unreg_notify(
+EFI_API static efi_status bad_conin_unreg_notify(
     struct efi_simple_text_input_ex_protocol *proto,
     void *notify_handle
 ) {
@@ -1840,7 +1839,7 @@ static efi_status EFI_API bad_conin_unreg_notify(
     return EFI_UNSUPPORTED;
 }
 
-static void EFI_API bad_conin_sticky_notify(efi_event event, void *context) {
+EFI_API static void bad_conin_sticky_notify(efi_event event, void *context) {
     (void)context;
     bs->signal_event(event);
 }
@@ -1878,7 +1877,7 @@ static efi_status replace_input(struct efi_guid *guid, void *replacement) {
 
 static const char *extra_input_mode;
 
-static efi_status EFI_API extra_read_ex(
+EFI_API static efi_status extra_read_ex(
     struct efi_simple_text_input_ex_protocol *proto,
     struct efi_key_data *data
 ) {
@@ -1899,7 +1898,7 @@ static efi_status EFI_API extra_read_ex(
     return sprefix(extra_input_mode, "unsupported") ? EFI_UNSUPPORTED : EFI_NOT_READY;
 }
 
-static efi_status EFI_API read_second_entry(
+EFI_API static efi_status read_second_entry(
     struct efi_simple_text_input_protocol *proto,
     struct efi_input_key *key
 ) {
@@ -1908,7 +1907,7 @@ static efi_status EFI_API read_second_entry(
     return EFI_SUCCESS;
 }
 
-static void EFI_API unused_notify(efi_event event, void *context) {
+EFI_API static void unused_notify(efi_event event, void *context) {
     (void)event;
     (void)context;
 }
@@ -1988,8 +1987,8 @@ static efi_status install_esc_input(void) {
     return bs->install_protocol_interface(&h, &sg, EFI_NATIVE_INTERFACE, &input);
 }
 
-// badconin:MODE can replace the console and add an independent device
-// in the same boot. The probe stays resident while Limine runs.
+// badconin:MODE can replace the console and add an independent device in the
+// same boot. The probe stays resident while Limine runs.
 static efi_status cmd_badconin(const char *mode) {
     struct efi_guid sg = EFI_SIMPLE_TEXT_INPUT_PROTOCOL_GUID;
     struct efi_guid exg = EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID;
@@ -2021,9 +2020,8 @@ static efi_status cmd_badconin(const char *mode) {
         if (st->con_in == NULL || st->con_in->wait_for_key == NULL) {
             return EFI_NOT_FOUND;
         }
-        bad_conin_exproto.wait_for_key_ex = sprefix(mode, "null")
-            ? NULL
-            : st->con_in->wait_for_key;
+        efi_event event = sprefix(mode, "null") ? NULL : st->con_in->wait_for_key;
+        bad_conin_exproto.wait_for_key_ex = event;
         return replace_input(&exg, &bad_conin_exproto);
     }
     if (sprefix(mode, "late")) {
@@ -2269,24 +2267,24 @@ static void cmd_smbios3(char *arg) {
 }
 
 #if defined(__aarch64__)
-// Leave Limine the firmware's identity map, but with E2H clear and the
-// root above 4 GiB, as on U-Boot. Let EDK II finish in its own regime.
+// Leave Limine the firmware's identity map, but with E2H clear and the root
+// above 4 GiB, as on U-Boot. Let EDK II finish in its own regime.
 static efi_exit_boot_services nonvhe_real_exit_boot_services;
 static efi_physical_address high_root = (uint64_t)1 << 32;
 
-static efi_status EFI_API nonvhe_exit_boot_services(efi_handle image, size_t key) {
+EFI_API static efi_status nonvhe_exit_boot_services(efi_handle image, size_t key) {
     efi_status status = nonvhe_real_exit_boot_services(image, key);
     if (status != EFI_SUCCESS) {
         return status;
     }
 
     uint64_t ttbr, tcr, sctlr, hcr;
-    asm volatile ("mrs %0, ttbr0_el2" : "=r"(ttbr));
-    asm volatile ("mrs %0, tcr_el2" : "=r"(tcr));
-    asm volatile ("mrs %0, sctlr_el2" : "=r"(sctlr));
-    asm volatile ("mrs %0, hcr_el2" : "=r"(hcr));
+    asm volatile ("mrs %[ttbr], ttbr0_el2" : [ttbr] "=r"(ttbr) :: "memory");
+    asm volatile ("mrs %[tcr], tcr_el2" : [tcr] "=r"(tcr) :: "memory");
+    asm volatile ("mrs %[sctlr], sctlr_el2" : [sctlr] "=r"(sctlr) :: "memory");
+    asm volatile ("mrs %[hcr], hcr_el2" : [hcr] "=r"(hcr) :: "memory");
     // EDK II uses a page-aligned 4 KiB root on the Cortex-A76.
-    memcpy((void *)high_root, (void *)(ttbr & 0x0000fffffffff000), 4096);
+    memcpy((void *)high_root, (void *)(uintptr_t)(ttbr & 0x0000fffffffff000), 4096);
 
     // Keep TTBR0's size and attributes, set PS to 40 bits and both RES1 bits.
     tcr = (tcr & 0xffff) | 0x80820000;
@@ -2307,8 +2305,8 @@ static efi_status EFI_API nonvhe_exit_boot_services(efi_handle image, size_t key
         "msr sctlr_el2, %[on]\n\t"
         "isb"
         :
-        : [off] "r"(sctlr & ~(uint64_t)1), [on] "r"(sctlr), [hcr] "r"(hcr),
-          [root] "r"(high_root), [tcr] "r"(tcr)
+        : [off] "r"(sctlr & ~(uint64_t)1), [on] "r"(sctlr), [hcr] "r"(hcr), [root] "r"(high_root),
+          [tcr] "r"(tcr)
         : "memory"
     );
     return EFI_SUCCESS;
