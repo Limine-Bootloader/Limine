@@ -365,6 +365,9 @@ noreturn void multiboot2_load(char *config, char* cmdline) {
             load_src = 0;
             load_addr = addresstag->header_addr - header_offset;
         }
+        if (load_src > kernel_file_size) {
+            panic(true, "multiboot2: Load source exceeds kernel file size");
+        }
 
         size_t load_size;
         if (addresstag->load_end_addr != 0) {
@@ -373,9 +376,6 @@ noreturn void multiboot2_load(char *config, char* cmdline) {
             }
             load_size = addresstag->load_end_addr - load_addr;
         } else {
-            if (load_src > kernel_file_size) {
-                panic(true, "multiboot2: Load source exceeds kernel file size");
-            }
             load_size = kernel_file_size - load_src;
         }
 
@@ -390,16 +390,13 @@ noreturn void multiboot2_load(char *config, char* cmdline) {
             bss_size = addresstag->bss_end_addr - bss_addr;
         }
 
-        if (load_src > kernel_file_size || load_size > kernel_file_size - load_src) {
-            panic(true, "multiboot2: load_src + load_size exceeds kernel file size");
-        }
-
         size_t full_size = CHECKED_ADD(load_size, bss_size,
             panic(true, "multiboot2: load_size + bss_size overflow"));
 
         void *elsewhere = ext_mem_alloc(full_size);
 
-        memcpy(elsewhere, kernel + load_src, load_size);
+        // What load_end_addr takes in past the end of the file stays zero.
+        memcpy(elsewhere, kernel + load_src, MIN(load_size, kernel_file_size - load_src));
 
         if (entry_point == 0xffffffff) {
             panic(true, "multiboot2: Using address tag but entry address tag missing");
