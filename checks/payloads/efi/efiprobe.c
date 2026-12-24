@@ -2087,6 +2087,67 @@ static void cmd_smbios3(char *arg) {
     out("K smbios3=%x\n", (uint64_t)bs->install_configuration_table(&g, ep));
 }
 
+#if defined(__aarch64__)
+// Leave Limine the firmware's identity map, but with E2H clear and the
+// root above 4 GiB, as on U-Boot. Let EDK II finish in its own regime.
+static efi_exit_boot_services nonvhe_real_exit_boot_services;
+static efi_physical_address high_root = (uint64_t)1 << 32;
+
+static efi_status EFI_API nonvhe_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = nonvhe_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    uint64_t ttbr, tcr, sctlr, hcr;
+    asm volatile ("mrs %0, ttbr0_el2" : "=r"(ttbr));
+    asm volatile ("mrs %0, tcr_el2" : "=r"(tcr));
+    asm volatile ("mrs %0, sctlr_el2" : "=r"(sctlr));
+    asm volatile ("mrs %0, hcr_el2" : "=r"(hcr));
+    // EDK II uses a page-aligned 4 KiB root on the Cortex-A76.
+    memcpy((void *)high_root, (void *)(ttbr & 0x0000fffffffff000), 4096);
+
+    // Keep TTBR0's size and attributes, set PS to 40 bits and both RES1 bits.
+    tcr = (tcr & 0xffff) | 0x80820000;
+    hcr &= ~(((uint64_t)1 << 34) | (1 << 27));
+    asm volatile (
+        "msr daifset, #15\n\t"
+        "dsb sy\n\t"
+        "msr sctlr_el2, %[off]\n\t"
+        "isb\n\t"
+        "msr hcr_el2, %[hcr]\n\t"
+        "isb\n\t"
+        "msr ttbr0_el2, %[root]\n\t"
+        "msr tcr_el2, %[tcr]\n\t"
+        "isb\n\t"
+        "tlbi alle2\n\t"
+        "dsb nsh\n\t"
+        "isb\n\t"
+        "msr sctlr_el2, %[on]\n\t"
+        "isb"
+        :
+        : [off] "r"(sctlr & ~(uint64_t)1), [on] "r"(sctlr), [hcr] "r"(hcr),
+          [root] "r"(high_root), [tcr] "r"(tcr)
+        : "memory"
+    );
+    return EFI_SUCCESS;
+}
+
+static void cmd_nonvhe(void) {
+    efi_status status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA, 1, &high_root);
+    if (status != EFI_SUCCESS) {
+        return;
+    }
+    nonvhe_real_exit_boot_services = bs->exit_boot_services;
+    bs->exit_boot_services = nonvhe_exit_boot_services;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    out("K nonvhe.root=%x\n", (uint64_t)high_root);
+}
+#endif
+
 #if defined(__riscv)
 // Translation off, as some RISC-V firmware runs: the firmware's identity map
 // leaves every address the same without it.
@@ -2231,6 +2292,10 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_faketcg2(tok + 9);
         } else if (sprefix(tok, "fakedisk:")) {
             cmd_fakedisk(tok + 9);
+#if defined(__aarch64__)
+        } else if (sprefix(tok, "nonvhe")) {
+            cmd_nonvhe();
+#endif
 #if defined(__riscv)
         } else if (sprefix(tok, "satpoff")) {
             cmd_satpoff();

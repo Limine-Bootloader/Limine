@@ -107,75 +107,76 @@ enter_in_el1:
 // Enter kernel at EL2 with VHE. Must be called at EL2.
 
 .global enter_in_el2
+.type enter_in_el2, %function
 enter_in_el2:
     msr spsel, #0
     mov sp, x1
 
-    // Enable E2H if not already set
-    mrs x8, hcr_el2
-    orr x8, x8, #(1 << 34)
+    // UEFI identity maps this code. Clean it to the PoC before fetching
+    // it with the MMU off and hence different cacheability attributes.
+    mrs x8, ctr_el0
+    ubfx x8, x8, #16, #4
+    mov x9, #4
+    lsl x9, x9, x8
+    sub x8, x9, #1
+    adr x10, .Ldisable_mmu
+    bic x10, x10, x8
+    adr x11, .Lmmu_on
+.Lclean_line:
+    dc cvac, x10
+    add x10, x10, x9
+    cmp x10, x11
+    b.lo .Lclean_line
+
+    // E2H changes the layout of TCR_EL2. The firmware's PS no longer
+    // sets the physical address size, so even the next fetch can fault
+    // if the code or a translation table is above 4 GiB.
+    ldr x8, =0x488000002 // E2H + TGE + RW + SWIO
+    mrs x9, sctlr_el2
+    bic x9, x9, #1
+    bic x9, x9, #4
+    dsb sy
+.Ldisable_mmu:
+    msr sctlr_el2, x9
+    isb
     msr hcr_el2, x8
     isb
 
-    // Switch page tables using VHE-redirected register names.
-    // Under VHE, *_el1 writes go to the EL2 register bank.
-
-    // Point the exception handler to the continuation so that if we page fault
-    // during the switch, execution continues at the kernel entry.
-    adrp x8, 5f
-    add x8, x8, #:lo12:5f
+    // VHE now redirects the EL1 register names to EL2. Install both
+    // tables before re-enabling translation.
+    adr x8, .Lel2_high
     add x8, x8, x7
     msr vbar_el1, x8
-    isb
-    dsb sy
-    isb
-
-    // Switch the page table registers (VHE redirects to EL2), ordered as in
-    // enter_in_el1 above and for the same reason.
     msr mair_el1, x3
+    msr ttbr0_el1, x5
     msr ttbr1_el1, x6
     msr tcr_el1, x4
     isb
-    dsb sy
+
+    // VMALLE1 reaches EL2&0 only with E2H and TGE set. ALLE2 also
+    // retires translations that cached the old value of E2H. Discard
+    // instruction cache aliases before fetching through the new map.
+    tlbi vmalle1
+    tlbi alle2
+    ic iallu
+    dsb nsh
     isb
 
-    // Jump to the higher half mapping in case we didn't immediately crash
-    br x8
-
-// Alignment required by VBAR register
-.align 11
-5:
-    // Completed here so that they are reached whether the switch faulted or
-    // fell through, and while HCR_EL2 still has the value the writes above
-    // were redirected under.
-    msr ttbr0_el1, x5
+    // Without an identity mapping the fetch faults into the EL2t vector.
+    // Otherwise branch to the same higher half address.
     msr sctlr_el1, x2
     isb
+    br x8
+.Lmmu_on:
 
-    // Zero out VBAR to avoid confusion
+.balign 2048
+.Lel2_high:
     msr vbar_el1, xzr
-
-    // Configure EL2 state for VHE
 
     // Don't trap counters
     mov x8, #3
     msr cnthctl_el2, x8
     msr cntvoff_el2, xzr
-
-    // HCR: E2H + TGE + RW + SWIO
-    ldr x8, =0x488000002
-    msr hcr_el2, x8
-    isb
-
-    // Must follow the write above: VMALLE1 reaches EL2&0 only once E2H and
-    // TGE are both set, and EL1&0 before that. E2H may be cached in TLB
-    // entries, hence ALLE2, held back until the new tables are in force as
-    // the firmware's TCR_EL2 value is misread under E2H, so nothing may be
-    // re-walked through it.
-    tlbi vmalle1
-    tlbi alle2
-    dsb nsh
-    isb
 
     // Disable FP/SIMD/SVE (VHE CPTR_EL2 layout, CPACR-like)
     msr cptr_el2, xzr
@@ -190,3 +191,4 @@ enter_in_el2:
     ZERO_REGS_EXCEPT_X0
 
     eret
+.size enter_in_el2, . - enter_in_el2
