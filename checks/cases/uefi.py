@@ -368,6 +368,19 @@ def uefi_watchdog_not_disabled(t):
     t.check('WARNING: Failed to disable watchdog timer!' in serial, 'the warning')
 
 
+@check(ports=UEFI_PORTS, tags=['uefi', 'console', 'term'])
+def uefi_console_reset(t):
+    """Where Limine goes back from a graphical terminal, here one too small for
+    the menu, to the firmware's console, it resets that [intent], without
+    asking for the extended verification that may take long (UEFI 2.11 section
+    12.4.2) [user]."""
+    from cases.chainload import probe_then_limine
+    m = probe_then_limine(t, 'resetlog', 'timeout: no\nterm_font_scale: 4x4\n' + menu_entry(1, 'Only', 'x'))
+    t.wait_text(m, 'ARROWS', firmware=True)
+    resets = re.findall(r'K conout_reset=(\d)', m.stream(t.kernel_channel).text())
+    t.expect_eq(resets, ['0'], 'the resets, and whether each asked for the verification')
+
+
 def console_input_menu(t, *modes, timeout='no', fail_timer=False):
     from cases.chainload import probe_then_limine
     files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
