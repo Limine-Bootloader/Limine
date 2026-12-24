@@ -9,9 +9,10 @@ user's global rules included, these win.
 
 Breaking any of these gets a contribution rejected.
 
-1. **Read [`CONTRIBUTING.md`](CONTRIBUTING.md) in full before making any
-   change, and follow it.** The rules below are only those most often broken,
-   repeated here for tools that do not open it.
+1. **Read [`CONTRIBUTING.md`](CONTRIBUTING.md), and the style guides it names
+   for what you write, in full before making any change, and follow them.**
+   `make lint` fetches the guides into `style/`. The rules below are only
+   those most often broken, repeated here for tools that do not open them.
 2. **A commit subject is `<area>: <Summary>`, and never a Conventional
    Commit.** `<area>` names what the change is about, in lowercase: a path
    inside `common/` (e.g. `lib/acpi`, `drivers/gop`), `host/<name>`,
@@ -34,8 +35,8 @@ Breaking any of these gets a contribution rejected.
    lib/pe: Verify the image's hash before loading it
    ```
 
-3. **No commit message body unless `CONTRIBUTING.md`'s test for one is met,
-   and then at most three lines.**
+3. **No commit message body unless `GIT_STYLE.md`'s test for one is met, and
+   then at most three lines.**
 4. **A commit message credits no AI assistant.** It carries no trailer that
    credits, names, or links to one: no `Assisted-by:`, no `Co-authored-by:`
    naming you or your tool, no `Session:` linking to your session, and none
@@ -44,15 +45,16 @@ Breaking any of these gets a contribution rejected.
 5. **Every change comes with tests for it in the same commit**, unless there
    is an extremely good justification for them not to exist, but for changes
    to the build system, which the checks do not cover.
-6. **Re-read `CONTRIBUTING.md`'s "Commit conventions" section immediately
-   before writing each commit message, and check the message against it
-   before committing.** Consulting it once per session is not enough: the
-   recurring failure is composing a message from a half-remembered version of
-   the rules, or from habit, rather than from the rules. Rewrite a message
-   your tool writes by itself, such as with a "Generate commit message"
-   button, to these rules before committing it. Then check it with
-   `python3 .github/scripts/check_commit_messages.py --message-file FILE`,
-   or a branch with `--range trunk..HEAD`, as CI does for a pull request.
+6. **Re-read `GIT_STYLE.md`, and `CONTRIBUTING.md`'s "Commit conventions"
+   section, immediately before writing each commit message, and check the
+   message against them before committing.** Consulting it once per session is
+   not enough: the recurring failure is composing a message from a
+   half-remembered version of the rules, or from habit, rather than from the
+   rules. Rewrite a message your tool writes by itself, such as with a
+   "Generate commit message" button, to these rules before committing it. Then
+   check it with
+   `python3 .github/scripts/check_commit_messages.py --message-file FILE`, or
+   a branch with `--range trunk..HEAD`, as CI does for a pull request.
 7. **Submit nothing unreviewable.** Completely unreviewed and/or
    fully-automated submissions are rejected, and so is a major feature, or
    any other change of many, many lines, in a practically unreviewable form.
@@ -69,6 +71,12 @@ domains, AMD SEV guests of any kind, and Arm CCA Realms. Add no code for them,
 such as support for the CC measurement protocol, for unaccepted memory, or for
 their memory encryption, nor any workaround for how they behave. Where asked
 for either, say that Limine does not support them.
+
+## Running the linter
+
+Run `make lint LINT_SINCE=<revision>`, with the revision that your change
+starts at, and leave it with no findings, as CI fails on any. It never makes
+up for reading the guides, as it cannot check all that they ask.
 
 ## Running the checks
 

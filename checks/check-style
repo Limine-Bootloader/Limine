@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check code for the style rules of CONTRIBUTING.md that no older code breaks.
+"""Check code for the style rules that no older code breaks.
 
 These are `defined(X)` with no space before its parenthesis, include guards
 shaped after their headers' paths, no `enum`s, `s0` for the RISC-V frame

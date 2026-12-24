@@ -5,8 +5,8 @@ import sys
 from harness.api import check
 from harness.env import SRCDIR
 
-# checks/check-style, which holds the code to the style rules of
-# CONTRIBUTING.md that no older code breaks, and the code it checks.
+# checks/check-style, which holds the code to the style rules that no older
+# code breaks, and the code it checks.
 
 CHECKER = os.path.join(SRCDIR, 'checks', 'check-style')
 
