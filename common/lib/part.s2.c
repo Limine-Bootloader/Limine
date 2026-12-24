@@ -629,18 +629,16 @@ static int gpt_get_part(struct volume *ret, struct volume *volume, int partition
     return 0;
 }
 
-// An entry whose LBAs have been brought into the 512-byte units struct volume
-// keeps.
+// An entry, its extent widened so that sums of its sectors cannot wrap.
 struct mbr_part {
     uint8_t type;
     uint64_t first_sect;
     uint64_t sect_count;
 };
 
-// MBR LBAs count the device's logical blocks: UEFI 2.11 Table 5.2 sizes a
-// partition "in LBA units of logical blocks", and Linux scales them by the
-// device's block size in turn. Optical media are the exception, an isohybrid
-// MBR being written in 512-byte units whatever the drive reports.
+// Sector numbers count 512 bytes on every medium. UEFI 2.11 Table 5.2 counts
+// the logical blocks of the disk, but an MBR does not record their size, and
+// an isohybrid's counts 512 bytes wherever the image is written.
 static bool mbr_read_entry(struct volume *volume, uint64_t offset,
                            struct mbr_part *part) {
     struct mbr_entry entry;
@@ -649,11 +647,9 @@ static bool mbr_read_entry(struct volume *volume, uint64_t offset,
         return false;
     }
 
-    uint64_t mult = volume->is_optical ? 1 : (uint64_t)volume->sector_size / 512;
-
     part->type = entry.type;
-    part->first_sect = (uint64_t)entry.first_sect * mult;
-    part->sect_count = (uint64_t)entry.sect_count * mult;
+    part->first_sect = entry.first_sect;
+    part->sect_count = entry.sect_count;
 
     return true;
 }

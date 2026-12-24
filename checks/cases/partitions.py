@@ -2,8 +2,9 @@ import struct
 import zlib
 
 from harness.api import check
-from harness.media import BASIC_DATA_TYPE, Disk, Fat, HostFile, Part, Tree
+from harness.media import BASIC_DATA_TYPE, Disk, Fat, HostFile, Iso, Part, Tree
 from harness.ports import ALL_PORTS, Drive
+from harness.report import fnv1a
 from cases._common import check_file, check_report_clean, entry, kernel_file, wait_panic
 
 # Partition tables Limine has to work harder for: a GPT to be recovered from
@@ -109,7 +110,7 @@ def boot_with_data_disks(t, disks, readonly=False):
 
 
 def check_modules(t, r, disks):
-    from harness.report import fnv1a, unescape
+    from harness.report import unescape
     for i, (label, data, _) in enumerate(disks):
         t.expect_eq((unescape(r[f'module.{i:02}.string']), r[f'module.{i:02}.hash']), (label, fnv1a(data)),
                     f'{label}: the module loaded')
@@ -250,3 +251,51 @@ def gpt_entry_past_disk_end(t):
     msg, _ = wait_panic(t, m)
     t.expect_eq(msg, 'limine: Failed to open module with path `hdd(2:2):/m.bin`. Is the path correct?',
                 'partition 1 opened, partition 2 not found')
+
+
+def mbr_image(t, label, iso=False):
+    """An image whose MBR counts 512-byte sectors, with a primary and a
+    logical partition, numbers 1 and 5: FAT volumes, each with its label,
+    label and that number, in /m.bin. iso: behind an ISO 9660 image, as on an
+    isohybrid."""
+    path = t.path(f'{label}.img')
+    image = bytearray()
+    if iso:
+        Iso({'/iso.txt': b'x'}, hybrid=False).build(path, t.workdir)
+        with open(path, 'rb') as f:
+            image += f.read()
+    primary = (len(image) // MiB + 1) * 2048
+    extended = primary + 8192
+    image.extend(bytes((extended + 10240) * 512 - len(image)))
+    put_record(image, 0, [mbr_entry(0x0e, primary, 8192), mbr_entry(0x05, extended, 10240)])
+    put_record(image, extended, [mbr_entry(0x0e, 2048, 8192)])
+    with open(path, 'wb') as f:
+        f.write(image)
+    for n, lba in ((1, primary), (5, extended + 2048)):
+        name = f'{label}{n}'
+        Fat(12, label=name, files={'/m.bin': name.encode()}).write_into(path, lba * 512, 8192 * 512, t.workdir)
+    return path
+
+
+@check(ports=ALL_PORTS, tags=['fs', 'partitions', 'disk', 'iso'])
+def mbr_sectors_of_512_bytes(t):
+    """[user] The sector numbers in MBRs and EBRs count 512 bytes on a CD, and
+    on disks of 2048-byte and 4096-byte blocks, whether there is an ISO 9660
+    image too or not."""
+    cd = {'media': 'cdrom'}
+    media = {'CD': (False, cd), 'CDISO': (True, cd)}
+    # The BIOS machines here have no disks of larger blocks.
+    if t.port.is_uefi:
+        media.update({f'D{size}{"ISO" * iso}': (iso, {'kind': 'virtio', 'sector_size': size})
+                      for size, iso in ((2048, False), (4096, False), (4096, True))})
+    parts = [(f'{label}{n}', n) for label in media for n in (1, 5)]
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
+                                          modules=[(f'fslabel({label}):/m.bin', None) for label, _ in parts]), tree)
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path, bootindex=1)]
+               + [Drive(mbr_image(t, label, iso), **kwargs) for label, (iso, kwargs) in media.items()])
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    for i, (label, n) in enumerate(parts):
+        t.expect_eq((r[f'module.{i:02}.hash'], r.int(f'module.{i:02}.partition_index')),
+                    (fnv1a(label.encode()), n), f'{label}: the module loaded')

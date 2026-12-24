@@ -109,7 +109,6 @@ noreturn void spinup_freebsd(uint32_t drive, uint32_t buf, uint32_t count);
 static bool logical_part_entry(struct volume *p, struct mbr_entry *entry) {
     struct volume *disk = p->backing_dev;
     struct volume *extended = p->extended;
-    uint64_t mult = (uint64_t)p->sector_size / 512;
     uint64_t visited[256];
     uint64_t ebr_sector = 0;
 
@@ -136,19 +135,19 @@ static bool logical_part_entry(struct volume *p, struct mbr_entry *entry) {
             if (table[i].type == 0x05 || table[i].type == 0x0f || table[i].type == 0x85) {
                 if (!have_next) {
                     have_next = true;
-                    next = table[i].first_sect * mult;
+                    next = table[i].first_sect;
                 }
                 continue;
             }
 
-            uint64_t first_sect = extended->first_sect + ebr_sector + table[i].first_sect * mult;
+            uint64_t first_sect = extended->first_sect + ebr_sector + table[i].first_sect;
             if (first_sect != p->first_sect) {
                 continue;
             }
 
             // The volume of a partition running past the disk's end was cut
             // there, while its entry keeps the declared size.
-            uint64_t sect_count = table[i].sect_count * mult;
+            uint64_t sect_count = table[i].sect_count;
             if (disk->sect_count != (uint64_t)-1 && sect_count > disk->sect_count - first_sect) {
                 sect_count = disk->sect_count - first_sect;
             }
@@ -157,12 +156,12 @@ static bool logical_part_entry(struct volume *p, struct mbr_entry *entry) {
                 continue;
             }
 
-            if (first_sect / mult > UINT32_MAX) {
+            if (first_sect > UINT32_MAX) {
                 return false;
             }
 
             *entry = table[i];
-            entry->first_sect = first_sect / mult;
+            entry->first_sect = first_sect;
             return true;
         }
 
