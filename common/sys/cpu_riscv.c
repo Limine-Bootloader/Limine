@@ -1,12 +1,15 @@
 
 #if defined(__riscv)
 
+#include <fs/file.h>
 #include <lib/acpi.h>
 #include <lib/misc.h>
 #include <lib/print.h>
 #include <lib/config.h>
+#include <lib/uri.h>
 #include <sys/cpu.h>
 #include <mm/pmm.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <libfdt.h>
@@ -253,16 +256,14 @@ static const char *dt_getprop_string(const void *fdt, int node, const char *name
     return prop;
 }
 
-static void init_riscv_fdt(const void *fdt, bool entry_dtb) {
+static bool init_riscv_fdt(const void *fdt) {
     if (fdt_check_header(fdt)) {
         panic(false, "riscv: invalid device tree");
     }
 
     int cpus = fdt_path_offset(fdt, "/cpus");
     if (cpus < 0) {
-        // Only an entry's own dtb_path is recoverable: _menu() re-runs this
-        // against global_dtb, so returning there would panic again.
-        panic(entry_dtb, "riscv: missing `/cpus` node");
+        return false;
     }
 
     int len;
@@ -354,6 +355,59 @@ static void init_riscv_fdt(const void *fdt, bool entry_dtb) {
             bsp_hart = hart;
         }
     }
+
+    return true;
+}
+
+static void riscv_forget_harts(void) {
+    while (hart_list != NULL) {
+        void *cur_hart = hart_list;
+        hart_list = hart_list->next;
+        pmm_free(cur_hart, sizeof(struct riscv_hart));
+    }
+    bsp_hart = NULL;
+    cached_time_base_freq = 0;
+
+    if (riscv_fdt != NULL) {
+        pmm_free(riscv_fdt, fdt_totalsize(riscv_fdt));
+        riscv_fdt = NULL;
+    }
+}
+
+static bool riscv_isa_supported(const char *isa_string) {
+    // `g` is shorthand for `imafd`, so `rv64g` also implies the `i` base.
+    return strncasecmp(isa_string, "rv64i", 5) == 0
+        || strncasecmp(isa_string, "rv64g", 5) == 0;
+}
+
+// Returns false where global_dtb cannot be used, which must not stop the menu,
+// nor the entries that have no use for a device tree.
+static bool init_riscv_global_dtb(void) {
+    char *path = config_get_value(NULL, 0, "global_dtb");
+    if (path == NULL) {
+        return false;
+    }
+
+    struct file_handle *file = uri_open_optional(path, MEMMAP_BOOTLOADER_RECLAIMABLE, false);
+    if (file != NULL) {
+        void *fdt = file->fd;
+        size_t size = file->size;
+        fclose(file);
+
+        if (fdt_check_full(fdt, size) == 0) {
+            riscv_fdt = fdt;
+            if (init_riscv_fdt(fdt) && bsp_hart != NULL
+             && riscv_isa_supported(bsp_hart->isa_string)) {
+                return true;
+            }
+            riscv_forget_harts();
+        } else {
+            pmm_free(fdt, size);
+        }
+    }
+
+    print("riscv: Starting without global_dtb `%#`, which cannot be used\n", path);
+    return false;
 }
 
 static bool riscv_same_isa(const struct riscv_hart *a, const struct riscv_hart *b) {
@@ -370,18 +424,10 @@ void init_riscv(const char *config) {
         return;
     }
 
-    while (hart_list != NULL) {
-        void *cur_hart = hart_list;
-        hart_list = hart_list->next;
-        pmm_free(cur_hart, sizeof(struct riscv_hart));
-    }
-    bsp_hart = NULL;
+    riscv_forget_harts();
 
-    if (riscv_fdt != NULL) {
-        pmm_free(riscv_fdt, fdt_totalsize(riscv_fdt));
-        riscv_fdt = NULL;
-    }
-
+    // Only an entry's own dtb_path is recoverable: _menu() would panic again
+    // over what the firmware gives.
     bool entry_dtb = false;
     bool prioritise_dtb = false;
     if (config != NULL) {
@@ -389,17 +435,23 @@ void init_riscv(const char *config) {
         prioritise_dtb = entry_dtb || config_get_value(NULL, 0, "global_dtb") != NULL;
     }
 
+    if (config == NULL && init_riscv_global_dtb()) {
+        goto found;
+    }
+
     if (!prioritise_dtb && acpi_get_rsdp()) {
         init_riscv_acpi();
     } else {
         riscv_fdt = get_device_tree_blob(config, 0, false, true);
-        if (riscv_fdt != NULL) {
-            init_riscv_fdt(riscv_fdt, entry_dtb);
-        } else {
+        if (riscv_fdt == NULL) {
             panic(false, "riscv: requires DTB or ACPI");
+        }
+        if (!init_riscv_fdt(riscv_fdt)) {
+            panic(entry_dtb, "riscv: missing `/cpus` node");
         }
     }
 
+found:
     if (cached_time_base_freq != 0) {
         tsc_freq = cached_time_base_freq;
     }
@@ -408,9 +460,7 @@ void init_riscv(const char *config) {
         panic(entry_dtb, "riscv: missing `struct riscv_hart` for BSP");
     }
 
-    // `g` is shorthand for `imafd`, so `rv64g` also implies the `i` base.
-    if (strncasecmp(bsp_hart->isa_string, "rv64i", 5)
-     && strncasecmp(bsp_hart->isa_string, "rv64g", 5)) {
+    if (!riscv_isa_supported(bsp_hart->isa_string)) {
         panic(entry_dtb, "unsupported cpu: %s", bsp_hart->isa_string);
     }
 

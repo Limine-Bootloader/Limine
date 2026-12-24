@@ -111,7 +111,9 @@ Miscellaneous:
   value is treated as `115200`. BIOS only, ignored with Limine UEFI.
 * `global_dtb` - If set, use this DTB instead of the firmware-provided DTB for
   Limine itself, as well as for any booted entry whose protocol supports DTBs
-  and the DTB is not locally overridden with `dtb_path`.
+  and the DTB is not locally overridden with `dtb_path`. Where this DTB cannot
+  be used, such an entry does not boot, but Limine itself still starts, with
+  what the firmware provides.
 * `default_entry` - Entry which will be automatically selected at startup.
   Can be a 1-based entry index (e.g. `1`), or an entry path (e.g.
   `OSes/Arch Linux`). Entry paths use `/` as a directory separator; literal

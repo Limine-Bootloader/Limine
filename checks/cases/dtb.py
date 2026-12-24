@@ -2,9 +2,11 @@ from harness import fdt
 from harness.api import check
 from harness.media import HostFile
 from harness.ports import ALL_PORTS
-from cases._common import boot_entry, check_report_clean, entry, kernel_file, panics_in_turn
-from cases.chainload import probe_then_limine
+from cases._common import (boot_entry, check_report_clean, entry, kernel_file, menu_boot, menu_config, menu_sync,
+                           panics_in_turn, wait_panic)
+from cases.chainload import probe, probe_then_limine
 from cases.limine_protocol import boot_variant
+from cases.secureboot import b2, kernel_entry, sb_boot
 
 # Device trees given in the configuration (CONFIG.md's dtb_path and
 # global_dtb) or by the firmware when there is no ACPI, as the Limine
@@ -345,7 +347,7 @@ def riscv_boot_hart_from_dtb(t):
 
 @check(ports=['uefi-riscv64'], tags=['chainload', 'dtb'])
 def dtb_riscv_efi_ignores_dtb(t):
-    """EFI entries on RISC-V skip entry dtb_path and global_dtb loading."""
+    """An EFI entry on RISC-V has no use for its dtb_path, nor for global_dtb."""
     from harness.media import Tree
     from cases.chainload import probe, probe_report
     for name, globals_, extra, files in (
@@ -366,4 +368,109 @@ def dtb_riscv_efi_ignores_dtb(t):
         m = t.boot(t.boot_disk(tr))
         report = probe_report(t, m, timeout=120)
         t.expect_eq(report['name'], name, f'{name}: EFI entry booted without DTB panic')
+        m.stop()
+
+
+def efi_entry(name):
+    return entry('EFI', protocol='efi', path='boot():/probe.efi', cmdline=f'name:{name}')
+
+
+@check(ports=['uefi-riscv64'], tags=['limine-protocol', 'chainload', 'dtb'])
+def dtb_riscv_global_at_start(t):
+    """global_dtb is what Limine itself starts with (CONFIG.md): instead of
+    the firmware's ACPI tables, and where the firmware's own device tree
+    does not do, each time that the menu is entered."""
+    # A timebase that is not the machine's tells whose was used. It is lower, so
+    # that times taken before Limine reads it do not come out as later ones.
+    files = {'/kernel.elf': HostFile(kernel_file(t, 'full')), '/probe.efi': probe(t),
+             '/global.dtb': tree(t, 'global', cpus=riscv_cpus([(0, riscv_hart(0))], timebase=(9876543,))),
+             '/entry.dtb': tree(t, 'entry', cpus=riscv_cpus([(0, riscv_hart(0))], timebase=None)),
+             '/nocpus.dtb': tree(t, 'firmware', cpus=False)}
+    global_dtb = 'global_dtb: boot():/global.dtb\n'
+    limine = entry('Limine', path='boot():/kernel.elf')
+    m, _ = boot_entry(t, 'timeout: 0\n' + global_dtb + entry('Limine', path='boot():/kernel.elf',
+                                                            extra='dtb_path: boot():/entry.dtb'), files=files)
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    t.expect_eq((r['dtb.marker'], r.int('tsc_frequency')), ('entry', 9876543),
+                "the timebase, which the entry's tree leaves out, from global_dtb")
+    m.stop()
+
+    def boot(config):
+        return probe_then_limine(t, 'dtb:nocpus.dtb', config, files, machine_opts=['acpi=off'])
+
+    m = boot('timeout: 0\n' + efi_entry('none'))
+    t.expect_eq(wait_panic(t, m)[0], 'riscv: missing `/cpus` node', 'without global_dtb')
+    m.stop()
+    m = boot(global_dtb + menu_config([entry('Missing', path='boot():/missing'), limine]))
+    t.wait_text(m, 'ARROWS')
+    t.expect_eq(menu_boot(t, m, 0)[0], 'limine: Failed to open executable with path `boot():/missing`. '
+                'Is the path correct?', 'an entry that comes back to the menu')
+    menu_sync(t, m)
+    m.press('2')
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    t.expect_eq(r['dtb.marker'], 'global', 'the tree that the executable gets')
+    m.stop()
+    m = boot('timeout: 0\n' + global_dtb + efi_entry('started'))
+    m.wait_for(t.kernel_channel, 'K name=started', 60)
+
+
+@check(ports=['uefi-riscv64'], tags=['limine-protocol', 'chainload', 'dtb', 'hostile'], timeout=900)
+def dtb_riscv_global_unusable(t):
+    """[user] A global_dtb that cannot be used does not stop an EFI entry, with
+    ACPI tables or with a device tree from the firmware, but still stops an
+    entry that would use it."""
+    good = tree(t, 'good')
+    cases = [
+        ('boot():/missing.dtb', None,
+         'dtb: Failed to open device tree blob with path `boot():/missing.dtb`. Is the path correct?'),
+        ('nonsense():/g.dtb', good, 'Resource `nonsense` not valid.'),
+        ('boot():/g.dtb#abc', good, 'Hash must be 64 BLAKE3, 128 BLAKE2b, or 256 BLAKE3 characters long'),
+        (f'boot():/g.dtb#{b2(b"other")}', good, 'BLAKE2b hash for URI `boot():/g.dtb` does not match!'),
+        ('$boot():/g.dtb', good, 'gzip: decompression error'),
+        ('boot():/g.dtb', b'\0' * 256, "dtb: Invalid device tree blob at `boot():/g.dtb`: 'FDT_ERR_BADMAGIC'"),
+        ('boot():/g.dtb', good[:len(good) // 2],
+         "dtb: Invalid device tree blob at `boot():/g.dtb`: 'FDT_ERR_TRUNCATED'"),
+        ('boot():/g.dtb', tree(t, 'x', cpus=False), 'riscv: missing `/cpus` node'),
+        ('boot():/g.dtb', tree(t, 'x', cpus=riscv_cpus([(3, riscv_hart(3))])),
+         'riscv: missing `struct riscv_hart` for BSP'),
+        ('boot():/g.dtb', tree(t, 'x', cpus=riscv_cpus([(0, riscv_hart(0, base='rv32i'))])),
+         'unsupported cpu: rv32i'),
+    ]
+    for uri, data, message in cases:
+        files = {'/probe.efi': probe(t)}
+        if data is not None:
+            files['/g.dtb'] = data
+        globals_ = f'timeout: 0\nglobal_dtb: {uri}\n'
+        for machine in ([], ['acpi=off']):
+            m, _ = boot_entry(t, globals_ + efi_entry('started'), files=files, machine_opts=machine)
+            m.wait_for(t.kernel_channel, 'K name=started', 60)
+            m.stop()
+        m, _ = boot_entry(t, globals_ + entry('Limine', path='boot():/boot/kernel.elf'), files=files)
+        t.expect_eq(wait_panic(t, m)[0], message, f'{uri}: an entry that would use it')
+        m.stop()
+
+
+@check(ports=['uefi-riscv64'], tags=['limine-protocol', 'secureboot', 'dtb'])
+def dtb_riscv_global_secure_boot(t):
+    """[user] Enforcing Secure Boot, Limine starts without a global_dtb that
+    has no hash, or a wrong one, but boots no entry that would use it."""
+    trees = {'/g.dtb': tree(t, 'global'), '/e.dtb': tree(t, 'entry')}
+    own = f'dtb_path: boot():/e.dtb#{b2(trees["/e.dtb"])}'
+    unhashed = 'Secure Boot is active and URI `boot():/g.dtb` has no associated hash!'
+    mismatch = 'BLAKE2b hash for URI `boot():/g.dtb` does not match!'
+    for uri, extra, want in ((f'boot():/g.dtb#{b2(trees["/g.dtb"])}', '', 'global'),
+                             ('boot():/g.dtb', own, 'entry'),
+                             ('boot():/g.dtb', '', unhashed),
+                             (f'boot():/g.dtb#{b2(b"other")}', own, 'entry'),
+                             (f'boot():/g.dtb#{b2(b"other")}', '', mismatch)):
+        m = sb_boot(t, f'timeout: 0\nglobal_dtb: {uri}\n' + kernel_entry(t, extra=extra), files=trees)
+        if want in ('global', 'entry'):
+            r = t.kernel_report(m)
+            check_report_clean(t, r)
+            got = r['dtb.marker']
+        else:
+            got = wait_panic(t, m)[0]
+        t.expect_eq(got, want, f'{uri[:20]}, {"its own" if extra else "no"} dtb_path')
         m.stop()
