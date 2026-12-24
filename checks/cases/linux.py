@@ -136,6 +136,23 @@ def linux_no_modules(t):
     check_common(t, r, 'root=/dev/nothing', [])
 
 
+@check(ports=NON_X86, tags=['linux', 'dtb'])
+def linux_long_cmdline(t):
+    """A long command line reaches the kernel whole, in a tree of dtb_path
+    too, with all else that /chosen gets; one left out is empty."""
+    from cases.dtb import tree
+    long = ' '.join(f'option{i}=value' for i in range(700))
+    modules = [('/initrd.img', b'initrd contents')]
+    for cmdline, extra in ((None, ''), (long, ''), (long, 'dtb_path: boot():/boot/test.dtb')):
+        m = boot_linux(t, cmdline, modules, extra=extra, files={'/boot/test.dtb': tree(t, 'linux tree')})
+        r = stub_report(t, m)
+        check_common(t, r, cmdline or '', modules)
+        if extra:
+            t.expect_eq(r['dtb.marker'], 'linux tree', 'the tree dtb_path names')
+            t.expect_eq(unescape(r['chosen.bootargs']), cmdline, '/chosen/bootargs of that tree')
+        m.stop()
+
+
 @check(ports=['uefi-aarch64'], tags=['linux'])
 def linux_aarch64_el2(t):
     """Firmware at EL2: Linux is entered there, MMU and data cache off."""

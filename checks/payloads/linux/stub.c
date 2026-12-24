@@ -337,7 +337,7 @@ void stub_main(void) {
     fact_hex("dmw2", stub_regs[7]);
     fact_hex("dmw3", stub_regs[8]);
     puts_("K cmdline=");
-    escaped((const char *)(uintptr_t)stub_regs[1], 4096);
+    escaped((const char *)(uintptr_t)stub_regs[1], 0x10000);
     putc_('\n');
     uint64_t dtb = 0;
 #endif
