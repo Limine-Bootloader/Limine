@@ -100,6 +100,15 @@ LIMINE_TESTS_ARCH([TEST_X86_64], [$limine_tests_x86], [the x86-64 programs of ma
     LIMINE_TESTS_KERNEL_LAYOUTS([TEST_X86_64])
 ])
 
+LIMINE_TESTS_ARCH([TEST_I686], [$limine_tests_x86], [the 32-bit x86 programs of make check],
+    [i686], [i686-unknown-none-elf], [__i386__], [-m32],
+    [$limine_tests_cflags -m32 -march=i686 -mno-80387 -mno-mmx],
+    [$limine_tests_ldflags -m elf_i386], [
+    LIMINE_TESTS_LINKER([TEST_I686])
+    LIMINE_X86_CHECKS([TEST_I686])
+    TCH_TEST_LINK([TEST_I686], [script])
+])
+
 LIMINE_TESTS_ARCH([TEST_AARCH64], [$BUILD_UEFI_AARCH64], [the aarch64 programs of make check],
     [aarch64], [aarch64-unknown-none-elf], [__aarch64__], [],
     [$limine_tests_cflags -mcpu=generic -march=armv8-a+nofp+nosimd -mlittle-endian -mcmodel=small],
