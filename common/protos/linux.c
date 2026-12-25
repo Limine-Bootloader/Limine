@@ -1,14 +1,66 @@
 #if defined(UEFI)
 
-#include <stdint.h>
-#include <stddef.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <efi.h>
 #include <protos/linux.h>
-#include <lib/misc.h>
-#include <lib/tpm.h>
-#include <lib/print.h>
+#include <fs/file.h>
+#include <lib/config.h>
 #include <lib/libc.h>
+#include <lib/misc.h>
+#include <lib/print.h>
+#include <lib/tpm.h>
+#include <protos/chainload.h>
+
+void linux_verify_kernel(const struct file_handle *kernel_file) {
+    // An authenticated configuration already requires a matching kernel hash.
+    if (!misc_firmware_secure_boot || config_authenticated) {
+        return;
+    }
+
+    void *data = kernel_file->fd;
+    uint64_t size = kernel_file->size;
+    if (!kernel_file->is_memfile || data == NULL || size == 0 || size > SIZE_MAX
+     || size - 1 > UINTPTR_MAX - (uintptr_t)data) {
+        panic(false, "linux: Invalid kernel image buffer");
+    }
+
+    // Only the firmware's decision is needed. The native loader continues with
+    // the same bytes, without reopening the file.
+    struct efi_device_path_protocol *path = chainload_efi_file_path(kernel_file);
+    efi_handle handle = NULL;
+    efi_status status = gBS->load_image(
+        false, efi_image_handle, path, data, (size_t)size, &handle
+    );
+    // EFI_SECURITY_VIOLATION can also leave an image loaded.
+    efi_status unload = handle == NULL ? EFI_SUCCESS : gBS->unload_image(handle);
+    efi_status release = gBS->free_pool(path);
+    if (status != EFI_SUCCESS) {
+        if (unload != EFI_SUCCESS) {
+            panic(
+                false, "efi: LoadImage failure (%X); UnloadImage failure (%X)",
+                (uint64_t)status, (uint64_t)unload
+            );
+        }
+        if (release != EFI_SUCCESS) {
+            panic(
+                false, "efi: LoadImage failure (%X); FreePool failure (%X)",
+                (uint64_t)status, (uint64_t)release
+            );
+        }
+        panic(false, "efi: LoadImage failure (%X)", (uint64_t)status);
+    }
+    if (handle == NULL) {
+        panic(false, "efi: LoadImage returned NULL handle");
+    }
+    if (unload != EFI_SUCCESS) {
+        panic(false, "efi: UnloadImage failure (%X)", (uint64_t)unload);
+    }
+    if (release != EFI_SUCCESS) {
+        panic(false, "efi: Failed to free image data (%X)", (uint64_t)release);
+    }
+}
 
 void linux_install_efi_tpm_event_log(void) {
     if (!tpm_present()) {
@@ -65,14 +117,9 @@ out:
     tpm_release_event_log();
 }
 
-// The values are those of Linux's efi_secureboot_mode enum: 0 is unset, 2 is
-// disabled, and 3 is enabled. Secure Boot that only the firmware enforces is
-// neither of the latter: nothing has vouched for the kernel.
+// Linux efi_secureboot_mode values, enabled and disabled respectively.
 uint8_t linux_secure_boot_mode(void) {
-    if (secure_boot_active) {
-        return 3;
-    }
-    return misc_firmware_secure_boot ? 0 : 2;
+    return misc_firmware_secure_boot ? 3 : 2;
 }
 
 #endif

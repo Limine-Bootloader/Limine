@@ -5,16 +5,13 @@ import subprocess
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
-from harness.report import unescape
+from harness.report import fnv1a, unescape
 from harness import images, secureboot
 from harness.screen import Font, builtin_font
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
-from cases.linux import bzimage, hexint, stub, stub_report, x86_report
+from cases.linux import bzimage, hexint, initrd_image, stub, stub_report, x86_report
 
-# UEFI Secure Boot: what USAGE.md ("Secure Boot") says Limine enforces once
-# Secure Boot is active and a config hash is enrolled, and that without an
-# enrolled hash it treats Secure Boot as inactive. [intent] marks what only
-# Limine's code says.
+# [intent] marks what only Limine's code says.
 
 
 def b2(data):
@@ -199,32 +196,39 @@ def sb_without_config(t):
         m.stop()
 
 
-# On LoongArch the protocol has no place to tell it.
-@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=['secureboot', 'linux'])
+@check(ports=UEFI_PORTS, tags=['secureboot', 'linux'])
 def sb_linux(t):
-    """The kernel is told that Secure Boot is enabled where Limine enforces
-    it, disabled where the firmware has it off, here in Setup Mode, and
-    nothing, 0, where the firmware alone enforces it [user]."""
+    """The unsigned kernel boots only with the config enrolled or Secure Boot off."""
     image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
-    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x')
-    for keys, enrolled, want in ((True, True, 3), (True, False, 0), (False, True, 2), (False, False, 2)):
-        m = sb_boot(t, config, enrolled=enrolled, keys=keys, files={'/Image': image})
-        if t.port.is_x86:
-            mode = hexint(x86_report(t, m), 'bp.secure_boot')
-        else:
-            mode = hexint(stub_report(t, m), 'chosen.linux,uefi-secure-boot')
-        t.expect_eq(mode, want, f'the keys enrolled: {keys}, a config checksum: {enrolled}')
+    modules = [('/i', b'first'), ('/j', b'second initrd')]
+    uris = [(f'boot():{path}#{b2(data)}', None) for path, data in modules]
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}',
+                                   cmdline='x', modules=uris)
+    files = {'/Image': image, **dict(modules)}
+    m = sb_boot(t, config, enrolled=False, files=files)
+    message, _ = wait_panic(t, m)
+    t.check(message.startswith('efi: LoadImage failure'), f'unsigned Linux image refused: {message}')
+    m.stop()
+
+    for keys, enrolled, want in ((True, True, 3), (False, True, 2), (False, False, 2)):
+        m = sb_boot(t, config, enrolled=enrolled, keys=keys, files=files)
+        report = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+        name = 'ramdisk.hash' if t.port.is_x86 else 'initrd.hash'
+        t.expect_eq(hexint(report, name), int(fnv1a(initrd_image(modules)), 16), 'native initrd contents')
+        # LoongArch has no Secure Boot field in the handoff.
+        if t.port.arch != 'loongarch64':
+            field = 'bp.secure_boot' if t.port.is_x86 else 'chosen.linux,uefi-secure-boot'
+            t.expect_eq(hexint(report, field), want, f'keys: {keys}, enrolled: {enrolled}')
         m.stop()
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot', 'linux'])
 def sb_linux_modules(t):
-    """Enforcing Secure Boot, Limine takes no Linux module without a hash, or
-    with a wrong one."""
+    """An authenticated config requires a matching hash for every Linux module."""
     image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
     for uri, message in (('boot():/i', 'Secure Boot is active and URI `boot():/i` has no associated hash!'),
                          (f'boot():/i#{b2(b"other")}', 'BLAKE2b hash for URI `boot():/i` does not match!')):
-        config = 'timeout: 0\nhash_mismatch_panic: no\n' + entry(
+        config = 'timeout: 0\n' + entry(
             'Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x', modules=[(uri, None)])
         m = sb_boot(t, config, files={'/Image': image, '/i': b'a module'})
         t.expect_eq(wait_panic(t, m)[0], message, message)

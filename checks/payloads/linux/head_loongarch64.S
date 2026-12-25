@@ -15,6 +15,11 @@ _start:
     .long 0x818223cd
     .long 0
 
+// Leave room for the PE header. Only the native entry reports a boot.
+.space 512 - 64
+    move $a0, $zero
+    jr $ra
+
 .globl entry
 entry:
     la.pcrel $t0, stub_regs

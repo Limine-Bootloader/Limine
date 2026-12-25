@@ -277,6 +277,10 @@ noreturn void linux_load(char *config, char *cmdline) {
     )) == NULL)
         panic(true, "linux: Failed to open kernel with path `%#`. Is the path correct?", kernel_path);
 
+#if defined(UEFI)
+    linux_verify_kernel(kernel_file);
+#endif
+
     // Minimum size check: need at least 0x206 bytes for signature at 0x202
     if (kernel_file->size < 0x206) {
         panic(true, "linux: Kernel file too small");

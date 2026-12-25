@@ -9,8 +9,9 @@
 .section .head, "ax"
 .globl _start
 _start:
+.short 0x5a4d // c.li s4, -13 (MZ)
     j entry
-    .long 0
+.short 0
     .quad 0x200000
     .quad _image_size
     .quad 0
@@ -20,6 +21,11 @@ _start:
     .quad 0x5643534952
     .long 0x05435352
     .long 0
+
+// Leave room for the PE header. Only the native entry reports a boot.
+.space 512 - 64
+    li a0, 0
+    ret
 
 entry:
     lla t0, stub_regs

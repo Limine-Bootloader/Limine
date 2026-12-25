@@ -6,7 +6,7 @@ from harness.report import fnv1a, unescape
 from harness.ports import UEFI_PORTS
 from harness import authenticode, efivars, secureboot
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
-from cases.chainload import check_chainload_return, probe, probe_report
+from cases.chainload import EFI_ARCH, check_chainload_return, probe, probe_report
 from cases.secureboot import b2, limine_efi
 from cases.tpm import (ESCAPES, EV_IPL, LOG_FULL_WARNING, UNMEASURED_PROMPT, by_pcr, events,
                        sha256, tcg2_extends, tpm_firmware)
@@ -52,6 +52,11 @@ def authenticated_boot(t, config, files=None, *, keys=True, tpm=True, commands=N
 def efi_config(cmdline='name:authenticated info'):
     return 'timeout: 0\nserial: yes\n' + entry('EFI', protocol='efi', path='boot():/kernel.efi',
                                               cmdline=cmdline)
+
+
+def linux_config(cmdline='name:authenticated info', modules=(), extra=''):
+    return 'timeout: 0\nserial: yes\n' + entry('Linux', protocol='linux', path='boot():/kernel.efi',
+                                              cmdline=cmdline, modules=modules, extra=extra)
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
@@ -118,6 +123,50 @@ def authenticated_redundant_path_separators(t):
     device = unescape(report['device_path'])
     t.expect_eq(unescape(report['loaded_image_device_path']), device + r'/\EFI\kernel.efi',
                 'LoadImage receives the partition and canonical file path')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_unsigned_linux(t):
+    for payload in (probe(t), b'not a PE image'):
+        m = authenticated_boot(t, linux_config(), {'/kernel.efi': payload})
+        message, _ = wait_panic(t, m)
+        t.check('LoadImage' in message, f'firmware refused unauthenticated image: {message}')
+        t.check('K name=authenticated' not in m.stream(t.kernel_channel).text(), 'child was not entered')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_tampered_signature(t):
+    image = bytearray(read(signed_probe(t).path))
+    image[0x40] ^= 1
+    m = authenticated_boot(t, linux_config(), {'/kernel.efi': bytes(image)})
+    message, _ = wait_panic(t, m)
+    t.check('LoadImage' in message, f'tampered signed image refused: {message}')
+    t.check('K name=authenticated' not in m.stream(t.kernel_channel).text(),
+            'tampered child was not entered')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_revoked_linux(t):
+    """A valid db signature does not override an image hash revoked by dbx."""
+    image = read(probe(t).path)
+    image += b'\0' * (-len(image) % 8)
+    digest, _ = authenticode.image_digest(image)
+    m = authenticated_boot(t, linux_config(), {'/kernel.efi': signed_probe(t)}, revoked=digest)
+    message, _ = wait_panic(t, m)
+    t.check('LoadImage' in message, f'dbx-revoked signed image refused: {message}')
+    t.check('K name=authenticated' not in m.stream(t.kernel_channel).text(), 'revoked child was not entered')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_wrong_signer(t):
+    """PK authorises database updates, not EFI images in place of db."""
+    key, certificate = secureboot.keys(t.env)['PK']
+    image = authenticode.sign(probe(t).path, t.path('wrong-signer.efi'), key, certificate)
+    m = authenticated_boot(t, linux_config(), {'/kernel.efi': HostFile(image)})
+    message, _ = wait_panic(t, m)
+    t.check('LoadImage' in message, f'image signed by a key absent from db refused: {message}')
+    t.check('K name=authenticated' not in m.stream(t.kernel_channel).text(), 'untrusted child was not entered')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
@@ -369,3 +418,147 @@ def authenticated_locate_protocol_errors(t):
     m = authenticated_boot(t, efi_config(), tpm=False, commands='locfail:1')
     message, _ = wait_panic(t, m)
     t.check(message.startswith('tpm: Failed to locate EFI_TCG2_PROTOCOL'), f'locfail:1: {message}')
+
+
+def linux_image(t):
+    from cases.linux import bzimage, stub
+    return read((bzimage(t) if t.port.is_x86 else stub(t)).path)
+
+
+def signed_linux(t):
+    """The native test kernel with a PE header in its first sector. Its EFI
+    entry just returns success. Only a native boot produces a report."""
+    from harness import pe
+    raw = linux_image(t)
+    code = raw[512:]
+    entry_rva = pe.PAGE
+    if t.port.is_x86:
+        entry_rva += len(code)
+        code += b'\x31\xc0\xc3'  # xor eax, eax; ret
+    flags = pe.SCN_CODE | pe.SCN_READ | pe.SCN_EXECUTE
+    image = pe.build(pe.PE_MACHINES[EFI_ARCH[t.port.name]], 0, entry_rva,
+                     [(b'.text', pe.PAGE, len(code), code, flags)], True)
+    header = bytearray(image.data[:512])
+    if t.port.is_x86:
+        header[0x1f1:] = raw[0x1f1:512]
+    else:
+        header[:0x3c] = raw[:0x3c]
+    source = t.path('Image')
+    with open(source, 'wb') as f:
+        f.write(header)
+        f.write(image.data[512:])
+    return read(secureboot.sign(t.env, source, t.path('signed-Image')))
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_linux_initrd(t):
+    from cases.linux import hexint, initrd_image, stub_report, x86_report
+    command = 'console=ttyS0 initrd=/other dtb=/another'
+    modules = [('/first', b'first'), ('/second', b'second initramfs')]
+    for enrolled in (False, True):
+        image = linux_image(t) if enrolled else signed_linux(t)
+
+        def uri(path, data):
+            return 'boot():' + path + ('#' + b2(data) if enrolled else '')
+
+        config = 'timeout: 0\nmeasured_boot: no\n' + entry(
+            'Native', protocol='linux', path=uri('/vmlinuz', image), cmdline=command,
+            modules=[(uri(path, data), None) for path, data in modules])
+        files = {'/vmlinuz': image, **dict(modules)}
+        m = authenticated_boot(t, config, files, tpm=False, enrolled=enrolled,
+                               commands='faketcg2:0 fakeimage:6')
+        report = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+        if t.port.arch != 'loongarch64':
+            field = 'bp.secure_boot' if t.port.is_x86 else 'chosen.linux,uefi-secure-boot'
+            t.expect_eq(hexint(report, field), 3, 'native Secure Boot handoff')
+        args = 'cmdline' if t.port.is_x86 or t.port.arch == 'loongarch64' else 'chosen.bootargs'
+        t.expect_eq(unescape(report[args]), command, 'native command line unchanged')
+        name = 'ramdisk.hash' if t.port.is_x86 else 'initrd.hash'
+        t.expect_eq(hexint(report, name), int(fnv1a(initrd_image(modules)), 16),
+                    'both initramfs files delivered with padding')
+        text = m.stream(t.kernel_channel).text()
+        t.expect_eq(text.count('K fakeimage.load='), int(not enrolled), 'LoadImage only without enrollment')
+        t.expect_eq(text.count('K fakeimage.unload='), int(not enrolled), 'verified image unloaded')
+        t.check('K fakeimage.start=' not in text, 'no EFI entry into the kernel')
+        if not enrolled:
+            t.check('K fakeimage.load=' + fnv1a(image).lstrip('0') in text, 'firmware saw the kernel bytes')
+        evs = tcg2_extends(text)
+        t.expect_eq([desc for p, k, _, _, desc in evs if p == 9 and k == EV_IPL][:1],
+                    ['limine_cfg'], 'configuration description with or without enrollment')
+        expected = [(9, config.encode()), (8, command.encode()), (8, b'boot():/vmlinuz'), (9, image)]
+        for path, data in modules:
+            expected.extend([(8, ('boot():' + path).encode()), (9, data)])
+        t.expect_eq([(p, h, n) for p, k, h, n, _ in evs if k == EV_IPL],
+                    [(p, int(fnv1a(data), 16), len(data)) for p, data in expected],
+                    'raw config, command line, paths, kernel, and unpadded initramfs contents')
+        m.stop()
+
+
+@check(ports=['uefi-x86-64'], tags=TAGS)
+def authenticated_linux_firmware_errors(t):
+    image = signed_linux(t)
+    for mode, reason in ((3, 'LoadImage failure (0x800000000000001a); UnloadImage failure'),
+                         (4, 'UnloadImage failure')):
+        m = authenticated_boot(t, linux_config(), {'/kernel.efi': image}, tpm=False,
+                               commands=f'fakeimage:{mode}')
+        t.expect_eq(wait_panic(t, m)[0], f'efi: {reason} (0x800000000000000f)',
+                    'native boot stops if firmware cannot release the verified image')
+        m.stop()
+
+
+def linux_files(t, enrolled):
+    kernel = linux_image(t) if enrolled else signed_linux(t)
+    data = b'network or CD initrd'
+    image = 'boot():/vmlinuz'
+    initrd = 'boot():/initrd'
+    if enrolled:
+        image += '#' + b2(kernel)
+        initrd += '#' + b2(data)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=image, cmdline='native',
+                                   modules=[(initrd, None)])
+    loader = limine_efi(t, config if enrolled else None)
+    return HostFile(loader), Tree({'/boot/limine.conf': config, '/vmlinuz': kernel, '/initrd': data}), data
+
+
+def check_linux_files(t, m, data):
+    from cases.linux import hexint, x86_report
+    report = x86_report(t, m)
+    t.expect_eq(hexint(report, 'bp.secure_boot'), 3, 'authenticated native kernel')
+    t.expect_eq(hexint(report, 'ramdisk.hash'), int(fnv1a(data), 16), 'initramfs delivered')
+    m.stop()
+
+
+@check(ports=['uefi-x86-64'], tags=TAGS)
+def authenticated_el_torito_iso(t):
+    from harness.media import Fat, Iso
+    from harness.ports import Drive
+    code, _ = tpm_firmware(t, False)
+    for enrolled in (False, True):
+        loader, tree, data = linux_files(t, enrolled)
+        esp = Tree({'/EFI/BOOT/' + t.port.efi_name: loader})
+        if enrolled:
+            esp.add('/EFI/BOOT/limine.conf', 'timeout: no\n')
+        size = 8 * 1024 * 1024
+        efiboot = t.path('efiboot.img')
+        with open(efiboot, 'wb') as f:
+            f.truncate(size)
+        Fat(16, files=esp).write_into(efiboot, 0, size, t.workdir)
+        tree.add('/boot/efiboot.img', HostFile(efiboot))
+        iso = t.path('el-torito.iso')
+        Iso(tree, uefi_boot='/boot/efiboot.img', hybrid=False).build(iso, t.workdir)
+        variables = secureboot.enrolled_vars(t.env, t.port, t.path('isovars.fd'))
+        m = t.machine(drives=[Drive(iso, media='cdrom', bootindex=0)],
+                      code_file=code, vars_file=variables, **secureboot.machine_options(t.port))
+        check_linux_files(t, m, data)
+
+
+@check(ports=['uefi-x86-64'], tags=TAGS)
+def authenticated_pxe(t):
+    code, _ = tpm_firmware(t, False)
+    for enrolled in (False, True):
+        loader, tree, data = linux_files(t, enrolled)
+        tree.add('/' + t.port.efi_name, loader)
+        variables = secureboot.enrolled_vars(t.env, t.port, t.path('pxevars.fd'))
+        m = t.boot_pxe(tree, t.port.efi_name, code_file=code, vars_file=variables,
+                       **secureboot.machine_options(t.port))
+        check_linux_files(t, m, data)
