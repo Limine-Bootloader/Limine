@@ -18,9 +18,9 @@ AC_DEFUN([LIMINE_TESTS_QEMU], [
 AC_DEFUN([LIMINE_TESTS_LINT], [
     AC_MSG_CHECKING([for what make lint lacks])
     LINT_LACKS=""
-    AS_IF([$PYTHON3 -c 'import sys; sys.exit(sys.version_info < (3, 13))' >/dev/null 2>&1],
+    AS_IF([$PYTHON -c 'import sys; sys.exit(sys.version_info < (3, 13))' >/dev/null 2>&1],
         [], [LINT_LACKS="$LINT_LACKS, Python 3.13 or later"])
-    AS_IF([$PYTHON3 -c 'import clang.cindex; clang.cindex.Index.create()' >/dev/null 2>&1],
+    AS_IF([$PYTHON -c 'import clang.cindex; clang.cindex.Index.create()' >/dev/null 2>&1],
         [], [LINT_LACKS="$LINT_LACKS, the Python bindings of libclang"])
     for limine_prog in clang gcc git llvm-mc; do
         AS_IF([$limine_prog --version >/dev/null 2>&1], [],
@@ -38,12 +38,13 @@ AC_DEFUN([LIMINE_TESTS_LINT], [
 # and for what make lint needs. What single checks need is left to these, which
 # are skipped without it.
 AC_DEFUN([LIMINE_TESTS], [
-    TCH_GET_PROG([PYTHON3], [python3])
-    AC_MSG_CHECKING([whether $PYTHON3 is Python 3.8 or later])
-    AS_IF([$PYTHON3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1],
+    AS_IF([test -z "$PYTHON"], [AC_CHECK_PROGS([PYTHON], [python3 python], [python3])])
+    PYTHON="$(tch_rel2abs "$PYTHON")"
+    AC_MSG_CHECKING([whether $PYTHON is Python 3.8 or later])
+    AS_IF([$PYTHON -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1],
         [AC_MSG_RESULT([yes])],
         [AC_MSG_RESULT([no])
-         AC_MSG_ERROR([$PYTHON3 is not Python 3.8 or later, which make check needs])])
+         AC_MSG_ERROR([$PYTHON is not Python 3.8 or later, which make check needs, set PYTHON to one])])
     AS_IF([test -n "$BUILD_BIOS" || test "x$BUILD_ANY_UEFI" = "xyes"], [
         AC_CHECK_PROG([MFORMAT_FOUND], [mformat], [yes])
         AS_IF([test "x$MFORMAT_FOUND" != "xyes"],

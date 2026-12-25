@@ -51,8 +51,8 @@ terminal or over SSH, and they need no root privileges.
 The checks need a tree configured with `--enable-tests`, which `--enable-all`
 does not turn on. Besides what building Limine needs, `configure` then looks
 for what every run of the checks needs, and stops where it is missing:
-- Python 3.8 or later, as `python3`, or the command that `PYTHON3` names when
-  given to `configure`;
+- Python 3.8 or later, as `python3`, or else `python`, or the command that
+  `PYTHON` names when given to `configure`;
 - `mtools`, which makes the disk images;
 - QEMU 9.2 or later, for the ports that are enabled: `qemu-system-x86_64` for
   the BIOS, IA-32 UEFI, and x86-64 UEFI ports, and `qemu-system-aarch64`,
