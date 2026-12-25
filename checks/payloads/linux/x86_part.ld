@@ -9,6 +9,10 @@ SECTIONS
         *(.text .text.*)
     }
     .rodata : { *(.rodata .rodata.*) }
+    .dynsym : { *(.dynsym) }
+    .dynstr : { *(.dynstr) }
+    .gnu.hash : { *(.gnu.hash) }
+    .hash : { *(.hash) }
     .data : { *(.data .data.*) }
     .got : { *(.got) }
     .got.plt : { *(.got.plt) }
