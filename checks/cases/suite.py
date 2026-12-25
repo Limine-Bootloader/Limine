@@ -56,6 +56,26 @@ def selection_mistakes(t):
                 'one selected')
 
 
+@check(ports=['bios'], tags=['suite'])
+def firmware_fetched_where_needed(t):
+    """The UEFI firmware is asked of the build where checks on a UEFI port are
+    to run, but not for BIOS alone, nor where --ovmfdir gives it."""
+    log, make = t.path('make.log'), t.path('make')
+    with open(make, 'w') as f:
+        f.write('#!/bin/sh\necho "$*" >>make.log\nexit 1\n')
+    os.chmod(make, 0o755)
+    for args, wanted in ((('-p', 'bios'), False), (('-p', 'bios', '-p', 'uefi-x86-64'), True),
+                         (('-p', 'uefi-x86-64', '--ovmfdir', t.workdir), False)):
+        open(log, 'w').close()
+        # Nothing runs, as this make builds none of the programs to boot.
+        res = subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
+                              t.env.builddir, '--outdir', t.path('results'), *args], cwd=t.workdir,
+                             env=dict(os.environ, MAKE=make), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        t.require(res.returncode == 1, f'{args}: run-checks stopped: {res.stdout.decode()}')
+        with open(log) as f:
+            t.expect_eq('edk2-ovmf-bins' in f.read(), wanted, f'{args}: whether the firmware is asked for')
+
+
 @check(ports=['bios'], tags=['suite'], timeout=120)
 def budget_per_machine(t):
     """A check's budget restarts with each machine it starts, so that one

@@ -37,12 +37,21 @@ def painter(stream):
     return lambda text, code: text
 
 
+def make(env, *args, **kwargs):
+    """Run the build tree's make, which knows the toolchain that builds Limine,
+    the ports it builds, and the firmware's release."""
+    # It is GNU make, which some systems call gmake.
+    program = os.environ.get('MAKE') or shutil.which('gmake') or 'make'
+    return subprocess.run([program, '-C', env.builddir, *args], **kwargs)
+
+
+def fetch_firmware(env):
+    if make(env, '-s', 'edk2-ovmf-bins').returncode != 0:
+        raise SystemExit('fetching the UEFI firmware failed')
+
+
 def build_payloads(env, jobs):
-    # The build tree's make knows the toolchain that builds Limine, and the
-    # ports it builds. It is GNU make, which some systems call gmake.
-    make = os.environ.get('MAKE') or shutil.which('gmake') or 'make'
-    argv = [make, '-C', env.builddir, f'-j{jobs}', 'check-payloads']
-    res = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    res = make(env, f'-j{jobs}', 'check-payloads', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if res.returncode != 0:
         sys.stdout.write(res.stdout.decode(errors='replace'))
         raise SystemExit('building the check payloads failed')
@@ -181,13 +190,15 @@ def main(argv=None):
                 continue
             selected.append((c, p))
     if unbuilt:
-        print(f'not built, left out: {", ".join(sorted(unbuilt))}')
+        print(f'not built, left out: {", ".join(sorted(unbuilt))}', flush=True)
 
     if args.list:
         for c, p in selected:
             print(f'{c.full_name}[{p}]')
         return 0
 
+    if args.ovmfdir is None and any(PORTS[p].is_uefi for _, p in selected):
+        fetch_firmware(env)
     if not args.no_build:
         print('Building the programs the checks boot', flush=True)
         build_payloads(env, args.jobs * 2)

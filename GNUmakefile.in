@@ -209,7 +209,7 @@ override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(ca
 # kept from caching bytecode beside their sources.
 # CHECKFLAGS passes options to checks/run-checks, such as "-p bios -t menu".
 .PHONY: check
-check: all edk2-ovmf-bins
+check: all
 	PYTHONDONTWRITEBYTECODE=1 MAKE='$(call SHESCAPE,$(MAKE_COMMAND))' $(PYTHON3) '$(call SHESCAPE,$(SRCDIR))/checks/run-checks' --builddir '$(call SHESCAPE,$(BUILDDIR))' -j $(PARALLELISM) $(CHECKFLAGS)
 
 # The programs the checks boot, built for the ports the build enabled with the
@@ -237,6 +237,7 @@ check-clean:
 
 # The UEFI firmware the checks boot: the release, and the SHA-256 digest of its
 # archive. A file named after the release, made last, marks it as unpacked.
+# checks/run-checks makes it where a check it is to run needs it.
 override OVMF_RELEASE := 20261124T171634Z
 override OVMF_SHA256 := b429665f0bba3bd03bdd147508130cc3ff29e195d615711ed0bda89b61455526
 
