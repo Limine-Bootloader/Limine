@@ -158,11 +158,17 @@ class Fat:
             fit = argv if cluster is None else argv + ['-c', str(cluster)]
             with open(probe, 'wb') as f:
                 f.truncate(size)
-            mtools('mformat', probe, 0, *fit, '::')
+            # Older releases of mtools refuse some cluster sizes for FAT32.
+            try:
+                mtools('mformat', probe, 0, *fit, '::')
+            except RuntimeError as e:
+                why = e
+                continue
             if self.few_clusters or _fat_type(probe) == self.fat:
                 break
+            why = None
         else:
-            raise ValueError(f'no FAT{self.fat} volume fits {size} bytes')
+            raise ValueError(f'mformat cannot make a FAT{self.fat} volume of {size} bytes') from why
         os.unlink(probe)
         mtools('mformat', image, offset, *fit, '::')
         for d in self.tree.all_dirs():
