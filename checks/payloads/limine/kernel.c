@@ -472,29 +472,6 @@ __attribute__((unused)) static void check_memmap(void) {
         }
     }
     fact("memmap.usable_bytes", "%lu", usable);
-    // How varied the bytes in each usable entry are, for randomise_memory:
-    // the distinct values among those of every 4KiB page in up to 64 of them.
-    // Only when asked to, as it takes time.
-    bool sample = cmdline_request.response != NULL && strcmp(cmdline_request.response->cmdline, "sample-memory") == 0;
-    for (uint64_t i = 0; sample && have_hhdm && i < r->entry_count; i++) {
-        struct limine_memmap_entry *e = r->entries[i];
-        if (e->type != LIMINE_MEMMAP_USABLE) {
-            continue;
-        }
-        uint64_t pages = e->length / 4096, step = pages > 64 ? pages / 64 : 1;
-        for (uint64_t pg = 0; pg < pages; pg += step) {
-            const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)(e->base + pg * 4096 + hhdm_offset);
-            bool seen[256] = { false };
-            unsigned distinct = 0;
-            for (uint64_t k = 0; k < 4096; k++) {
-                if (!seen[p[k]]) {
-                    seen[p[k]] = true;
-                    distinct++;
-                }
-            }
-            kprintf("K memmap.usable_page=%lx %u\n", e->base + pg * 4096, distinct);
-        }
-    }
     check(sorted, "memmap.sorted", "entries are not sorted by base");
     check(aligned, "memmap.strict_alignment", "see above");
     check(nonoverlap, "memmap.strict_nonoverlap", "see above");

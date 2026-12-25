@@ -58,7 +58,6 @@ uint64_t pmm_check_type(uint64_t addr);
 bool memmap_alloc_range_in(struct memmap_entry *m, size_t *_count,
                            uint64_t base, uint64_t length, uint32_t type, uint32_t overlay_type, bool do_panic, bool simulation, bool new_entry);
 bool memmap_alloc_range(uint64_t base, uint64_t length, uint32_t type, uint32_t overlay_type, bool panic, bool simulation, bool new_entry);
-void pmm_randomise_memory(void);
 
 void *ext_mem_alloc_size_t(size_t count);
 void *ext_mem_alloc(uint64_t count);
@@ -77,7 +76,6 @@ void *pmm_realloc(void *old_ptr, uint64_t old_size, uint64_t new_size);
 
 #if defined(UEFI)
 void pmm_release_uefi_mem(void);
-void pmm_claim_all_usable(void);
 void pmm_leave_firmware_allocations(void);
 #endif
 

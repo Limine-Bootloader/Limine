@@ -663,50 +663,6 @@ static void pmm_disown_from(uint64_t top) {
 }
 #endif
 
-static void pmm_mark_claimed(uint64_t base, uint64_t top) {
-    for (size_t i = 0; i < memmap_entries; i++) {
-        if (memmap[i].type != MEMMAP_USABLE) {
-            continue;
-        }
-
-        uint64_t entry_top = CHECKED_ADD(memmap[i].base, memmap[i].length, continue);
-        uint64_t claimed_base = MAX(memmap[i].base, base);
-        uint64_t claimed_top = MIN(entry_top, top);
-        if (claimed_base >= claimed_top) {
-            continue;
-        }
-
-        memmap_alloc_range_in(
-            untouched_memmap, &untouched_memmap_entries, claimed_base,
-            claimed_top - claimed_base, MEMMAP_USABLE, 0, true, false, true
-        );
-    }
-}
-
-void pmm_claim_all_usable(void) {
-    if (!claim_on_demand) {
-        return;
-    }
-
-    // What the firmware refuses is retyped, so the walk goes from the top down,
-    // as in pmm_disown_from().
-    for (size_t i = memmap_entries; i-- > 0; ) {
-        if (memmap[i].type != MEMMAP_USABLE) {
-            continue;
-        }
-
-        uint64_t base = memmap[i].base;
-        uint64_t top = CHECKED_ADD(base, memmap[i].length, continue);
-        uint64_t run_base, run_top;
-
-        while (pmm_first_unclaimed(base, top, &run_base, &run_top)) {
-            pmm_claim_uefi_pages(run_base, (size_t)((run_top - run_base) / PAGE_SIZE));
-            pmm_mark_claimed(run_base, run_top);
-            base = run_top;
-        }
-    }
-}
-
 void pmm_leave_firmware_allocations(void) {
     if (!claim_on_demand) {
         return;

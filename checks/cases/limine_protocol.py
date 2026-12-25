@@ -601,31 +601,6 @@ def aarch64_entry_nonvhe(t):
     t.expect_eq(report.int('aarch64.el'), 2, '[spec] EL2 with VHE')
 
 
-@check(ports=ALL_PORTS, tags=['limine-protocol'])
-def randomise_memory(t):
-    """randomise_memory: yes, or its alias randomize_memory, fills RAM with
-    random data at boot (CONFIG.md): most usable memory reaches the executable
-    holding every byte value. Not all of it does [observed]."""
-    for option in ('randomise_memory', 'randomize_memory'):
-        report, m, _ = boot_kernel(t, config_globals=f'timeout: 0\n{option}: yes\n', cmdline='sample-memory')
-        check_report_clean(t, report)
-        # The executable samples each usable entry about 64 times whatever its
-        # size, so each sample is weighed by the pages it stands for.
-        usable = [(int(base, 16), int(length, 16)) for base, length, kind in
-                  (v.split() for v in report.indexed('memmap')) if kind == 'usable']
-        random = total = 0
-        for v in report.multi.get('memmap.usable_page', []):
-            addr, distinct = v.split()
-            addr = int(addr, 16)
-            base, length = next(e for e in usable if e[0] <= addr < e[0] + e[1])
-            pages = length // 4096
-            weight = min(max(pages // 64, 1), pages - (addr - base) // 4096)
-            total += weight
-            random += weight if int(distinct) >= 250 else 0
-        t.check(random * 2 > total > 0, f'[spec] {option}: {random} of {total} usable pages random, by sample')
-        m.stop()
-
-
 @check(ports=['bios', 'uefi-ia32', 'uefi-x86-64'], tags=['limine-protocol', 'paging'])
 def x86_1gib_pages(t):
     """On a CPU with 1GiB pages the direct map may use them; every mapping the

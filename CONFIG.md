@@ -147,11 +147,6 @@ Miscellaneous:
 * `terse` - If set to `yes`, suppress informational loading messages (such as
   "Loading kernel" and "Loading module") when booting any entry. The menu and
   any error or panic messages remain unaffected. Defaults to `no`.
-* `randomise_memory` - If set to `yes`, randomise the contents of RAM at bootup
-  in order to find bugs related to non zeroed memory or for security reasons.
-  This option will slow down boot time significantly. In the case of IA-32,
-  BIOS or UEFI, this will only randomise memory below 4GiB.
-* `randomize_memory` - Alias of `randomise_memory`.
 * `hash_mismatch_panic` - If set to `no`, do not panic if there is a hash
   mismatch for a file. A warning is printed and Limine then waits for a
   keypress: `Y` continues the boot, any other key returns to the menu. Forced
