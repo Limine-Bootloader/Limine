@@ -6,6 +6,9 @@ on:
     branches: [ '**' ]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   run_checks:
     name: Run the checks (${{ matrix.toolchain }}, ${{ matrix.port }})
