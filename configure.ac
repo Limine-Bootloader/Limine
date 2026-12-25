@@ -213,8 +213,9 @@ TCH_TOOLCHAIN([CC_FOR_TARGET], [CFLAGS_FOR_TARGET], [LD_FOR_TARGET], [LDFLAGS_FO
     [OBJCOPY_FOR_TARGET OBJDUMP_FOR_TARGET READELF_FOR_TARGET], [ELF])
 AS_IF([test "x$NEED_NASM" = "xyes"], [
     TCH_GET_PROG([NASM], [nasm])
-    # nasm before 2.12.02 rejects the warnings that the build turns off.
-    TCH_TOOL([NASM], [Limine], [NASM 2.12.02])
+    # With nasm 2.12.02, GNU ld mixes debug relocations into Limine's own, and
+    # 2.13 and 2.13.01 warn of negative values without a cause.
+    TCH_TOOL([NASM], [Limine], [NASM 2.13.02])
 ])
 # The oldest versions that the build and its dependencies work with.
 TCH_COMPILER_VERSION([Limine], [5])
