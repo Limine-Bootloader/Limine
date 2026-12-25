@@ -151,8 +151,8 @@ def mouse_setup_keys_simulated(t):
         f.write(code[code.index('#define I8042_DATA'):code.index('static int process_packet_byte')]
                 + code[flush:code.index('\n}', flush) + 2] + '\n')
     exe = t.path('i8042')
-    res = subprocess.run(build_cc(t) + ['-std=gnu11', '-O2', '-I', t.workdir, os.path.join(SIM, 'i8042.c'),
-                                        '-o', exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    res = subprocess.run(build_cc() + ['-std=gnu11', '-I', t.workdir, os.path.join(SIM, 'i8042.c'),
+                                       '-o', exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     t.require(res.returncode == 0, 'building the simulation failed:\n' + res.stdout.decode(errors='replace'))
     r = Report(subprocess.run([exe], stdout=subprocess.PIPE, timeout=120).stdout.decode(), 'B I8042-SIM')
     t.require(r.done is not None, 'the simulation did not finish')
