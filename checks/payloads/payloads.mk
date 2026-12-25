@@ -441,7 +441,7 @@ multiboot/mb2/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb2_head.asm $(PAYLOADS)/mu
 	@$$(READELF_FOR_TARGET) -r $$(@D)/relocs.elf | $$(AWK) '/^Relocation section/ { sec = $$$$3 } \
 		/R_386_32 |R_386_GOT32/ && sec !~ /multiboot|debug/ { bad = 1 } END { exit bad }' \
 		|| { echo 'the Multiboot 2 kernel holds an absolute address' >&2; exit 1; }
-	$$(OBJCOPY_FOR_TARGET) --wildcard --remove-section='.rel*' $$(@D)/relocs.elf $$@
+	$$(OBJCOPY_FOR_TARGET) --wildcard --remove-section='.rel.*' $$(@D)/relocs.elf $$@
 
 multiboot/mb2/$(1)/kernel.bin: multiboot/mb2/$(1)/kernel.elf
 	$$(OBJCOPY_FOR_TARGET) -O binary $$< $$@
