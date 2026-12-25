@@ -229,3 +229,18 @@ def sb_linux_modules(t):
         m = sb_boot(t, config, files={'/Image': image, '/i': b'a module'})
         t.expect_eq(wait_panic(t, m)[0], message, message)
         m.stop()
+
+
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=['secureboot', 'linux', 'tpm'])
+def sb_linux_empty_initrd(t):
+    """An empty module is hashed and measured but takes no space in the handoff."""
+    from cases.tpm import tpm_firmware
+    tpm_firmware(t)
+    image = bytearray(read(bzimage(t).path))
+    image[0x22c:0x230] = b'\xff' * 4  # initrd_addr_max
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}',
+                                   modules=[(f'boot():/empty#{b2(b"")}', None)])
+    m = sb_boot(t, config, files={'/Image': bytes(image), '/empty': b''}, tpm=t.software_tpm())
+    report = x86_report(t, m)
+    t.expect_eq((hexint(report, 'bp.ramdisk_image'), hexint(report, 'bp.ramdisk_size')), (0, 0),
+                'no ramdisk for an empty module')
