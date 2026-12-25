@@ -359,8 +359,7 @@ bios-payloads: bios/bootrec.bin bios/a20off.bin bios/a20off-noint15.bin \
 	bios/pxequirk-noreply.bin
 
 # The Multiboot 1 check kernel, in the header flavours the checks need. Variant:
-# name, header flags, extra defines. The a.out kludge ones are flat binaries,
-# and one ELF64 container holds the plain 32-bit kernel too.
+# name, header flags, extra defines. The a.out kludge ones are flat binaries.
 override MB1_VARIANTS := \
     elf:0x2: \
     video:0x6:-DMODE_TYPE=0,-DWIDTH=800,-DHEIGHT=600,-DDEPTH=32 \
@@ -391,9 +390,6 @@ override MB_KERNELS += multiboot/mb1/$(1)/kernel.elf multiboot/mb1/$(1)/kernel.b
 endef
 
 $(foreach v,$(MB1_VARIANTS),$(eval $(call mb1_kernel,$(word 1,$(subst :, ,$(v))),$(word 2,$(subst :, ,$(v))),$(word 3,$(subst :, ,$(v))))))
-
-multiboot/mb1/elf/kernel64.elf: multiboot/mb1/elf/kernel.elf
-	$(OBJCOPY_FOR_TARGET) -O elf64-x86-64 $< $@
 
 multiboot/mb1/probe/kernel.elf: $(PAYLOADS)/multiboot/mb1_probe.asm $(PAYLOADS)/multiboot/mb.ld \
 		$(BUILT_BY)
@@ -446,11 +442,7 @@ multiboot/mb2/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb2_head.asm $(PAYLOADS)/mu
 multiboot/mb2/$(1)/kernel.bin: multiboot/mb2/$(1)/kernel.elf
 	$$(OBJCOPY_FOR_TARGET) -O binary $$< $$@
 
-multiboot/mb2/$(1)/kernel64.elf: multiboot/mb2/$(1)/kernel.elf
-	$$(OBJCOPY_FOR_TARGET) -O elf64-x86-64 $$< $$@
-
-override MB_KERNELS += multiboot/mb2/$(1)/kernel.elf multiboot/mb2/$(1)/kernel.bin \
-    multiboot/mb2/$(1)/kernel64.elf
+override MB_KERNELS += multiboot/mb2/$(1)/kernel.elf multiboot/mb2/$(1)/kernel.bin
 endef
 
 $(foreach v,$(MB2_VARIANTS),$(eval $(call mb2_kernel,$(word 1,$(subst :, ,$(v))),$(word 2,$(subst :, ,$(v))))))
@@ -462,7 +454,7 @@ multiboot/mb2/hdr%.bin: $(PAYLOADS)/multiboot/mb2_flat.asm $(BUILT_BY)
 	$(NASM_FLAT) -DHEADER_OFFSET=$* $< -o $@
 
 .PHONY: multiboot-kernels
-multiboot-kernels: $(MB_KERNELS) multiboot/mb1/elf/kernel64.elf \
+multiboot-kernels: $(MB_KERNELS) \
 	$(foreach o,$(MB1_HEADER_OFFSETS),multiboot/mb1/hdr$(o).bin) \
 	$(foreach o,$(MB2_HEADER_OFFSETS),multiboot/mb2/hdr$(o).bin)
 

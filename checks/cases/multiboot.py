@@ -1,6 +1,7 @@
 import struct
 
 from harness.api import check
+from harness.elf import ElfFile
 from harness.media import HostFile, Tree
 from harness.ports import X86_PORTS, Drive
 from harness.report import Report, fnv1a, unescape
@@ -199,12 +200,12 @@ def mb1_elf(t):
 def mb1_elf64_container(t):
     """[intent] The same 32-bit kernel in an ELF64 file loads too; its
     section headers are passed in their 64-bit form."""
-    path = mb1_kernel(t, 'elf', 'kernel64.elf')
-    m = boot_mb1(t, HostFile(path), cmdline='', modules=[])
+    path = mb1_kernel(t)
+    data = ElfFile(read(path)).as_elf64()
+    m = boot_mb1(t, data, cmdline='', modules=[])
     r = mb1_report(t, m)
     check_machine_state(t, r)
-    data = open(path, 'rb').read()
-    check_mbi(t, r, '', [], kernel_range(mb1_kernel(t)), elf=data)
+    check_mbi(t, r, '', [], kernel_range(path), elf=data)
     t.expect_eq(h(r, 'elf.size'), 64, 'ELF64 section headers')
 
 
