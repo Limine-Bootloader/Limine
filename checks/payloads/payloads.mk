@@ -43,6 +43,12 @@ override LAYOUT_CFLAGS_shared := -fPIC
 override LAYOUT_LDFLAGS_shared := -shared -z text
 override LAYOUT_CFLAGS_shared_loongarch64 := $(TEST_LOONGARCH64_GOT_CFLAGS)
 
+# nasm runs as in Limine's own build: with the same warnings, and with the
+# flags given for it but for flat binaries.
+override NASM_WARNINGS := -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG)
+override NASM_FLAT := $(NASM) -f bin $(NASM_WARNINGS)
+override NASM_ELF = $(NASM) -f $(1) $(patsubst -g,-g -F dwarf,$(NASMFLAGS_FOR_TARGET)) $(NASM_WARNINGS)
+
 # The highest paging mode in the protocol's numbering, per architecture.
 override PAGING_TOP_x86_64 := 1
 override PAGING_TOP_aarch64 := 1
@@ -237,7 +243,7 @@ override X86_STUB_LDFLAGS := -pie -z text --defsym=PART_BASE=0
 linux/x86/part_a.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry32.asm $(PAYLOADS)/linux/x86_part.ld
 	$(MKDIR_P) $(@D)
 	$(CC_FOR_TARGET) $(TEST_I686_CFLAGS) $(X86_STUB_CFLAGS) -c $< -o $(@D)/stub32.o
-	$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/linux/x86_entry32.asm -o $(@D)/entry32.o
+	$(call NASM_ELF,elf32) $(PAYLOADS)/linux/x86_entry32.asm -o $(@D)/entry32.o
 	$(LD_FOR_TARGET) $(TEST_I686_LDFLAGS) $(X86_STUB_LDFLAGS) \
 		-T $(PAYLOADS)/linux/x86_part.ld $(@D)/entry32.o $(@D)/stub32.o -o $(@D)/part_a.elf
 	@if $(READELF_FOR_TARGET) -r $(@D)/part_a.elf | $(GREP) -q R_386; then \
@@ -247,7 +253,7 @@ linux/x86/part_a.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry32
 linux/x86/part_b.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry64.asm $(PAYLOADS)/linux/x86_part.ld
 	$(MKDIR_P) $(@D)
 	$(CC_FOR_TARGET) $(TEST_X86_64_CFLAGS) $(X86_STUB_CFLAGS) -c $< -o $(@D)/stub64.o
-	$(NASM) -f elf64 -Wall -w-reloc -Werror $(PAYLOADS)/linux/x86_entry64.asm -o $(@D)/entry64.o
+	$(call NASM_ELF,elf64) $(PAYLOADS)/linux/x86_entry64.asm -o $(@D)/entry64.o
 	$(LD_FOR_TARGET) $(TEST_X86_64_LDFLAGS) $(X86_STUB_LDFLAGS) \
 		-T $(PAYLOADS)/linux/x86_part.ld $(@D)/entry64.o $(@D)/stub64.o -o $(@D)/part_b.elf
 	@if $(READELF_FOR_TARGET) -r $(@D)/part_b.elf | $(GREP) -q R_X86_64; then \
@@ -255,7 +261,7 @@ linux/x86/part_b.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry64
 	$(OBJCOPY_FOR_TARGET) -O binary $(@D)/part_b.elf $@
 
 linux/x86/pm.bin: $(PAYLOADS)/linux/x86_pm.asm linux/x86/part_a.bin linux/x86/part_b.bin
-	$(NASM) -f bin -Wall -w-reloc -Werror -i linux/x86/ $< -o $@
+	$(NASM_FLAT) -i linux/x86/ $< -o $@
 
 # Variant: version, loadflags, xloadflags, relocatable, preferred address,
 # initrd_addr_max.
@@ -271,7 +277,7 @@ override X86_BZIMAGE_VARIANTS := \
 override define x86_bzimage
 linux/x86/$(1)/bzImage: $(PAYLOADS)/linux/x86_head.asm linux/x86/pm.bin $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(NASM) -f bin -Wall -w-reloc -Werror -i linux/x86/ -DVERSION=$(2) -DLOADFLAGS=$(3) -DXLOADFLAGS=$(4) \
+	$$(NASM_FLAT) -i linux/x86/ -DVERSION=$(2) -DLOADFLAGS=$(3) -DXLOADFLAGS=$(4) \
 		-DRELOCATABLE=$(5) -DPREF_ADDRESS=$(6) -DINITRD_ADDR_MAX=$(7) $$< -o $$@
 
 override X86_BZIMAGES += linux/x86/$(1)/bzImage
@@ -281,15 +287,15 @@ $(foreach v,$(X86_BZIMAGE_VARIANTS),$(eval $(call x86_bzimage,$(word 1,$(subst :
 
 bios/bootrec.bin: $(PAYLOADS)/bios/bootrec.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror $< -o $@
+	$(NASM_FLAT) $< -o $@
 
 bios/a20off.bin: $(PAYLOADS)/bios/a20off.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror $< -o $@
+	$(NASM_FLAT) $< -o $@
 
 bios/a20off-noint15.bin: $(PAYLOADS)/bios/a20off.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DBREAK_INT15 $< -o $@
+	$(NASM_FLAT) -DBREAK_INT15 $< -o $@
 
 # name:defines
 override BIOS_QUIRKS := \
@@ -318,7 +324,7 @@ override BIOS_QUIRKS := \
 override define bios_quirk
 bios/quirk-$(1).bin: $(PAYLOADS)/bios/quirks.asm $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(NASM) -f bin -Wall -w-reloc -Werror $$(patsubst %,-D%,$$(subst $$(COMMA), ,$(2))) $$< -o $$@
+	$$(NASM_FLAT) $$(patsubst %,-D%,$$(subst $$(COMMA), ,$(2))) $$< -o $$@
 
 override BIOS_QUIRK_BINS += bios/quirk-$(1).bin
 endef
@@ -327,15 +333,15 @@ $(foreach q,$(BIOS_QUIRKS),$(eval $(call bios_quirk,$(word 1,$(subst :, ,$(q))),
 
 bios/pxequirk-halves.bin: $(PAYLOADS)/bios/pxequirks.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DLOWER_HALVES $< -o $@
+	$(NASM_FLAT) -DLOWER_HALVES $< -o $@
 
 bios/pxequirk-lowered.bin: $(PAYLOADS)/bios/pxequirks.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DLOWERED $< -o $@
+	$(NASM_FLAT) -DLOWERED $< -o $@
 
 bios/pxequirk-noreply.bin: $(PAYLOADS)/bios/pxequirks.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DNO_REPLY $< -o $@
+	$(NASM_FLAT) -DNO_REPLY $< -o $@
 
 .PHONY: linux-stubs
 linux-stubs: $(LINUX_STUBS) $(if $(X86_PORTS),$(X86_BZIMAGES))
@@ -362,12 +368,12 @@ multiboot/mb1/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb1_head.asm $(PAYLOADS)/mu
 		$(PAYLOADS)/multiboot/mbio.c $(PAYLOADS)/multiboot/mbio.h $(PAYLOADS)/multiboot/mb_idt.asm \
 		$(PAYLOADS)/multiboot/mb.ld $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(NASM) -f elf32 -Wall -w-reloc -Werror -DFLAGS=$(2) $$(subst $$(COMMA), ,$(3)) \
+	$$(call NASM_ELF,elf32) -DFLAGS=$(2) $$(subst $$(COMMA), ,$(3)) \
 		$(PAYLOADS)/multiboot/mb1_head.asm -o $$(@D)/head.o
 	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fno-PIC $$(CPPFLAGS) $$(subst $$(COMMA), ,$(3)) \
 		-c $(PAYLOADS)/multiboot/mb1.c -o $$(@D)/mb1.o
 	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fno-PIC $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
-	$$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/multiboot/mb_idt.asm -o $$(@D)/idt.o
+	$$(call NASM_ELF,elf32) $(PAYLOADS)/multiboot/mb_idt.asm -o $$(@D)/idt.o
 	$$(LD_FOR_TARGET) $$(TEST_I686_LDFLAGS) -static -T $(PAYLOADS)/multiboot/mb.ld \
 		$$(@D)/head.o $$(@D)/mb1.o $$(@D)/mbio.o $$(@D)/idt.o -o $$@
 
@@ -385,7 +391,7 @@ multiboot/mb1/elf/kernel64.elf: multiboot/mb1/elf/kernel.elf
 multiboot/mb1/probe/kernel.elf: $(PAYLOADS)/multiboot/mb1_probe.asm $(PAYLOADS)/multiboot/mb.ld \
 		$(PAYLOADS)/payloads.mk
 	$(MKDIR_P) $(@D)
-	$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/multiboot/mb1_probe.asm -o $(@D)/probe.o
+	$(call NASM_ELF,elf32) $(PAYLOADS)/multiboot/mb1_probe.asm -o $(@D)/probe.o
 	$(LD_FOR_TARGET) $(TEST_I686_LDFLAGS) -static -T $(PAYLOADS)/multiboot/mb.ld \
 		$(@D)/probe.o -o $@
 
@@ -395,7 +401,7 @@ override MB1_HEADER_OFFSETS := 8160 8164 8180 8184 8192
 
 multiboot/mb1/hdr%.bin: $(PAYLOADS)/multiboot/mb1_flat.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DHEADER_OFFSET=$* $< -o $@
+	$(NASM_FLAT) -DHEADER_OFFSET=$* $< -o $@
 
 # The Multiboot 2 check kernel: position independent code, linked at 3MiB like
 # the Multiboot 1 one, which the relocatable header tag can move. Only the
@@ -420,7 +426,7 @@ override define mb2_kernel
 multiboot/mb2/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb2_head.asm $(PAYLOADS)/multiboot/mb2.c \
 		$(PAYLOADS)/multiboot/mbio.c $(PAYLOADS)/multiboot/mbio.h $(PAYLOADS)/multiboot/mb.ld $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(NASM) -f elf32 -Wall -w-reloc -Werror $$(subst $$(COMMA), ,$(2)) $(PAYLOADS)/multiboot/mb2_head.asm -o $$(@D)/head.o
+	$$(call NASM_ELF,elf32) $$(subst $$(COMMA), ,$(2)) $(PAYLOADS)/multiboot/mb2_head.asm -o $$(@D)/head.o
 	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fPIE $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mb2.c -o $$(@D)/mb2.o
 	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fPIE -fvisibility=hidden $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
 	$$(LD_FOR_TARGET) $$(TEST_I686_LDFLAGS) -static --emit-relocs \
@@ -446,7 +452,7 @@ override MB2_HEADER_OFFSETS := 32704 32712 32752 32760 32768
 
 multiboot/mb2/hdr%.bin: $(PAYLOADS)/multiboot/mb2_flat.asm
 	$(MKDIR_P) $(@D)
-	$(NASM) -f bin -Wall -w-reloc -Werror -DHEADER_OFFSET=$* $< -o $@
+	$(NASM_FLAT) -DHEADER_OFFSET=$* $< -o $@
 
 .PHONY: multiboot-kernels
 multiboot-kernels: $(MB_KERNELS) multiboot/mb1/elf/kernel64.elf \
