@@ -12,15 +12,6 @@ override X86_PORTS := $(filter bios uefi-ia32 uefi-x86-64,$(ENABLED_PORTS))
 override LIMINE_ARCHS := $(if $(X86_PORTS),x86_64) \
     $(patsubst uefi-%,%,$(filter uefi-aarch64 uefi-riscv64 uefi-loongarch64,$(ENABLED_PORTS)))
 
-# Clang takes its target as a flag, and GCC from its name.
-ifeq ($(CC_IS_CLANG),yes)
-override target = -target $(1)-unknown-none-elf
-override DIRECT_EXTERN := -fdirect-access-external-data
-else
-override target :=
-override DIRECT_EXTERN := -mdirect-extern-access
-endif
-
 # The flags of each architecture come from configure, which checks the target
 # toolchain with them. What makes a program what it is goes after them.
 override CPPFLAGS := -nostdinc -isystem src/freestanding-c-hdrs/include $(CPPFLAGS_FOR_TARGET)
@@ -357,10 +348,6 @@ bios-payloads: bios/bootrec.bin bios/a20off.bin bios/a20off-noint15.bin \
 # The Multiboot 1 check kernel, in the header flavours the checks need. Variant:
 # name, header flags, extra defines. The a.out kludge ones are flat binaries,
 # and one ELF64 container holds the plain 32-bit kernel too.
-override MB_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
-    -fno-stack-check -fno-lto -fno-exceptions -fno-builtin -fno-PIC -mgeneral-regs-only -nostdinc \
-    -isystem src/freestanding-c-hdrs/include $(call target,i686) -m32 -march=i686
-
 override MB1_VARIANTS := \
     elf:0x2: \
     video:0x6:-DMODE_TYPE=0,-DWIDTH=800,-DHEIGHT=600,-DDEPTH=32 \
@@ -377,10 +364,11 @@ multiboot/mb1/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb1_head.asm $(PAYLOADS)/mu
 	$$(MKDIR_P) $$(@D)
 	$$(NASM) -f elf32 -Wall -w-reloc -Werror -DFLAGS=$(2) $$(subst $$(COMMA), ,$(3)) \
 		$(PAYLOADS)/multiboot/mb1_head.asm -o $$(@D)/head.o
-	$$(CC_FOR_TARGET) $$(MB_CFLAGS) $$(subst $$(COMMA), ,$(3)) -c $(PAYLOADS)/multiboot/mb1.c -o $$(@D)/mb1.o
-	$$(CC_FOR_TARGET) $$(MB_CFLAGS) -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
+	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fno-PIC $$(CPPFLAGS) $$(subst $$(COMMA), ,$(3)) \
+		-c $(PAYLOADS)/multiboot/mb1.c -o $$(@D)/mb1.o
+	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fno-PIC $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
 	$$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/multiboot/mb_idt.asm -o $$(@D)/idt.o
-	$$(LD_FOR_TARGET) -m elf_i386 -nostdlib -static -z max-page-size=0x1000 -z noexecstack -T $(PAYLOADS)/multiboot/mb.ld \
+	$$(LD_FOR_TARGET) $$(TEST_I686_LDFLAGS) -static -T $(PAYLOADS)/multiboot/mb.ld \
 		$$(@D)/head.o $$(@D)/mb1.o $$(@D)/mbio.o $$(@D)/idt.o -o $$@
 
 multiboot/mb1/$(1)/kernel.bin: multiboot/mb1/$(1)/kernel.elf
@@ -398,7 +386,7 @@ multiboot/mb1/probe/kernel.elf: $(PAYLOADS)/multiboot/mb1_probe.asm $(PAYLOADS)/
 		$(PAYLOADS)/payloads.mk
 	$(MKDIR_P) $(@D)
 	$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/multiboot/mb1_probe.asm -o $(@D)/probe.o
-	$(LD_FOR_TARGET) -m elf_i386 -nostdlib -static -z max-page-size=0x1000 -z noexecstack -T $(PAYLOADS)/multiboot/mb.ld \
+	$(LD_FOR_TARGET) $(TEST_I686_LDFLAGS) -static -T $(PAYLOADS)/multiboot/mb.ld \
 		$(@D)/probe.o -o $@
 
 override MB_KERNELS += multiboot/mb1/probe/kernel.elf
@@ -411,7 +399,8 @@ multiboot/mb1/hdr%.bin: $(PAYLOADS)/multiboot/mb1_flat.asm
 
 # The Multiboot 2 check kernel: position independent code, linked at 3MiB like
 # the Multiboot 1 one, which the relocatable header tag can move. Only the
-# header may hold absolute addresses. Variant: name, defines.
+# header, and the debug information, may hold absolute addresses. Variant: name,
+# defines.
 override MB2_VARIANTS := \
     elf: \
     infoopt:-DINFO_FLAGS=1 \
@@ -432,12 +421,12 @@ multiboot/mb2/$(1)/kernel.elf: $(PAYLOADS)/multiboot/mb2_head.asm $(PAYLOADS)/mu
 		$(PAYLOADS)/multiboot/mbio.c $(PAYLOADS)/multiboot/mbio.h $(PAYLOADS)/multiboot/mb.ld $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
 	$$(NASM) -f elf32 -Wall -w-reloc -Werror $$(subst $$(COMMA), ,$(2)) $(PAYLOADS)/multiboot/mb2_head.asm -o $$(@D)/head.o
-	$$(CC_FOR_TARGET) $$(MB_CFLAGS) -fPIE -c $(PAYLOADS)/multiboot/mb2.c -o $$(@D)/mb2.o
-	$$(CC_FOR_TARGET) $$(MB_CFLAGS) -fPIE -fvisibility=hidden -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
-	$$(LD_FOR_TARGET) -m elf_i386 -nostdlib -static --emit-relocs -z max-page-size=0x1000 -z noexecstack \
+	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fPIE $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mb2.c -o $$(@D)/mb2.o
+	$$(CC_FOR_TARGET) $$(TEST_I686_CFLAGS) -fPIE -fvisibility=hidden $$(CPPFLAGS) -c $(PAYLOADS)/multiboot/mbio.c -o $$(@D)/mbio.o
+	$$(LD_FOR_TARGET) $$(TEST_I686_LDFLAGS) -static --emit-relocs \
 		-T $(PAYLOADS)/multiboot/mb.ld $$(@D)/head.o $$(@D)/mb2.o $$(@D)/mbio.o -o $$(@D)/relocs.elf
 	@$$(READELF_FOR_TARGET) -r $$(@D)/relocs.elf | $$(AWK) '/^Relocation section/ { sec = $$$$3 } \
-		/R_386_32 |R_386_GOT32/ && sec !~ /multiboot/ { bad = 1 } END { exit bad }' \
+		/R_386_32 |R_386_GOT32/ && sec !~ /multiboot|debug/ { bad = 1 } END { exit bad }' \
 		|| { echo 'the Multiboot 2 kernel holds an absolute address' >&2; exit 1; }
 	$$(OBJCOPY_FOR_TARGET) --wildcard --remove-section='.rel*' $$(@D)/relocs.elf $$@
 
