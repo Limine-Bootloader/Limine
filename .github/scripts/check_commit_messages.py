@@ -114,15 +114,10 @@ def names_ai(key, value):
             or ((key.lower().endswith('-by') or '<' in value) and credits_ai(value)))
 
 
-def check_area(area, names, errors):
-    segments = area.split('/')
-    for i, segment in enumerate(segments):
-        if segment == segment.lower():
-            continue
-        if i == len(segments) - 1 and ('.' in segment or segment in names):
-            continue
-        errors.append(f'the area `{area}` is not lowercase, and only a file name it quotes may be')
-        return
+def is_lowercase(area, names):
+    """Whether area is lowercase but for a file name it quotes."""
+    path, _, last = area.rpartition('/')
+    return path == path.lower() and (last == last.lower() or '.' in last or last in names)
 
 
 def check_subject(subject, names, errors, warnings):
@@ -141,9 +136,14 @@ def check_subject(subject, names, errors, warnings):
     rest = subject
     while True:
         head, sep, tail = rest.partition(': ')
-        if sep == '' or not all(AREA.fullmatch(area) for area in head.split(', ')):
+        areas = head.split(', ')
+        if sep == '' or not all(AREA.fullmatch(area) for area in areas):
             break
-        levels.append(head.split(', '))
+        # A summary's first word may take a colon too, but is not lowercase.
+        if levels and not all(area.lower() in COMMIT_TYPES or is_lowercase(area, names)
+                              for area in areas):
+            break
+        levels.append(areas)
         rest = tail
     if not levels:
         errors.append('the subject is not `<area>: <Summary>`')
@@ -157,8 +157,9 @@ def check_subject(subject, names, errors, warnings):
                 errors.append('the area names the checks that come with a change: drop `checks`')
             elif area.startswith('checks/'):
                 errors.append(f'the test suite\'s area is `checks`, not `{area}`')
-            else:
-                check_area(area, names, errors)
+            elif not is_lowercase(area, names):
+                errors.append(f'the area `{area}` is not lowercase, and only a file name it quotes '
+                              'may be')
 
     summary = rest
     if summary == '':
