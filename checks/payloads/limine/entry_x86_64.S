@@ -92,6 +92,11 @@
 
 .section .text
 
+// The calls below go straight to these with GNU as 2.29, which a shared object
+// may do only with symbols it cannot have preempted.
+.hidden kmain
+.hidden ap_main
+
 .globl _start
 _start:
     pushfq
