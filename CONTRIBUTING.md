@@ -38,13 +38,14 @@ conforming C99 with no extensions must be used.
 
 ## Style
 
-`make lint` runs the guides' linter, at the commit that Limine uses, and
-reports what the work tree brings since `origin/trunk`, or since the revision
-that `LINT_SINCE` gives (e.g. `make lint LINT_SINCE=HEAD~1`): anything on the
-lines that changed, and what a change causes elsewhere, such as an include that
-it leaves unused. It needs Git, Clang with its Python bindings, GCC, and Python
-3.13 or later. CI runs it on every push and pull request, and fails where it
-finds anything.
+`make lint`, in a tree configured with `--enable-tests`, runs the guides'
+linter, at the commit that Limine uses, and reports what the work tree brings
+since `origin/trunk`, or since the revision that `LINT_SINCE` gives (e.g.
+`make lint LINT_SINCE=HEAD~1`): anything on the lines that changed, and what a
+change causes elsewhere, such as an include that it leaves unused. It needs
+Git, Clang with its Python bindings, `llvm-mc`, GCC, and Python 3.13 or later,
+and `configure` says which of them it did not find. CI runs it on every push
+and pull request, and fails where it finds anything.
 
 Some older code predates the guides. New or modified code follows them
 regardless.
@@ -85,8 +86,9 @@ it breaks. `checks/check-style` checks just these, without building anything.
 
 Any new code, or any other addition or change to Limine, must come with tests
 for it in the same commit, added to the test suite (the checks in `checks/`,
-run by `make check`), unless there is an extremely good justification for them
-not to exist. CI runs the checks on every push and pull request.
+run by `make check` in a tree configured with `--enable-tests`), unless there
+is an extremely good justification for them not to exist. CI runs the checks on
+every push and pull request.
 
 The checks are for Limine and its host tools working as they should, not for
 how they are built: the build system (`configure`, the makefiles, and the

@@ -51,6 +51,14 @@ override BUILD_UEFI_LOONGARCH64 := @BUILD_UEFI_LOONGARCH64@
 override BUILD_UEFI_CD := @BUILD_UEFI_CD@
 override BUILD_BIOS_PXE := @BUILD_BIOS_PXE@
 override BUILD_BIOS_CD := @BUILD_BIOS_CD@
+override BUILD_TESTS := @BUILD_TESTS@
+
+# configure looks for what only these need with --enable-tests alone.
+ifneq ($(BUILD_TESTS),yes)
+    ifneq ($(filter check check-payloads lint,$(MAKECMDGOALS)),)
+        $(error make check and make lint need a tree configured with --enable-tests)
+    endif
+endif
 
 INSTALL := @INSTALL@
 INSTALL_PROGRAM := @INSTALL_PROGRAM@
@@ -260,9 +268,14 @@ override STYLE_COMMIT := 2d924c93c33bd830ad04ee0b9a2f0b95c68c6b7f
 # The revision that the work tree is compared with.
 LINT_SINCE = origin/trunk
 
+# What the linter needs and configure did not find. The linter itself leaves out
+# what it cannot check.
+override LINT_LACKS := @LINT_LACKS@
+
 # Each style_lint.toml describes the part of the tree that it is in.
 .PHONY: lint
 lint:
+	$(if $(LINT_LACKS),$(error make lint lacks $(LINT_LACKS): install what is missing and configure again))
 	test -d style || git clone https://github.com/Mintsuki/style.git style
 	cd style && { git cat-file -e $(STYLE_COMMIT) 2>/dev/null || git fetch; } && git checkout -q $(STYLE_COMMIT)
 	style="$$(pwd -P)/style" && cd '$(call SHESCAPE,$(SRCDIR))' && failed=false && \

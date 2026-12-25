@@ -74,9 +74,10 @@ for either, say that Limine does not support them.
 
 ## Running the linter
 
-Run `make lint LINT_SINCE=<revision>`, with the revision that your change
-starts at, and leave it with no findings, as CI fails on any. It never makes
-up for reading the guides, as it cannot check all that they ask.
+Run `make lint LINT_SINCE=<revision>`, in a tree configured with
+`--enable-tests`, with the revision that your change starts at, and leave it
+with no findings, as CI fails on any. It never makes up for reading the guides,
+as it cannot check all that they ask.
 
 ## Running the checks
 
@@ -87,12 +88,12 @@ and as many at a time as your machine has processors, as in
 `make check -j$(nproc) CHECKFLAGS="-p bios -t menu"`. Leave the full suite to
 CI, which runs it on every push and pull request.
 
-Build and run those checks with both toolchains CI uses, each with
-`--enable-werror`, as their warnings differ: Clang, the default, and the GCC
-cross toolchains that `.github/workflows/run_checks.yml` fetches, one per port
-group, each selected with `TOOLCHAIN_FOR_TARGET=<arch>-linux-`. Those
-toolchains run on Linux hosts alone, so on other systems the GCC builds and
-checks may be left out.
+Build and run those checks with both toolchains CI uses, each configured with
+`--enable-tests`, which they need, and `--enable-werror`, as their warnings
+differ: Clang, the default, and the GCC cross toolchains that
+`.github/workflows/run_checks.yml` fetches, one per port group, each selected
+with `TOOLCHAIN_FOR_TARGET=<arch>-linux-`. Those toolchains run on Linux hosts
+alone, so on other systems the GCC builds and checks may be left out.
 
 ## Including CONTRIBUTING.md
 

@@ -68,11 +68,11 @@ jobs:
 
       - name: Build the bootloader (LLVM)
         if: ${{ matrix.toolchain == 'llvm' }}
-        run: ./bootstrap && ./configure --enable-werror --enable-all && make all -j$(nproc)
+        run: ./bootstrap && ./configure --enable-werror --enable-all --enable-tests && make all -j$(nproc)
 
       - name: Build the bootloader (GNU)
         if: ${{ matrix.toolchain == 'gnu' }}
-        run: ./bootstrap && ./configure TOOLCHAIN_FOR_TARGET=${{ matrix.gnu_arch }}-linux- --enable-werror ${{ matrix.gnu_ports }} && make all -j$(nproc)
+        run: ./bootstrap && ./configure TOOLCHAIN_FOR_TARGET=${{ matrix.gnu_arch }}-linux- --enable-werror --enable-tests ${{ matrix.gnu_ports }} && make all -j$(nproc)
 
       # The checks' timeouts are set for machines faster than GitHub's runners.
       - name: Run the checks for ${{ matrix.port }}
