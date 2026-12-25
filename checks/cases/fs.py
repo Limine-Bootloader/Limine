@@ -268,6 +268,24 @@ def iso_boot(t, tree, **iso_kwargs):
 
 
 @check(ports=ALL_PORTS, tags=['fs'])
+def fs_directory_as_file(t):
+    """Neither a FAT directory nor an ISO 9660 one is a module."""
+    config = modules_config([('boot():/boot', None)])
+    for optical in (False, True):
+        tree = kernel_tree(t)
+        if optical:
+            tree.add('/boot/limine.conf', config)
+            m = iso_boot(t, tree)
+        else:
+            t.limine_files(config, tree)
+            m = t.boot(t.boot_disk(tree))
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, 'limine: Failed to open module with path `boot():/boot`. Is the path correct?',
+                    'ISO 9660 directory' if optical else 'FAT directory')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['fs'])
 def fs_iso9660_rock_ridge(t):
     """Rock Ridge names keep their case and length and match as written."""
     data = b'rock ridge module\n' * 40
