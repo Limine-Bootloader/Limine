@@ -120,9 +120,14 @@ class Stream:
         os.close(self.fifo)
 
 
+# Seconds a QEMU has to answer a command, for one that hangs to be given up.
+QMP_TIMEOUT = 60
+
+
 class Qmp:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(QMP_TIMEOUT)
         self.sock.connect(path)
         self.file = self.sock.makefile('rwb')
         self.events = []

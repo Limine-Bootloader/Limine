@@ -5,9 +5,9 @@ import json
 import multiprocessing
 import os
 import shutil
+import signal
 import subprocess
 import sys
-import threading
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -62,6 +62,11 @@ class Result:
         return f'{self.check.full_name}[{self.port}]'
 
 
+class OutOfTime(BaseException):
+    """Raised in a check past its budget, wherever it is. Not an Exception, as
+    checks and the harness handle those."""
+
+
 def run_one(env, check, port, coverage, keep):
     workdir = os.path.join(env.outdir, check.full_name, port)
     if os.path.exists(workdir):
@@ -69,19 +74,20 @@ def run_one(env, check, port, coverage, keep):
     ctx = api.Context(env, PORTS[port], workdir, coverage=coverage, budget=check.timeout)
     start = time.monotonic()
     status, detail = 'PASS', ''
-    done = threading.Event()
 
-    def watchdog():
-        while not done.wait(1):
-            if time.monotonic() > ctx.deadline:
-                ctx.soft_failures.append(f'check exceeded its {check.timeout}s budget for one machine')
-                ctx.stop_all()
-                return
+    def watchdog(signum, frame):
+        if time.monotonic() > ctx.deadline:
+            raise OutOfTime(f'check exceeded its {check.timeout}s budget for one machine')
 
-    wd = threading.Thread(target=watchdog, daemon=True)
-    wd.start()
+    # A signal gets the check out of whatever it waits for, such as a program,
+    # which subprocess.run() then kills.
+    signal.signal(signal.SIGALRM, watchdog)
     try:
-        check.func(ctx)
+        signal.setitimer(signal.ITIMER_REAL, 1, 1)
+        try:
+            check.func(ctx)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
         if ctx.soft_failures:
             status = 'FAIL'
             detail = '\n'.join(ctx.soft_failures)
@@ -90,11 +96,10 @@ def run_one(env, check, port, coverage, keep):
     except (api.CheckFailure, AssertionError, api.CheckTimeout) as e:
         status = 'FAIL'
         detail = '\n'.join(ctx.soft_failures + [f'{e.__class__.__name__}: {e}'])
-    except Exception:
+    except (Exception, OutOfTime):
         status = 'ERROR'
         detail = '\n'.join(ctx.soft_failures + [traceback.format_exc()])
     finally:
-        done.set()
         if status in ('FAIL', 'ERROR'):
             for i, m in enumerate(ctx.machines):
                 try:
