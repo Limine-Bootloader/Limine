@@ -148,48 +148,45 @@ $(foreach a,$(LIMINE_ARCHS),$(foreach v,$(call VARIANTS_FOR,$(a)),$(eval $(call 
 .PHONY: limine-kernels
 limine-kernels: $(LIMINE_ELFS)
 
-# The EFI probe, for every UEFI target, built the way Limine builds itself:
-# PicoEFI's entry stub, self-relocator and linker script.
+# The EFI probe, for every UEFI port, built as Limine is for the port, on
+# PicoEFI's entry stub, self-relocator, and linker script, but without the stack
+# protector, whose runtime is Limine's.
 override EFI_TARGETS := $(subst x86-64,x86_64,$(patsubst uefi-%,%,$(filter uefi-%,$(ENABLED_PORTS))))
 
-override EFI_CFLAGS_x86_64 := $(call target,x86_64) -m64 -march=x86-64 -mgeneral-regs-only -mno-red-zone
-override EFI_CFLAGS_ia32 := $(call target,i686) -m32 -march=i686 -mgeneral-regs-only -malign-double
-override EFI_CFLAGS_aarch64 := $(call target,aarch64) -mgeneral-regs-only
-override EFI_CFLAGS_riscv64 := $(call target,riscv64) -march=rv64imac_zicsr_zifencei -mabi=lp64 -mno-relax
-override EFI_CFLAGS_loongarch64 := $(call target,loongarch64) -march=loongarch64 -mabi=lp64s -msoft-float \
-    $(DIRECT_EXTERN)
+override EFI_CFLAGS_ia32 := $(UEFI_IA32_CFLAGS)
+override EFI_CFLAGS_x86_64 := $(UEFI_X86_64_CFLAGS)
+override EFI_CFLAGS_aarch64 := $(UEFI_AARCH64_CFLAGS)
+override EFI_CFLAGS_riscv64 := $(UEFI_RISCV64_CFLAGS)
+override EFI_CFLAGS_loongarch64 := $(UEFI_LOONGARCH64_CFLAGS)
 
-override EFI_LDFLAGS_x86_64 := -m elf_x86_64
-override EFI_LDFLAGS_ia32 := -m elf_i386
-override EFI_LDFLAGS_aarch64 := -m aarch64elf
-override EFI_LDFLAGS_riscv64 := -m elf64lriscv --no-relax
-override EFI_LDFLAGS_loongarch64 := -m elf64loongarch
+override EFI_LDFLAGS_ia32 := $(UEFI_IA32_LDFLAGS)
+override EFI_LDFLAGS_x86_64 := $(UEFI_X86_64_LDFLAGS)
+override EFI_LDFLAGS_aarch64 := $(UEFI_AARCH64_LDFLAGS)
+override EFI_LDFLAGS_riscv64 := $(UEFI_RISCV64_LDFLAGS)
+override EFI_LDFLAGS_loongarch64 := $(UEFI_LOONGARCH64_LDFLAGS)
 
-override EFI_COMMON_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
-    -fno-stack-check -fno-lto -fno-exceptions -fPIE -fshort-wchar -nostdinc \
-    -isystem src/freestanding-c-hdrs/include -I src/picoefi/include
+override EFI_COMMON_CFLAGS := -fno-stack-protector $(CPPFLAGS) -I src/picoefi/include
 
 override define efi_target
 efi/$(1)/%.o: $(PAYLOADS)/efi/%.c $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(EFI_COMMON_CFLAGS) $$(EFI_CFLAGS_$(1)) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(EFI_CFLAGS_$(1)) $$(EFI_COMMON_CFLAGS) -c $$< -o $$@
 
 efi/$(1)/entry.o: src/picoefi/src/$(1)/entry.S
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(EFI_COMMON_CFLAGS) $$(EFI_CFLAGS_$(1)) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(EFI_CFLAGS_$(1)) $$(EFI_COMMON_CFLAGS) -c $$< -o $$@
 
 efi/$(1)/reloc.o: src/picoefi/src/$(1)/reloc.c
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(EFI_COMMON_CFLAGS) $$(EFI_CFLAGS_$(1)) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(EFI_CFLAGS_$(1)) $$(EFI_COMMON_CFLAGS) -c $$< -o $$@
 
 # The copy bootstrap leaves in common/, which release tarballs keep.
 efi/$(1)/lgrt.o: src/common/freestanding-lgrt.s2.c
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(EFI_COMMON_CFLAGS) $$(EFI_CFLAGS_$(1)) -Wno-error -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(EFI_CFLAGS_$(1)) $$(EFI_COMMON_CFLAGS) -c $$< -o $$@
 
 efi/$(1)/efiprobe.elf: $(addprefix efi/$(1)/,entry.o reloc.o efiprobe.o mem.o lgrt.o)
-	$$(LD_FOR_TARGET) $$(EFI_LDFLAGS_$(1)) -nostdlib -pie -z text -z max-page-size=0x1000 --hash-style=gnu \
-		-z pack-relative-relocs -T src/picoefi/src/$(1)/link_script.lds $$^ -o $$@
+	$$(LD_FOR_TARGET) $$(EFI_LDFLAGS_$(1)) -T src/picoefi/src/$(1)/link_script.lds $$^ -o $$@
 
 efi/$(1)/efiprobe.efi: efi/$(1)/efiprobe.elf
 	$$(OBJCOPY_FOR_TARGET) -O binary $$< $$@
