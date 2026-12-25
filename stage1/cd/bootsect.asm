@@ -75,8 +75,8 @@ err:
     .h: hlt
     jmp .h
 
-%include 'read_2k_sectors.asm'
-%include '../gdt.asm'
+%include 'stage1/cd/read_2k_sectors.asm'
+%include 'stage1/gdt.asm'
 
 bits 32
 pmode:
@@ -100,13 +100,11 @@ pmode:
 ; Align stage2 to 2K ON DISK
 times 2048-($-$$) db 0
 decompressor:
-%strcat DECOMPRESSOR_PATH BUILDDIR, '/decompressor-build/decompressor.bin'
-incbin DECOMPRESSOR_PATH
+incbin 'decompressor-build/decompressor.bin'
 
 align 16
 stage2:
-%strcat STAGE2_PATH BUILDDIR, '/common-bios/stage2.bin.limlz'
-incbin STAGE2_PATH
+incbin 'common-bios/stage2.bin.limlz'
 .size: equ $ - stage2
 
 times ((($-$$)+2047) & ~2047)-($-$$) db 0
