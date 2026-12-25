@@ -29,7 +29,9 @@ AC_DEFUN([LIMINE_AARCH64_CHECKS], [
         [TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mabi=lp64])])
 ])
 
-# LIMINE_RISCV64_CHECKS(VAR)
+# LIMINE_RISCV64_CHECKS(VAR, code model flag)
+# The code model flag is given in each of its spellings, that of the ISA first,
+# as Clang had names of its own before.
 AC_DEFUN([LIMINE_RISCV64_CHECKS], [
     # GNU as 2.29 knows satp by its old name, and fails on some alignments.
     TCH_MIN_DRIVER_GNU_AS([$1], [2.30])
@@ -43,8 +45,7 @@ AC_DEFUN([LIMINE_RISCV64_CHECKS], [
     TCH_DRIVER_COMPILES_WITH([$1], [-march=rv64imac_zicsr_zifencei],
         [$1_CFLAGS="$$1_CFLAGS -march=rv64imac"
          TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-Wa,-misa-spec=2.2])])
-    # Clang called this code model "small" before the ISA's own name.
-    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([$1], [-mcmodel=medlow -mcmodel=small])
+    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([$1], [$2])
     # UEFI 2.11 section 2.3.7.3 has code assume nothing of unaligned accesses.
     # Compilers without the flag never make them.
     TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mstrict-align])
@@ -193,7 +194,7 @@ LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64], [riscv64-u
     [$limine_ldflags -m elf64lriscv -pie -z text --hash-style=gnu], [
     # LLD 9 misaligns code that is left to linker relaxation to align.
     TCH_LINKER([UEFI_RISCV64], [10])
-    LIMINE_RISCV64_CHECKS([UEFI_RISCV64])
+    LIMINE_RISCV64_CHECKS([UEFI_RISCV64], [-mcmodel=medlow -mcmodel=small])
     TCH_PACK_RELATIVE_RELOCS([UEFI_RISCV64])
     # Some linkers misalign or do not link code that is left to linker
     # relaxation to align, so build without relaxation where the test link

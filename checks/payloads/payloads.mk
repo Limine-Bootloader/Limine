@@ -16,57 +16,41 @@ override LIMINE_ARCHS := $(if $(X86_PORTS),x86_64) \
 ifeq ($(CC_IS_CLANG),yes)
 override target = -target $(1)-unknown-none-elf
 override DIRECT_EXTERN := -fdirect-access-external-data
-override GOT_EXTERN := -fno-direct-access-external-data
 else
 override target :=
 override DIRECT_EXTERN := -mdirect-extern-access
-override GOT_EXTERN := -mno-direct-extern-access
 endif
 
-override COMMON_CFLAGS := \
-    -std=gnu11 \
-    -O2 \
-    -g \
-    -Wall \
-    -Wextra \
-    -Werror \
-    -ffreestanding \
-    -fno-stack-protector \
-    -fno-stack-check \
-    -fno-lto \
-    -fno-exceptions \
-    -fno-builtin \
-    -nostdinc \
-    -isystem src/freestanding-c-hdrs/include \
-    -I src/limine-protocol/include
+# The flags of each architecture come from configure, which checks the target
+# toolchain with them. What makes a program what it is goes after them.
+override CPPFLAGS := -nostdinc -isystem src/freestanding-c-hdrs/include $(CPPFLAGS_FOR_TARGET)
 
-override CFLAGS_x86_64 := $(call target,x86_64) -m64 -march=x86-64 -mgeneral-regs-only -mno-red-zone
-override CFLAGS_aarch64 := $(call target,aarch64) -mcpu=generic -march=armv8-a+nofp+nosimd \
-    -mno-outline-atomics
-override CFLAGS_riscv64 := $(call target,riscv64) -march=rv64imac_zicsr_zifencei -mabi=lp64 \
-    -mcmodel=medany -mno-relax
-override CFLAGS_loongarch64 := $(call target,loongarch64) -march=loongarch64 -mabi=lp64s -msoft-float \
-    $(DIRECT_EXTERN)
+override CFLAGS_x86_64 := $(TEST_X86_64_CFLAGS)
+override CFLAGS_aarch64 := $(TEST_AARCH64_CFLAGS)
+override CFLAGS_riscv64 := $(TEST_RISCV64_CFLAGS)
+override CFLAGS_loongarch64 := $(TEST_LOONGARCH64_CFLAGS)
 
-override STATIC_CFLAGS_x86_64 := -fno-PIC -mcmodel=kernel
-override STATIC_CFLAGS_aarch64 := -fno-PIC
-override STATIC_CFLAGS_riscv64 := -fno-PIC
-override STATIC_CFLAGS_loongarch64 := -fno-PIC
+override LDFLAGS_x86_64 := $(TEST_X86_64_LDFLAGS)
+override LDFLAGS_aarch64 := $(TEST_AARCH64_LDFLAGS)
+override LDFLAGS_riscv64 := $(TEST_RISCV64_LDFLAGS)
+override LDFLAGS_loongarch64 := $(TEST_LOONGARCH64_LDFLAGS)
 
-# Per layout beyond static: compiler and link flags. A shared object reaches
-# its global symbols through the dynamic symbol table.
+# The layouts of the kernels. A static one is linked at the top 2GiB of the
+# address space, which x86-64 has a code model for.
+override LAYOUT_CFLAGS_static := -fno-PIC
+override LAYOUT_CFLAGS_static_x86_64 := -mcmodel=kernel
+override LAYOUT_LDFLAGS_static := -static
 override LAYOUT_CFLAGS_pie := -fPIE
+override LAYOUT_LDFLAGS_pie := -pie -z text
 override LAYOUT_CFLAGS_pierelr := -fPIE
+override LAYOUT_LDFLAGS_pierelr := -pie -z text
+override LAYOUT_LDFLAGS_pierelr_x86_64 := $(TEST_X86_64_RELR_LDFLAGS)
+override LAYOUT_LDFLAGS_pierelr_aarch64 := $(TEST_AARCH64_RELR_LDFLAGS)
+override LAYOUT_LDFLAGS_pierelr_riscv64 := $(TEST_RISCV64_RELR_LDFLAGS)
+override LAYOUT_LDFLAGS_pierelr_loongarch64 := $(TEST_LOONGARCH64_RELR_LDFLAGS)
 override LAYOUT_CFLAGS_shared := -fPIC
-override SHARED_CFLAGS_loongarch64 := $(GOT_EXTERN)
-override LAYOUT_LDFLAGS_pie := -pie --no-dynamic-linker -z text
-override LAYOUT_LDFLAGS_pierelr := -pie --no-dynamic-linker -z text -z pack-relative-relocs
-override LAYOUT_LDFLAGS_shared := -shared -z text -e _start
-
-override LDFLAGS_x86_64 := -m elf_x86_64
-override LDFLAGS_aarch64 := -m aarch64elf
-override LDFLAGS_riscv64 := -m elf64lriscv --no-relax
-override LDFLAGS_loongarch64 := -m elf64loongarch
+override LAYOUT_LDFLAGS_shared := -shared -z text
+override LAYOUT_CFLAGS_shared_loongarch64 := $(TEST_LOONGARCH64_GOT_CFLAGS)
 
 # The highest paging mode in the protocol's numbering, per architecture.
 override PAGING_TOP_x86_64 := 1
@@ -132,21 +116,22 @@ override OBJS_$(1)_$(2) := $$(addprefix limine/$(1)/$(2)/,$$(LIMINE_SRCS:.c=.o) 
 
 limine/$(1)/$(2)/%.o: $(PAYLOADS)/limine/%.c $(wildcard $(PAYLOADS)/limine/*.h) $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(COMMON_CFLAGS) $$(CFLAGS_$(1)) $$(if $$(filter static,$(3)),$$(STATIC_CFLAGS_$(1)),$$(LAYOUT_CFLAGS_$(3))) \
-		$$(if $$(filter shared,$(3)),$$(SHARED_CFLAGS_$(1))) -DTEST_VARIANT='"$(2)"' $$(subst TOP,$$(PAGING_TOP_$(1)),$$(subst $$(COMMA), ,$(4))) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(CFLAGS_$(1)) $$(LAYOUT_CFLAGS_$(3)) $$(LAYOUT_CFLAGS_$(3)_$(1)) \
+		$$(CPPFLAGS) -I src/limine-protocol/include -DTEST_VARIANT='"$(2)"' \
+		$$(subst TOP,$$(PAGING_TOP_$(1)),$$(subst $$(COMMA), ,$(4))) -c $$< -o $$@
 
 limine/$(1)/$(2)/%.o: $(PAYLOADS)/limine/%.S $(PAYLOADS)/limine/state.h $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(COMMON_CFLAGS) $$(CFLAGS_$(1)) $$(if $$(filter static,$(3)),$$(STATIC_CFLAGS_$(1)),$$(LAYOUT_CFLAGS_$(3))) \
-		$$(if $$(filter shared,$(3)),$$(SHARED_CFLAGS_$(1))) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(CFLAGS_$(1)) $$(LAYOUT_CFLAGS_$(3)) $$(LAYOUT_CFLAGS_$(3)_$(1)) \
+		$$(CPPFLAGS) -c $$< -o $$@
 
 limine/$(1)/$(2)/linker.ld: $(PAYLOADS)/limine/linker.ld.in
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) -E -P -x c -undef -DBASE=$$(if $$(filter static,$(3)),0xffffffff80000000,0) -DPIE=$$(if $$(filter static,$(3)),0,1) $$< -o $$@
+	$$(CC_FOR_TARGET) -E -P -x c -undef -DBASE=$$(if $$(filter static,$(3)),0xffffffff80000000,0) \
+		-DPIE=$$(if $$(filter static,$(3)),0,1) $$< -o $$@
 
 limine/$(1)/$(2).elf: $$(OBJS_$(1)_$(2)) limine/$(1)/$(2)/linker.ld
-	$$(LD_FOR_TARGET) $$(LDFLAGS_$(1)) -nostdlib -z max-page-size=0x1000 -z noexecstack \
-		$$(if $$(filter static,$(3)),-static,$$(LAYOUT_LDFLAGS_$(3))) \
+	$$(LD_FOR_TARGET) $$(LDFLAGS_$(1)) $$(LAYOUT_LDFLAGS_$(3)) $$(LAYOUT_LDFLAGS_$(3)_$(1)) \
 		-T limine/$(1)/$(2)/linker.ld $$(OBJS_$(1)_$(2)) -o $$@
 
 override LIMINE_ELFS += limine/$(1)/$(2).elf
@@ -154,7 +139,11 @@ endef
 
 override COMMA := ,
 
-$(foreach a,$(LIMINE_ARCHS),$(foreach v,$(LIMINE_VARIANTS),$(eval $(call limine_variant,$(a),$(word 1,$(subst :, ,$(v))),$(word 2,$(subst :, ,$(v))),$(word 3,$(subst :, ,$(v)))))))
+# Without a linker that packs relative relocations, there is no kernel with
+# them.
+override VARIANTS_FOR = $(filter-out $(if $(LAYOUT_LDFLAGS_pierelr_$(1)),,pierelr:%),$(LIMINE_VARIANTS))
+
+$(foreach a,$(LIMINE_ARCHS),$(foreach v,$(call VARIANTS_FOR,$(a)),$(eval $(call limine_variant,$(a),$(word 1,$(subst :, ,$(v))),$(word 2,$(subst :, ,$(v))),$(word 3,$(subst :, ,$(v)))))))
 
 .PHONY: limine-kernels
 limine-kernels: $(LIMINE_ELFS)
