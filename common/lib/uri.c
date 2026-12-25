@@ -9,10 +9,7 @@
 #include <fs/file.h>
 #include <mm/pmm.h>
 #include <lib/print.h>
-#include <lib/term.h>
 #include <pxe/tftp.h>
-#include <menu.h>
-#include <lib/getchar.h>
 #include <crypt/hash.h>
 #include <compress/gzip.h>
 
@@ -329,26 +326,8 @@ static void uri_high_close(struct file_handle *fh) {
 }
 #endif
 
-// Returns whether to use the resource anyway.
-static bool uri_hash_mismatch(const struct hash_reference *hash_ref, const char *uri) {
-    if (hash_mismatch_panic || optional_resource) {
-        URI_ERROR("%s hash for URI `%#` does not match!",
-                  hash_type_name(hash_ref->type), uri);
-        return false;
-    }
-
-    print("WARNING: %s hash for URI `%#` does not match!\n"
-          "         Press Y to continue, press any other key to return to menu...",
-          hash_type_name(hash_ref->type), uri);
-
-    char ch = getchar();
-    if (ch != 'Y' && ch != 'y') {
-        // menu()'s rewind forgets the framebuffer setup without undoing it.
-        term_notready();
-        menu(false);
-    }
-    print("\n");
-    return true;
+static void uri_hash_mismatch(const struct hash_reference *hash_ref, const char *uri) {
+    URI_ERROR("%s hash for URI `%#` does not match!", hash_type_name(hash_ref->type), uri);
 }
 
 struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
@@ -471,7 +450,8 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
 
             pmm_free(pool, 0x100000);
 
-            if (!hash_check(hashed, &hash_ref) && !uri_hash_mismatch(&hash_ref, uri)) {
+            if (!hash_check(hashed, &hash_ref)) {
+                uri_hash_mismatch(&hash_ref, uri);
                 fclose(hashed);
                 uri_release_range(compressed_addr, compressed_size);
                 pmm_free(raw_path_copy, raw_path_len);
@@ -499,8 +479,8 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
             uint8_t digest[HASH_MAX_BYTES];
             hash_buffer(hash_ref.type, digest, hash_ref.digest_size,
                         compressed_low, compressed_size);
-            if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0
-             && !uri_hash_mismatch(&hash_ref, uri)) {
+            if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0) {
+                uri_hash_mismatch(&hash_ref, uri);
                 uri_release_range(compressed_addr, compressed_size);
                 pmm_free(raw_path_copy, raw_path_len);
                 return NULL;
@@ -704,8 +684,8 @@ grew:;
     }
 
     // Finalise the hash check now that every byte has flowed through the filter.
-    if (hash_fh != NULL && !hash_check(hash_fh, &hash_ref)
-     && !uri_hash_mismatch(&hash_ref, uri)) {
+    if (hash_fh != NULL && !hash_check(hash_fh, &hash_ref)) {
+        uri_hash_mismatch(&hash_ref, uri);
         fclose(top);
         uri_release_range(buf_addr, buf_len);
         pmm_free(raw_path_copy, raw_path_len);
@@ -783,7 +763,6 @@ void uri_read(struct file_handle *fh, char *uri, void *buf) {
     uint8_t digest[HASH_MAX_BYTES];
     hash_buffer(hash_ref.type, digest, hash_ref.digest_size, buf, fh->size);
     if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0) {
-        // Only returns where the user has it used anyway.
         uri_hash_mismatch(&hash_ref, uri);
     }
 }

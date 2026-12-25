@@ -99,7 +99,7 @@ def sb_config_mismatch(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
 def sb_hash_mismatch_always_panics(t):
-    """hash_mismatch_panic is forced to yes."""
+    """A legacy config cannot turn a hash mismatch into a prompt."""
     config = 'timeout: 0\nhash_mismatch_panic: no\n' + kernel_entry(
         t, modules=[(f'boot():/boot/m.bin#{b2(b"something else")}', None)])
     m = sb_boot(t, config, files={'/boot/m.bin': b'module contents'})
