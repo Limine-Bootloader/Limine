@@ -11,8 +11,6 @@ SECTIONS
         *(.sbss .sbss.*)
         *(COMMON)
         __bss_end = .;
-    }
-    .stack (NOLOAD) : {
         . = ALIGN(16);
         . += 65536;
         stack_top = .;

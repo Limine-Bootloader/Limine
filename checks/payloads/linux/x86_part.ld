@@ -10,7 +10,8 @@ SECTIONS
     }
     .rodata : { *(.rodata .rodata.*) }
     .data : { *(.data .data.*) }
-    .got : { *(.got .got.*) }
+    .got : { *(.got) }
+    .got.plt : { *(.got.plt) }
     .dynamic : { *(.dynamic) }
     .bss : { *(.bss .bss.*) *(COMMON) }
 
