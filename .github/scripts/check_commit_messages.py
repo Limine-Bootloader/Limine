@@ -37,6 +37,7 @@ NOT_IMPERATIVE = {
 }
 
 AREA = re.compile(r'[A-Za-z0-9_.*+{},/-]+')
+BRACES = re.compile(r'\{[^{}]*\}')
 SCOPED_TYPE = re.compile(r'[A-Za-z]+\([^)]*\)!?:')
 BANG_TYPE = re.compile(r'[A-Za-z0-9_./-]+!:')
 REVERT = re.compile(r'(Revert|Reapply) ".+"')
@@ -157,6 +158,8 @@ def check_subject(subject, names, errors, warnings):
                 errors.append('the area names the checks that come with a change: drop `checks`')
             elif area.startswith('checks/'):
                 errors.append(f'the test suite\'s area is `checks`, not `{area}`')
+            elif ',' in BRACES.sub('', area):
+                errors.append(f'`{area}` joins several areas with `,`, not `, `')
             elif not is_lowercase(area, names):
                 errors.append(f'the area `{area}` is not lowercase, and only a file name it quotes '
                               'may be')
