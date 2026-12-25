@@ -5,6 +5,8 @@ SECTIONS
     .text : { *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) *(.srodata .srodata.*) }
     .data : { *(.data .data.*) *(.sdata .sdata.*) }
+    .got : { *(.got) }
+    .got.plt : { *(.got.plt) }
     .bss : {
         __bss_start = .;
         *(.bss .bss.*)

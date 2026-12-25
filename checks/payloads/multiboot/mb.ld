@@ -20,6 +20,8 @@ SECTIONS
     .text : { *(.text .text.*) } :text
     .rodata : { *(.rodata .rodata.*) } :rodata
     .data : { *(.data .data.*) } :data
+    .got : { *(.got) } :data
+    .got.plt : { *(.got.plt) } :data
     __load_end = .;
     .bss : { *(.bss .bss.*) *(COMMON) } :data
     __bss_end = .;

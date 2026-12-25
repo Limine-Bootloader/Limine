@@ -25,6 +25,9 @@ SECTIONS
         text_end = .;
     } :text
 
+    /* gold does not put its PLT into .text, nor .rela.plt into .rela.dyn. */
+    .plt : { *(.plt) } :text
+
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .rodata : {
@@ -39,6 +42,7 @@ SECTIONS
     .gnu.hash : { *(.gnu.hash) } :rodata
     .hash : { *(.hash) } :rodata
     .rela.dyn : { *(.rela.*) } :rodata
+    .rela.plt : { *(.rela.plt) } :rodata
     .relr.dyn : { *(.relr.dyn) } :rodata
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
