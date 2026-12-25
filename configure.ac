@@ -64,6 +64,8 @@ AS_IF([test "x$werror_state" = "xyes"],
     [WERROR_FLAG="-Wno-error"])
 AC_SUBST([WERROR_FLAG])
 
+# AC_PROG_MKDIR_P and AC_PROG_INSTALL do not quote the path to install-sh.
+ac_install_sh='$(INSTALL_SH) -c'
 AC_PROG_MKDIR_P
 MKDIR_P="$(tch_rel2abs "$MKDIR_P")"
 AC_PROG_INSTALL
