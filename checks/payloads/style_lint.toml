@@ -21,6 +21,10 @@ targets = [
     "loongarch64-unknown-none-elf"
 ]
 
+[[build.file]]
+paths = ["efi/efiprobe.c"]
+flags = ["-fshort-wchar"]
+
 [[exception]]
 file = "**"
 rule = "include.source-dir"

@@ -60,6 +60,89 @@ def linux_config(cmdline='name:authenticated info', modules=(), extra=''):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_unmatched_boot_device(t):
+    m = authenticated_boot(t, linux_config(), tpm=False, commands='orphan')
+    message, screen = wait_panic(t, m)
+    t.expect_eq(message, 'uefi: Cannot match boot device handle in authenticated boot', 'no disk fallback')
+    t.check('Press any key' not in screen_text(screen), 'does not ask to scan unrelated disks')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS, timeout=300)
+def authenticated_secure_boot_variables(t):
+    config = 'timeout: no\neditor_enabled: yes\n' + entry('Linux', protocol='linux', path='boot():/missing')
+    # Setup Mode, an absent SecureBoot, or SecureBoot=0 suffices to rule out
+    # enforcement. AuditMode and DeployedMode do not override these readings.
+    # With neither access attribute, only a clear SecureBoot is conclusive (39, 40).
+    disabled = {0, 1, 2, 4, 6, 8, 9, 10, 11, 14, 17, 19, 20, 21, 29, 30, 31, 32, 34, 35, 37, 38, 39}
+    enabled = {12, 15, 18, 23, 24, 25, 26, 27, 28, 33}
+    for scenario in range(41):
+        m = authenticated_boot(t, config, tpm=False, commands=f'fakesb:{scenario:x}')
+        if scenario in disabled or scenario in enabled:
+            text = screen_text(t.wait_text(m, 'ARROWS'))
+            t.expect_eq('E Edit' in text, scenario in disabled,
+                        f'editor follows runtime Secure Boot scenario {scenario}')
+        else:
+            message, _ = wait_panic(t, m)
+            t.expect_eq(message, 'uefi: Cannot determine the firmware Secure Boot state',
+                        f'indeterminate firmware variables scenario {scenario}')
+        m.stop()
+
+
+@check(ports=['uefi-x86-64'], tags=TAGS)
+def authenticated_secure_boot_handoff(t):
+    from cases.linux import bzimage, hexint, x86_report
+    image = read(bzimage(t).path)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x')
+    for scenario, mode in (
+        (1, 2),   # No SecureBoot, SetupMode=0.
+        (9, 2),   # SecureBoot=1, SetupMode=1.
+        (19, 2),  # SecureBoot=0 without boot service access.
+        (20, 2),  # SecureBoot=0 without runtime access.
+        (39, 2),  # SecureBoot=0 without either access attribute.
+        (37, 2),  # SecureBoot unreadable, SetupMode=1.
+        (18, 3),  # SecureBoot=1, no SetupMode.
+    ):
+        m = authenticated_boot(t, config, {'/Image': image}, tpm=False, enrolled=mode == 3,
+                               commands=f'fakesb:{scenario:x}')
+        t.expect_eq(hexint(x86_report(t, m), 'bp.secure_boot'), mode, f'Linux handoff: {scenario}')
+        m.stop()
+
+    m = authenticated_boot(t, config, {'/Image': image}, tpm=False, commands='fakesb:12')
+    message, _ = wait_panic(t, m)
+    t.check(message.startswith('efi: LoadImage failure'), 'missing SetupMode still requires verification')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_setup_mode_legacy(t):
+    """Setup Mode retains the native loader and interactive editor."""
+    config = 'timeout: no\neditor_enabled: yes\n' + entry('Linux', protocol='linux', path='boot():/missing')
+    m = authenticated_boot(t, config, keys=False)
+    text = screen_text(t.wait_text(m, 'ARROWS'))
+    t.check('E Edit' in text, 'Setup Mode leaves the editor available')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_secure_boot_disabled(t):
+    config = 'timeout: 0\n' + entry('Native', path='boot():/native.elf', cmdline='native')
+    m = authenticated_boot(t, config, {'/native.elf': HostFile(kernel_file(t, 'full'))},
+                           secure_boot=False, tpm=False)
+    t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'native',
+                'native Limine protocol boots with Secure Boot disabled')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_menu_restrictions(t):
+    config = ('timeout: no\neditor_enabled: yes\nglobal_dtb: boot():/missing.dtb\n'
+              + entry('Linux', protocol='linux', path='boot():/missing'))
+    m = authenticated_boot(t, config)
+    text = screen_text(t.wait_text(m, 'ARROWS'))
+    t.check('E Edit' not in text, 'configuration cannot enable the editor')
+    t.check('UEFI Shell' not in text, 'shell shortcut is unavailable')
+    m.press('e')
+    t.check('protocol: linux' not in screen_text(t.wait_text(m, 'ARROWS')), 'editor shortcut does nothing')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_enrolled_config(t):
     config = 'timeout: 0\n' + entry('EFI', protocol='efi', path='boot():/kernel.efi',
                                     cmdline='name:enrolled info')
@@ -353,6 +436,28 @@ def authenticated_rejects_directories(t):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_config_partition_search(t):
+    from harness.media import Fat, Part
+    code, _ = tpm_firmware(t, False)
+    boot = Tree({'/EFI/BOOT/' + t.port.efi_name: HostFile(limine_efi(t))})
+    variables = secureboot.enrolled_vars(t.env, t.port, t.path('vars.fd'))
+    for image in ('boot():/child.efi', 'boot(2):/child.efi'):
+        config = 'timeout: 0\n' + entry('EFI', protocol='efi', path=image, cmdline='name:otherpart info')
+        files = {'/limine.conf': config, '/child.efi': signed_probe(t)}
+        # Neither the boot ESP nor partition 2 supplies a configuration.
+        parts = [Part(size_mb=4), Part(size_mb=64, fs=Fat(files=files))]
+        disk = t.boot_disk(boot, size_mb=144, extra_parts=parts)
+        m = t.boot(disk, code_file=code, vars_file=variables, **secureboot.machine_options(t.port))
+        if image.startswith('boot()'):
+            t.expect_eq(probe_report(t, m, timeout=120)['name'], 'otherpart', 'continued past non-filesystems')
+        else:
+            message, _ = wait_panic(t, m)
+            t.expect_eq(message, f'efi: Failed to open image with path `{image}`. Is the path correct?',
+                        'no fallback to a different partition for the image')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_guid_and_fslabel_paths(t):
     guid = '12345678-1234-4321-8765-abcdef012345'
     for volume in ('fslabel(LIMINE)', f'guid({guid})'):
@@ -361,6 +466,32 @@ def authenticated_guid_and_fslabel_paths(t):
         m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=False, part_guid=guid)
         report = probe_report(t, m, timeout=120)
         t.expect_eq(report['name'], 'nonboot', f'{volume} image booted')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_panic_halts_without_tpm(t):
+    """Errors halt without returning to the menu under Secure Boot even without a TPM."""
+    cases = [
+        ('timeout: 0\n//Orphan\n    protocol: linux\n',
+         'config: Malformed config file. Parentless child.'),
+        ('timeout: 0\n/MissingProto\n    path: boot():/kernel.efi\n',
+         'Boot protocol not specified for this entry'),
+        ('timeout: 0\n' + entry('NoPath', protocol='efi'),
+         'efi: Image path not specified'),
+        ('timeout: 0\n' + entry('NoEntry', protocol='efi_boot_entry'),
+         'efi_boot_entry: No entry specified'),
+        ('timeout: 0\n' + entry('MissingEntry', protocol='efi_boot_entry',
+                                extra='entry: NoSuchBootEntry'),
+         "efi_boot_entry: Failed to find boot entry 'NoSuchBootEntry'"),
+    ]
+    for config, expected in cases:
+        m = authenticated_boot(t, config, tpm=False)
+        message, screen = wait_panic(t, m)
+        text = screen_text(screen)
+        t.expect_eq(message, expected, expected)
+        t.check('System halted.' in text and 'Press a key' not in text,
+                f'non-interactive halt for {expected}')
         m.stop()
 
 
@@ -384,6 +515,22 @@ def authenticated_path_dot_normalisation(t):
                     f'efi: Failed to open image with path `{bad_path}`. Is the path correct?',
                     f'rejected escaping path {bad_path}')
         m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_config_directory_rejected(t):
+    code, _ = tpm_firmware(t, False)
+    tree = Tree({
+        '/EFI/BOOT/' + t.port.efi_name: HostFile(limine_efi(t)),
+        '/EFI/BOOT/limine.conf/dummy': b'not a file',
+    })
+    variables = secureboot.enrolled_vars(t.env, t.port, t.path('vars.fd'))
+    m = t.boot(t.boot_disk(tree), code_file=code, vars_file=variables,
+               **secureboot.machine_options(t.port))
+    message, screen = wait_panic(t, m)
+    t.expect_eq(message, 'config: Configuration file not found in authenticated boot',
+                'directory named limine.conf is rejected')
+    t.check('Press a key' not in screen_text(screen), 'halts without empty menu')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)

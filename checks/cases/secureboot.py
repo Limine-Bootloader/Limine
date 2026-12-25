@@ -153,16 +153,11 @@ def sb_efi_chainload(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
 def sb_not_enrolled(t):
-    """With no config hash enrolled Secure Boot counts as inactive: paths need
-    no hash and the editor is there."""
+    """Secure Boot restricts native loading even without an enrolled config hash."""
     config = 'timeout: no\n' + kernel_entry(t, hashed=False)
     m = sb_boot(t, config, enrolled=False)
-    scr = t.wait_text(m, 'ARROWS')
-    text = screen_text(scr)
-    t.check('E Edit' in text, 'editor available')
-    t.check(', Secure Boot)' not in text, '[intent] branding without Secure Boot')
-    m.press('ret')
-    t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'secure boot', 'a kernel without a hash boots')
+    text = screen_text(t.wait_text(m, 'ARROWS'))
+    t.check('E Edit' not in text, 'editor unavailable')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -180,9 +175,7 @@ def sb_setup_mode(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot', 'menu'])
 def sb_without_config(t):
-    """With no config found the menu is as locked down as with one: with a
-    config hash enrolled, no editor and no UEFI Shell key, and without, the
-    blank entry editor and the UEFI Shell key are there."""
+    """Secure Boot stops before offering a menu if the config is absent."""
     code, _ = need_firmware(t)
     for enrolled in (True, False):
         tree = Tree()
@@ -190,9 +183,8 @@ def sb_without_config(t):
         tree.add('/' + t.port.shell_name, b'not a real shell, never loaded')
         vars_path = secureboot.enrolled_vars(t.env, t.port, t.path(f'sbvars{enrolled}.fd'))
         m = t.boot(t.boot_disk(tree), code_file=code, vars_file=vars_path, **secureboot.machine_options(t.port))
-        text = screen_text(t.wait_text(m, 'config file not found'))
-        for label in ('Blank Entry', 'UEFI Shell'):
-            t.expect_eq(label in text, not enrolled, f'enrolled: {enrolled}, {label} offered')
+        t.expect_eq(wait_panic(t, m)[0], 'config: Configuration file not found in authenticated boot',
+                    f'a config checksum: {enrolled}')
         m.stop()
 
 
