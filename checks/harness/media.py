@@ -39,6 +39,13 @@ def _run(argv, **kwargs):
     return res.stdout
 
 
+def mtools(command, image, offset, *args):
+    """Run an mtools command on the FAT volume at offset in image, from its
+    directory, as a backslash or @@ in a path is special to mtools."""
+    return _run([which(command), '-i', f'{os.path.basename(image)}@@{offset}', *args],
+                cwd=os.path.dirname(image), env=_MTOOLS_ENV)
+
+
 def _fat_type(path):
     """The FAT type of the volume path starts with, by its cluster count
     (Microsoft FAT Specification of 30 August 2005, 3.5)."""
@@ -151,21 +158,20 @@ class Fat:
             fit = argv if cluster is None else argv + ['-c', str(cluster)]
             with open(probe, 'wb') as f:
                 f.truncate(size)
-            _run([which('mformat'), '-i', probe, *fit, '::'], env=_MTOOLS_ENV)
+            mtools('mformat', probe, 0, *fit, '::')
             if self.few_clusters or _fat_type(probe) == self.fat:
                 break
         else:
             raise ValueError(f'no FAT{self.fat} volume fits {size} bytes')
         os.unlink(probe)
-        spec = f'{image}@@{offset}'
-        _run([which('mformat'), '-i', spec, *fit, '::'], env=_MTOOLS_ENV)
+        mtools('mformat', image, offset, *fit, '::')
         for d in self.tree.all_dirs():
-            _run([which('mmd'), '-i', spec, '-D', 's', '::' + d], env=_MTOOLS_ENV)
+            mtools('mmd', image, offset, '-D', 's', '::' + d)
         for path, value in self.tree.files.items():
             src = os.path.join(workdir, 'fatsrc.bin')
             with open(src, 'wb') as f:
                 f.write(_content(value))
-            _run([which('mcopy'), '-i', spec, '-D', 'o', '-m', src, '::' + path], env=_MTOOLS_ENV)
+            mtools('mcopy', image, offset, '-D', 'o', '-m', src, '::' + path)
             os.unlink(src)
 
 

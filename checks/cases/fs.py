@@ -4,7 +4,7 @@ import subprocess
 
 from harness.api import check
 from harness import media
-from harness.env import optional, which
+from harness.env import optional
 from harness.media import Disk, Fat, HostFile, Iso, Part, Tree, BASIC_DATA_TYPE, ESP_TYPE
 from harness.ports import ALL_PORTS, Drive
 from harness.report import fnv1a, unescape
@@ -250,8 +250,7 @@ def fs_fat_last_clusters(t):
         disk = Disk('gpt', 40, parts=[Part(size_sectors=sectors, type=BASIC_DATA_TYPE,
                                            fs=Fat(fat, label=label, files=files, cluster_sectors=cluster // 512))])
         path = disk.build(t.path(f'{label}.img'), t.workdir)
-        chain = subprocess.run([which('mshowfat'), '-i', f'{path}@@{disk.parts[0].start_sector * 512}', '::/m.bin'],
-                               stdout=subprocess.PIPE, check=True).stdout.decode()
+        chain = media.mtools('mshowfat', path, disk.parts[0].start_sector * 512, '::/m.bin').decode()
         t.require(f'<{clusters - 6}-{clusters + 1}>' in chain, f'{label}: the module in the last clusters: {chain}')
         disks.append((label, data, path))
     check_modules(t, boot_with_data_disks(t, disks), disks)
