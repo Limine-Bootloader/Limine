@@ -244,11 +244,6 @@ PAGING = {
 }
 
 
-def paging_cpu(t, top):
-    full, limited, *_ = PAGING[t.port.arch]
-    return full if top else limited
-
-
 @check(ports=[p for p in ALL_PORTS if p != 'uefi-loongarch64'], tags=['limine-protocol', 'paging'])
 def paging_mode_requests(t):
     """The paging mode request picks the mode within what the executable and
