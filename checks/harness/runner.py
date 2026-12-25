@@ -4,6 +4,7 @@ import importlib
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -42,7 +43,10 @@ def make(env, *args, **kwargs):
     the ports it builds, and the firmware's release."""
     # It is GNU make, which some systems call gmake.
     program = os.environ.get('MAKE') or shutil.which('gmake') or 'make'
-    return subprocess.run([program, '-C', env.builddir, *args], **kwargs)
+    # Before GNU make 4.4, a jobserver is a pair of file descriptors, which are
+    # not open here, so a make that is told of them warns.
+    flags = re.sub(r' ?--jobserver-\S+', '', os.environ.get('MAKEFLAGS', ''))
+    return subprocess.run([program, '-C', env.builddir, *args], env=dict(os.environ, MAKEFLAGS=flags), **kwargs)
 
 
 def fetch_firmware(env):
