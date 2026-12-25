@@ -11,8 +11,8 @@ extern x86_regs
 %define PART_B_OFFSET 0x8000
 
 section .entry progbits alloc exec nowrite align=16
-global _start64
-_start64:
+global _start
+_start:
     mov [x86_regs + 0 * 8], rax
     mov [x86_regs + 1 * 8], rbx
     mov [x86_regs + 2 * 8], rcx
@@ -54,7 +54,7 @@ _start64:
     movzx eax, word [rsp]
     mov [x86_regs + 19 * 8], rax
     add rsp, 16
-    lea rax, [_start64]
+    lea rax, [_start]
     sub rax, PART_B_OFFSET
     mov [x86_regs + 20 * 8], rax
     call stub_main
