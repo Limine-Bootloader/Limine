@@ -1036,18 +1036,45 @@ static uint64_t fnv1a(const uint8_t *p, uint64_t len) {
 
 // A TCG2 protocol over no TPM that claims one, reporting each call. Flags: 2
 // has HashLogExtendEvent() fail, 4 GetEventLog(); 8 has HashLogExtendEvent()
-// report the event log full, and GetEventLog() a truncated log.
+// report the event log full, and GetEventLog() a truncated log; 10 SHA-1 only,
+// 20 no TCG2 log, 40 short capability, 80 no device, 100 failed query, 200
+// SHA-384 only, 400 short present-device capability, 800 old protocol, 1000
+// unknown bit 0x20 only, 2000 old structure version, 4000 active bank absent
+// from supported bitmap, 8000 TCG 1.2 log available.
 static uint32_t faketcg2_flags;
 
 static efi_status EFI_API faketcg2_capability(struct efi_tcg2_protocol *this, struct efi_tcg2_boot_service_capability *cap) {
     (void)this;
-    cap->structure_version = (struct efi_tcg2_version){ 1, 1 };
-    cap->protocol_version = (struct efi_tcg2_version){ 1, 1 };
+    if ((faketcg2_flags & 0x100) != 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    cap->size = sizeof(struct efi_tcg2_boot_service_capability);
+    if ((faketcg2_flags & 0x40) != 0) {
+        cap->size = 1;
+    } else if ((faketcg2_flags & 0x400) != 0) {
+        cap->size = offsetof(struct efi_tcg2_boot_service_capability, active_pcr_banks);
+    }
+    cap->structure_version = (struct efi_tcg2_version){ 1, (faketcg2_flags & 0x2000) == 0 };
+    cap->protocol_version = (struct efi_tcg2_version){ 1, (faketcg2_flags & 0x800) == 0 };
     cap->hash_algorithm_bitmap = EFI_TCG2_BOOT_HASH_ALG_SHA256;
-    cap->supported_event_logs = EFI_TCG2_EVENT_LOG_FORMAT_TCG_2;
-    cap->tpm_present_flag = true;
+    if ((faketcg2_flags & 0x10) != 0) {
+        cap->hash_algorithm_bitmap = EFI_TCG2_BOOT_HASH_ALG_SHA1;
+    } else if ((faketcg2_flags & 0x200) != 0) {
+        cap->hash_algorithm_bitmap = EFI_TCG2_BOOT_HASH_ALG_SHA384;
+    } else if ((faketcg2_flags & 0x1000) != 0) {
+        cap->hash_algorithm_bitmap = 0x20;
+    }
+    cap->supported_event_logs = (faketcg2_flags & 0x20) == 0 ? EFI_TCG2_EVENT_LOG_FORMAT_TCG_2 : 0;
+    if ((faketcg2_flags & 0x8000) != 0) {
+        cap->supported_event_logs |= EFI_TCG2_EVENT_LOG_FORMAT_TCG_1_2;
+    }
+    cap->tpm_present_flag = (faketcg2_flags & 0x80) == 0;
     cap->number_of_pcr_banks = 1;
-    cap->active_pcr_banks = EFI_TCG2_BOOT_HASH_ALG_SHA256;
+    cap->active_pcr_banks = cap->hash_algorithm_bitmap;
+    if ((faketcg2_flags & 0x4000) != 0) {
+        cap->hash_algorithm_bitmap = EFI_TCG2_BOOT_HASH_ALG_SHA1;
+        cap->active_pcr_banks = EFI_TCG2_BOOT_HASH_ALG_SHA256;
+    }
     return EFI_SUCCESS;
 }
 
@@ -1136,6 +1163,22 @@ static void release_low_memory(efi_handle image) {
     }
 }
 
+static uint32_t fake_locate_fail;
+static efi_locate_protocol real_locate_protocol;
+
+EFI_API static efi_status fake_locate_protocol(
+    struct efi_guid *guid,
+    void *registration,
+    void **iface
+) {
+    struct efi_guid tcg2_guid = EFI_TCG2_PROTOCOL_GUID;
+    if ((fake_locate_fail & 1) != 0
+     && memcmp(guid, &tcg2_guid, sizeof(struct efi_guid)) == 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    return real_locate_protocol(guid, registration, iface);
+}
+
 static void cmd_chain(char *arg) {
     char *opts = arg;
     while (*opts != 0 && *opts != '@') {
@@ -1157,6 +1200,14 @@ static void cmd_chain(char *arg) {
     }
     if (nolow) {
         release_low_memory(h);
+    }
+    if (fake_locate_fail != 0) {
+        real_locate_protocol = bs->locate_protocol;
+        bs->locate_protocol = fake_locate_protocol;
+        bs->hdr.crc32 = 0;
+        uint32_t crc = 0;
+        bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+        bs->hdr.crc32 = crc;
     }
     if (faketcg2_pending) {
         install_faketcg2();
@@ -2687,6 +2738,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
         } else if (sprefix(tok, "nonvhe")) {
             cmd_nonvhe();
 #endif
+        } else if (sprefix(tok, "locfail:")) {
+            fake_locate_fail = (uint32_t)parse_hex(tok + 8, NULL);
         } else if (sprefix(tok, "readtpm")) {
             cmd_readtpm();
 #if defined(__riscv)

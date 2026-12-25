@@ -1,0 +1,171 @@
+import hashlib
+
+from harness.api import check
+from harness.media import HostFile, Tree
+from harness.report import fnv1a, unescape
+from harness.ports import UEFI_PORTS
+from harness import authenticode, efivars, secureboot
+from cases._common import entry, kernel_file, read, screen_text, wait_panic
+from cases.chainload import probe, probe_report
+from cases.secureboot import b2, limine_efi
+from cases.tpm import (ESCAPES, EV_IPL, LOG_FULL_WARNING, UNMEASURED_PROMPT, by_pcr, events,
+                       sha256, tcg2_extends, tpm_firmware)
+
+
+TAGS = ['authenticated-boot', 'secureboot', 'tpm']
+
+
+def signed_probe(t):
+    return HostFile(secureboot.sign(t.env, probe(t).path, t.path('signed-probe.efi')))
+
+
+def authenticated_boot(t, config, files=None, *, keys=True, tpm=True, commands=None,
+                       size_mb=64, revoked=None, secure_boot=True, enrolled=False,
+                       limine_image=None, part_guid=None, app_dir='limine', smbios=None):
+    code, template = tpm_firmware(t, tpm)
+    image = limine_image or limine_efi(t, config if enrolled else None)
+    tree = Tree()
+    if commands is None:
+        tree.add('/EFI/BOOT/' + t.port.efi_name, HostFile(image))
+        tree.add('/boot/limine.conf', config)
+    else:
+        tree.add('/EFI/BOOT/' + t.port.efi_name, signed_probe(t))
+        tree.add('/efiprobe.cmd', f'{commands} chain:\\EFI\\{app_dir}\\{t.port.efi_name}\n')
+        tree.add(f'/EFI/{app_dir}/{t.port.efi_name}', HostFile(image))
+        tree.add(f'/EFI/{app_dir}/limine.conf', config)
+    for path, data in (files or {}).items():
+        tree.add(path, data)
+    variables = secureboot.enrolled_vars(t.env, t.port, t.path('sbvars.fd')) if keys else template
+    if not secure_boot:
+        variables = efivars.write(variables, t.path('sb-disabled.fd'), {
+            secureboot.SECURE_BOOT_ENABLE: (secureboot.NV_BS, efivars.NO_TIME, b'\0')})
+    if revoked is not None:
+        dbx = secureboot.signature_list(secureboot.CERT_SHA256, secureboot.DBX_OWNER, revoked)
+        variables = efivars.write(variables, t.path('dbxvars.fd'), {
+            ('dbx', secureboot.IMAGE_SECURITY): (secureboot.AUTHENTICATED, secureboot.DBX_TIME, dbx)})
+    disk = t.boot_disk(tree, size_mb=size_mb, part_guid=part_guid)
+    return t.boot(disk, code_file=code, vars_file=variables,
+                  tpm=t.software_tpm() if tpm else None, smbios=smbios,
+                  **secureboot.machine_options(t.port))
+
+
+def efi_config(cmdline='name:authenticated info'):
+    return 'timeout: 0\nserial: yes\n' + entry('EFI', protocol='efi', path='boot():/kernel.efi',
+                                              cmdline=cmdline)
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_without_tpm(t):
+    m = authenticated_boot(t, efi_config('name:notpm info'),
+                           {'/kernel.efi': signed_probe(t)}, tpm=False)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'notpm', 'signed EFI image runs without a TPM')
+    t.check('Secure Boot is active without TPM 2.0 measurements.' in
+            ESCAPES.sub('', m.stream('serial').text()), 'unmeasured state is reported')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_measurement_capabilities(t):
+    config = 'measured_boot: no\nquiet: yes\n' + efi_config('name:limited info')
+    child = signed_probe(t)
+    for flags, reason in (
+        (0x10, 'No active SHA-2 bank reported'),
+        (0x20, 'No TCG 2.0 event log'),
+        (0x400, 'Missing active PCR bank information'),
+        (0x800, 'Old TCG2 version'),
+        (0x1000, 'No active SHA-2 bank reported'),
+        (0x2000, 'Old TCG2 version'),
+        (0x4000, 'No active SHA-2 bank reported'),
+        (0x8020, 'No TCG 2.0 event log'),
+    ):
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False,
+                               commands=f'faketcg2:{flags:x}')
+        m.wait_for(t.kernel_channel, 'K name=limited', 120)
+        serial = ESCAPES.sub('', m.stream('serial').text())
+        t.expect_eq(serial.count(f'WARNING: tpm: {reason}. Continuing measurements.'), 1, f'{flags:x}')
+        t.check(UNMEASURED_PROMPT not in serial, 'no prompt')
+        evs = tcg2_extends(m.stream(t.kernel_channel).text())
+        t.expect_eq([(p, h, n) for p, k, h, n, _ in evs if k == EV_IPL],
+                    [(9, int(fnv1a(config.encode()), 16), len(config))], f'extended despite {flags:x}')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_measurement_hardware_absent(t):
+    m = authenticated_boot(t, efi_config('name:absent info'), {'/kernel.efi': signed_probe(t)},
+                           tpm=False, commands='faketcg2:80')
+    m.wait_for(t.kernel_channel, 'K name=absent', 120)
+    serial = ESCAPES.sub('', m.stream('serial').text())
+    t.expect_eq(serial.count('Secure Boot is active without TPM 2.0 measurements.'), 1, 'faketcg2:80')
+    text = m.stream(t.kernel_channel).text()
+    t.check(not any(k == EV_IPL for _, k, *_ in tcg2_extends(text)), 'no loader extend')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_measurement_errors(t):
+    for flags, expected in (
+        (0x40, 'tpm: Failed to query TPM 2.0 capabilities'),
+        (0x100, 'tpm: Failed to query TPM 2.0 capabilities'),
+        (2, 'tpm: authenticated boot measurement failed'),
+        (0x12, 'tpm: authenticated boot measurement failed'),
+    ):
+        m = authenticated_boot(t, efi_config(), tpm=False, commands=f'faketcg2:{flags:x}')
+        message, screen = wait_panic(t, m)
+        t.check(message.startswith(expected), f'faketcg2:{flags:x}: {message}')
+        t.check(UNMEASURED_PROMPT not in screen_text(screen), 'no prompt to continue')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_tpm_strong_banks(t):
+    config = 'measured_boot: no\n' + efi_config('name:banks info')
+    child = signed_probe(t)
+    for flags in (0, 0x200):
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False,
+                               commands=f'faketcg2:{flags:x}')
+        m.wait_for(t.kernel_channel, 'K name=banks', 120)
+        serial = ESCAPES.sub('', m.stream('serial').text())
+        t.check('WARNING: tpm:' not in serial, f'no warning for active bank: {flags:x}')
+        evs = tcg2_extends(m.stream(t.kernel_channel).text())
+        t.expect_eq([(p, h, n) for p, k, h, n, _ in evs if k == EV_IPL],
+                    [(9, int(fnv1a(config.encode()), 16), len(config))], f'TPM active banks: {flags:x}')
+        m.stop()
+
+
+@check(ports=['uefi-x86-64'], tags=TAGS)
+def authenticated_tpm_log_selection(t):
+    from cases.linux import bzimage, x86_report
+    image = read(bzimage(t).path)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x')
+    for flags, formats in ((0x8000, ['2']), (0x8020, ['1']), (0x20, []), (0x8004, ['2', '1']), (0x400, ['2'])):
+        m = authenticated_boot(t, config, {'/Image': image}, tpm=False, enrolled=True,
+                               commands=f'faketcg2:{flags:x}')
+        report = x86_report(t, m)
+        text = m.stream(t.kernel_channel).text()
+        calls = [line.split('=')[-1] for line in text.splitlines() if line.startswith('K tcg2.event_log=')]
+        t.expect_eq(calls, formats, f'log selection: {flags:x}')
+        t.check('tpm_log.size' not in report, 'no table without usable log data')
+        t.expect_eq([p for p, k, *_ in tcg2_extends(text) if k == EV_IPL], [9, 8, 8, 9],
+                    'configuration, command line, path, and kernel measured')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_tpm_volume_full(t):
+    child = signed_probe(t)
+    m = authenticated_boot(t, efi_config('name:volfull info'), {'/kernel.efi': child},
+                           tpm=False, commands='faketcg2:8')
+    m.wait_for(t.kernel_channel, 'K name=volfull', 120)
+    serial = ESCAPES.sub('', m.stream('serial').text())
+    t.expect_eq(serial.count(LOG_FULL_WARNING), 1, 'warned exactly once')
+    t.check(UNMEASURED_PROMPT not in serial, 'no prompt')
+    text = m.stream(t.kernel_channel).text()
+    pcrs = [p for p, k, *_ in tcg2_extends(text) if k == EV_IPL]
+    t.expect_eq(pcrs, [9], 'one config extend, no retries')
+
+
+@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=TAGS)
+def authenticated_locate_protocol_errors(t):
+    m = authenticated_boot(t, efi_config(), tpm=False, commands='locfail:1')
+    message, _ = wait_panic(t, m)
+    t.check(message.startswith('tpm: Failed to locate EFI_TCG2_PROTOCOL'), f'locfail:1: {message}')

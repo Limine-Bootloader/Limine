@@ -1799,14 +1799,14 @@ noreturn void _menu(bool first_run) {
     }
 
 #if defined(UEFI)
-    char *measured_boot_str = config_get_value(NULL, 0, "MEASURED_BOOT");
-    measured_boot = measured_boot_str != NULL && strcmp(measured_boot_str, "yes") == 0;
-    if (secure_boot_active) {
-        measured_boot = true;
-    }
-    // Cannot do measured boot without a TPM/CC interface.
-    if (!tpm_present()) {
-        measured_boot = false;
+    if (misc_firmware_secure_boot) {
+        measured_boot = tpm_present();
+        if (first_run) {
+            tpm_warn_capabilities();
+        }
+    } else {
+        char *setting = config_get_value(NULL, 0, "MEASURED_BOOT");
+        measured_boot = tpm_present() && setting != NULL && strcmp(setting, "yes") == 0;
     }
 
     // Measure the on-disk config bytes now that measured_boot is final.

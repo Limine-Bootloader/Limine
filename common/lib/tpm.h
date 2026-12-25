@@ -1,22 +1,27 @@
 #ifndef LIB__TPM_H
 #define LIB__TPM_H
 
-#include <stdint.h>
-#include <stddef.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 
-// PCR allocation, following the GRUB convention:
+// PCR 8 and 9 follow the GRUB convention:
 //   PCR 8: kernel command line and other authoritative strings
-//   PCR 9: kernel image, initrd, devicetree, and other binary blobs
+//   PCR 9: raw configuration, kernel image, initrd, and device tree
 #define TPM_PCR_BOOT_AUTH       8
 #define TPM_PCR_LOADED_IMAGES   9
 
-// TCG PC Client Platform Firmware Profile event types
+// TCG PC Client Platform Firmware Profile 1.06 revision 52 event types.
 #define TPM_EV_IPL              0x0000000d
 
 #if defined(UEFI)
 
 void tpm_init(void);
+
+void tpm_warn_capabilities(void);
 
 // True if a TCG2 protocol with a TPM present is available.
 bool tpm_present(void);
