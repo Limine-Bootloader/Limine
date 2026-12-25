@@ -3,7 +3,7 @@ import struct
 import subprocess
 
 from harness import ptable
-from harness.env import which
+from harness.env import optional, which
 
 MiB = 1024 * 1024
 
@@ -299,7 +299,7 @@ class Iso:
             subprocess.run(['rm', '-rf', root], check=True)
         os.makedirs(root)
         self.tree.materialise(root)
-        argv = [which('xorriso'), '-as', 'mkisofs', '-V', self.volid]
+        argv = [optional('xorriso'), '-as', 'mkisofs', '-V', self.volid]
         # xorriso writes Rock Ridge unless told not to.
         argv += ['-R', '-r'] if self.rock_ridge else ['--norock']
         if self.joliet:

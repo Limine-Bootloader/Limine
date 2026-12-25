@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 from harness.api import check
-from harness.env import SRCDIR
+from harness.env import SRCDIR, optional
 
 # checks/check-style, which holds the code to the style rules that no older
 # code breaks, and the code it checks.
@@ -123,11 +123,8 @@ def make_repo(t, files):
     repo = t.path('repo')
 
     def git(*args):
-        try:
-            res = subprocess.run(['git', *args], cwd=repo, env=GIT_ENV, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT)
-        except OSError:
-            t.skip('no git')
+        res = subprocess.run([optional('git'), *args], cwd=repo, env=GIT_ENV, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
         t.require(res.returncode == 0, f'git {" ".join(args)} failed: {res.stdout.decode()}')
 
     for name, text in files.items():
@@ -144,7 +141,7 @@ def make_repo(t, files):
 @check(ports=['bios'], tags=['ci'])
 def style_tree_follows(t):
     """Limine's own code keeps every rule the check holds it to."""
-    res = subprocess.run(['git', '-C', SRCDIR, 'rev-parse', '--git-dir'], stdout=subprocess.PIPE,
+    res = subprocess.run([optional('git'), '-C', SRCDIR, 'rev-parse', '--git-dir'], stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL)
     if res.returncode != 0:
         t.skip('the source tree is not a git checkout')

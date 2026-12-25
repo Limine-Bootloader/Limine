@@ -8,7 +8,7 @@ import hashlib
 import struct
 import subprocess
 
-from harness.env import which
+from harness.env import optional
 
 OID_SHA256 = '2.16.840.1.101.3.4.2.1'
 OID_RSA = '1.2.840.113549.1.1.1'
@@ -126,7 +126,7 @@ def sign(src, dest, key, cert_pem):
     if struct.unpack_from('<II', image, security) != (0, 0):
         raise ValueError(f'{src} is signed already')
 
-    cert = subprocess.run([which('openssl'), 'x509', '-in', cert_pem, '-outform', 'DER'],
+    cert = subprocess.run([optional('openssl'), 'x509', '-in', cert_pem, '-outform', 'DER'],
                           stdout=subprocess.PIPE, check=True).stdout
     indirect = seq(
         seq(oid(OID_SPC_PE_IMAGE_DATA),
@@ -141,7 +141,7 @@ def sign(src, dest, key, cert_pem):
         seq(oid(OID_MESSAGE_DIGEST), tlv(0x31, tlv(0x04, hashlib.sha256(indirect[vstart:]).digest()))),
     ]
     signed_attributes = b''.join(sorted(attributes))
-    signature = subprocess.run([which('openssl'), 'dgst', '-sha256', '-sign', key, '-binary'],
+    signature = subprocess.run([optional('openssl'), 'dgst', '-sha256', '-sign', key, '-binary'],
                                input=tlv(0x31, signed_attributes), stdout=subprocess.PIPE, check=True).stdout
     issuer, serial = issuer_and_serial(cert)
     signer = seq(tlv(0x02, b'\x01'), seq(issuer, serial), algorithm(OID_SHA256),

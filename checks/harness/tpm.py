@@ -5,7 +5,7 @@ import subprocess
 import time
 import uuid
 
-from harness.env import which
+from harness.env import optional
 from harness.screen import efi_volumes
 
 TPM2_FILE = uuid.UUID('fdff263d-5f68-4591-87ba-b768f445a9af').bytes_le
@@ -31,7 +31,7 @@ class SoftwareTpm:
         self.dir = os.path.join(workdir, 'tpm')
         os.makedirs(self.dir, exist_ok=True)
         self.log = open(os.path.join(self.dir, 'swtpm.log'), 'wb')
-        self.proc = subprocess.Popen([which('swtpm'), 'socket', '--tpm2', '--tpmstate', 'dir=.',
+        self.proc = subprocess.Popen([optional('swtpm'), 'socket', '--tpm2', '--tpmstate', 'dir=.',
                                       '--ctrl', 'type=unixio,path=swtpm.sock'],
                                      cwd=self.dir, stdin=subprocess.DEVNULL, stdout=self.log,
                                      stderr=subprocess.STDOUT)
