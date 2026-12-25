@@ -75,9 +75,7 @@ The checks that need one of these are skipped where it is missing:
   `llvm-profdata`, and `llvm-cov`.
 
 The kernels and other programs the checks boot are built with the toolchain
-that builds Limine, which `configure` tests with them too, and the flags given
-for it, such as `CFLAGS_FOR_TARGET`. Checks of what that toolchain has no
-support for, such as packed relative relocations, are skipped.
+that builds Limine. Checks of what it does not support are skipped.
 
 ### Running the checks
 

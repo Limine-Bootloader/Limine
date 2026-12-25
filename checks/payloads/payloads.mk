@@ -26,7 +26,7 @@ override NAME_aarch64 := AARCH64
 override NAME_riscv64 := RISCV64
 override NAME_loongarch64 := LOONGARCH64
 
-override CPPFLAGS := -nostdinc -isystem freestanding-c-hdrs/include $(CPPFLAGS_FOR_TARGET) -MD -MP
+override CPPFLAGS := -nostdinc -isystem freestanding-c-hdrs/include -MD -MP
 
 override LAYOUT_CFLAGS_static := -fno-PIC
 override LAYOUT_CFLAGS_static_x86_64 := -mcmodel=kernel
@@ -107,7 +107,7 @@ all: limine-kernels efi-probes linux-stubs $(if $(X86_PORTS),multiboot-kernels) 
 # Files depend on records of the variables that they use, as in common.mk.
 override VARS := CC_FOR_TARGET LD_FOR_TARGET OBJCOPY_FOR_TARGET CPPFLAGS NASM_FLAT NASM_ELF \
     $(foreach v,TEST_I686 $(foreach a,$(LIMINE_ARCHS),TEST_$(NAME_$(a))) \
-        $(foreach a,$(EFI_ARCHS),UEFI_$(NAME_$(a))), \
+        $(foreach a,$(EFI_ARCHS),TEST_UEFI_$(NAME_$(a))), \
         $(addprefix $(v)_,CFLAGS LDFLAGS GOT_CFLAGS RELR_LDFLAGS))
 override VARSFILES = $(addprefix $(OUT)/vars/,$(1))
 override CHANGED_VARS := $(foreach v,$(VARS),$(shell printf '%s\n' '$(call SHESCAPE,$($(v)))' | cmp -s - $(SH_OUT)/vars/$(v) 2>/dev/null || echo $(v)))
@@ -189,7 +189,7 @@ $(foreach a,$(LIMINE_ARCHS),$(foreach v,$(call VARIANTS_FOR,$(a)),$(call limine_
 limine-kernels: $(foreach a,$(LIMINE_ARCHS),$(foreach v,$(call VARIANTS_FOR,$(a)),$(OUT)/limine/$(a)/$(firstword $(subst :, ,$(v))).elf))
 
 # Release tarballs have freestanding-lgrt only as the copy in common/.
-override efi_probe = $(eval $(call program,efi/$(1)/efiprobe.elf,efi/$(1),UEFI_$(NAME_$(1)), \
+override efi_probe = $(eval $(call program,efi/$(1)/efiprobe.elf,efi/$(1),TEST_UEFI_$(NAME_$(1)), \
     picoefi/src/$(1)/link_script.lds, \
     $(addprefix picoefi/src/$(1)/,entry.S reloc.c) $(addprefix $(PAYLOADS)/efi/,efiprobe.c mem.c) \
         common/freestanding-lgrt.s2.c, \
