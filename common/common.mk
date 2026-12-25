@@ -237,7 +237,7 @@ override CHANGED_VARS := $(foreach v,$(VARS),$(shell printf '%s\n' '$(call SHESC
 .PHONY: FORCE
 FORCE:
 $(call VARSFILES,$(CHANGED_VARS)): FORCE
-$(call VARSFILES,$(VARS)):
+$(call VARSFILES,$(VARS)): common.mk
 	@$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))'
 	@printf '%s\n' '$(call SHESCAPE,$(RECORD))' >'$(call SHESCAPE,$@)'
 
