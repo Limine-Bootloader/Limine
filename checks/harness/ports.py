@@ -7,7 +7,11 @@ import tempfile
 from harness.qemu import Machine
 
 
+# QEMU takes this from 10.2 on, but not on every system.
+EXIT_WITH_PARENT = ('-run-with', 'exit-with-parent=on')
+
 _qemu_versions = {}
+_qemu_takes = {}
 
 
 def socket_dir():
@@ -26,6 +30,15 @@ def qemu_version(qemu):
         m = re.search(r'version (\d+)\.(\d+)', out)
         _qemu_versions[qemu] = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
     return _qemu_versions[qemu]
+
+
+def qemu_takes(qemu, *options):
+    if (qemu, options) not in _qemu_takes:
+        res = subprocess.run([qemu, '-nodefaults', '-no-user-config', '-M', 'none', '-display', 'none',
+                              '-monitor', 'stdio', *options], input=b'quit\n',
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _qemu_takes[qemu, options] = res.returncode == 0
+    return _qemu_takes[qemu, options]
 
 
 class Port:
@@ -197,8 +210,8 @@ def build_machine(env, spec, workdir, coverage=None):
     version = qemu_version(port.qemu)
     argv = [port.qemu, '-S', '-nodefaults', '-no-user-config']
     # Dies with the harness, however that goes, rather than outliving it.
-    if version >= (10, 2):
-        argv += ['-run-with', 'exit-with-parent=on']
+    if qemu_takes(port.qemu, *EXIT_WITH_PARENT):
+        argv += EXIT_WITH_PARENT
     machine = spec.machine
     if spec.machine_opts:
         machine += ',' + ','.join(spec.machine_opts)

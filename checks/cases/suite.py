@@ -1,3 +1,4 @@
+import copy
 import os
 import shutil
 import signal
@@ -125,6 +126,19 @@ def budget_per_machine(t):
     t.machine(start=False)
     left = t.deadline - time.monotonic()
     t.check(left > 90 * t.port.timeout_scale, f'budget left once a machine started: {left:.0f}s')
+
+
+@check(ports=['bios'], tags=['suite'])
+def exit_with_parent_optional(t):
+    """Machines boot with a QEMU that does not take exit-with-parent."""
+    with open(t.path('qemu'), 'w') as f:
+        f.write('#!/bin/sh\n'
+                'case "$*" in *exit-with-parent*) echo "not available on this platform" >&2; exit 1 ;; esac\n'
+                f'exec {t.port.qemu} "$@"\n')
+    os.chmod(t.path('qemu'), 0o755)
+    t.port = copy.copy(t.port)
+    t.port.qemu = t.path('qemu')
+    wait_menu(t, boot_menu(t, tree_menu()))
 
 
 RUN_ALONE = """
