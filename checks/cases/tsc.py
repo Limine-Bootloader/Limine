@@ -7,7 +7,7 @@ from harness.api import check
 from harness.env import SRCDIR
 from harness.ports import quoted
 from harness.report import Report
-from cases._common import boot_entry, check_report_clean, entry
+from cases._common import boot_entry, check_report_clean, entry, skip_without_trace_log
 
 # BIOS Limine's TSC calibration, the C of common/sys/cpu.s2.c, built for the
 # build machine and run on the machine checks/sim/tsc.c simulates: a TSC, an
@@ -153,6 +153,7 @@ def tsc_pit_port61(t):
     with bits 7:4, read-only status, as 0 (Intel ICH10 319973-003, 13.7.1)
     [spec]. Limine's writes are those QEMU traces from the closing of the
     gate before its first count of 11932 (0x2e9c) on [intent]."""
+    skip_without_trace_log(t)
     trace = t.path('writes.log')
     m, _ = boot_entry(t, 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'),
                       machine_opts=['acpi=off'], extra=['-trace', f'memory_region_ops_write,file={quoted(trace)}'])

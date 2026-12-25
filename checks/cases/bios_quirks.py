@@ -7,7 +7,7 @@ from harness.elf import ElfFile
 from harness.media import Fat, HostFile, Iso, Tree
 from harness.ports import Drive, quoted
 from harness.report import fnv1a
-from cases._common import check_report_clean, entry, kernel_file, wait_panic
+from cases._common import check_report_clean, entry, kernel_file, skip_without_trace_log, wait_panic
 from cases.menu import boot_menu, menu_entry
 
 # BIOSes doing what SeaBIOS does not: a boot record on the first disk makes
@@ -135,6 +135,7 @@ def bios_a20_null_command(t):
     BIOS refuses to, ends with the null command, 0xff, right after the output
     port's value, as UHCI controllers in legacy mode have it (UHCI 1.1, 5.2.1)
     [spec]."""
+    skip_without_trace_log(t)
     tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
     t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
     trace = t.path('kbc.log')

@@ -6,10 +6,10 @@ import subprocess
 import sys
 import time
 
-from harness.api import check
+from harness.api import Skip, check
 from harness.env import SRCDIR
 from harness.ports import ALL_PORTS
-from cases._common import boot_entry, entry, entry_selected, panics_in_turn
+from cases._common import boot_entry, entry, entry_selected, panics_in_turn, skip_without_trace_log
 from cases.menu import boot_menu, tree_menu, wait_menu
 from cases.pxe import pxe_boot
 
@@ -139,6 +139,24 @@ def exit_with_parent_optional(t):
     t.port = copy.copy(t.port)
     t.port.qemu = t.path('qemu')
     wait_menu(t, boot_menu(t, tree_menu()))
+
+
+@check(ports=['bios'], tags=['suite'])
+def trace_log_optional(t):
+    """Checks that need QEMU's trace log are skipped if QEMU has none."""
+    with open(t.path('qemu'), 'w') as f:
+        f.write('#!/bin/sh\n'
+                'case "$*" in *-trace*) echo "not supported by the tracing backends" >&2; exit 1 ;; esac\n'
+                f'exec {t.port.qemu} "$@"\n')
+    os.chmod(t.path('qemu'), 0o755)
+    skip_without_trace_log(t)
+    t.port = copy.copy(t.port)
+    t.port.qemu = t.path('qemu')
+    try:
+        skip_without_trace_log(t)
+    except Skip:
+        return
+    t.fail('not skipped without a trace log')
 
 
 RUN_ALONE = """
