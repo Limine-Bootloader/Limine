@@ -62,7 +62,7 @@ jobs:
         if: ${{ matrix.toolchain == 'gnu' }}
         run: |
           curl -fLo gcc.tar.gz https://cdn.kernel.org/pub/tools/crosstool/files/bin/x86_64/${{ env.GCC_VERSION }}/x86_64-gcc-${{ env.GCC_VERSION }}-nolibc-${{ matrix.gnu_arch }}-linux.tar.gz
-          echo "${{ env[format('GCC_B2SUM_{0}', matrix.gnu_arch)] }}  gcc.tar.gz" | b2sum -c
+          b2sum gcc.tar.gz | grep -q ${{ env[format('GCC_B2SUM_{0}', matrix.gnu_arch)] }}
           tar -xf gcc.tar.gz
           echo "$(pwd -P)/gcc-${{ env.GCC_VERSION }}-nolibc/${{ matrix.gnu_arch }}-linux/bin" >> "$GITHUB_PATH"
 
