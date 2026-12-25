@@ -13,6 +13,8 @@ jobs:
   run_checks:
     name: Run the checks (${{ matrix.toolchain }}, ${{ matrix.port }})
     runs-on: ubuntu-latest
+    # A pull request from a branch of this repository has its pushes checked.
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository }}
     container: archlinux:latest
     env:
       GCC_VERSION: 16.2.0
