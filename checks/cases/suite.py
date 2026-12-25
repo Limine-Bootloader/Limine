@@ -33,6 +33,29 @@ def no_bytecode_cached(t):
     t.expect_eq(written, [], 'bytecode written beside the checks')
 
 
+@check(ports=['bios'], tags=['suite'])
+def selection_mistakes(t):
+    """Asking for a port, a name, or a tag that does not exist, or for a name
+    and a tag that no check has both of, is an error, but asking for checks
+    that the port asked for does not have is not."""
+    def listed(*args):
+        res = subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
+                              t.env.builddir, '--list', *args], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT)
+        return res.returncode, res.stdout.decode()
+
+    for args, mistake in ((('-p', 'bois'), 'bois'),
+                          (('-k', 'suite.*', '-k', 'siute.*'), "no check matches 'siute.*'"),
+                          (('-t', 'suite', '-t', 'siute'), "no check has the tag 'siute'"),
+                          (('-k', 'suite.*', '-t', 'dtb'), 'no check has both')):
+        code, out = listed(*args)
+        t.expect_eq(code, 2, f'{args} refused: {out}')
+        t.check(mistake in out, f'{args}: the mistake named: {out}')
+    t.expect_eq(listed('-p', 'uefi-ia32', '-k', 'suite.selection_mistakes'), (0, ''), 'none on another port')
+    t.expect_eq(listed('-p', 'bios', '-k', 'suite.selection_mistakes'), (0, 'suite.selection_mistakes[bios]\n'),
+                'one selected')
+
+
 @check(ports=['bios'], tags=['suite'], timeout=120)
 def budget_per_machine(t):
     """A check's budget restarts with each machine it starts, so that one

@@ -121,11 +121,31 @@ def run_one(env, check, port, coverage, keep):
     return Result(check, port, status, detail, duration, workdir)
 
 
+def select(checks, patterns, tags):
+    """The checks named by one of patterns, if any, and tagged with one of tags,
+    if any. What no check matches on any port is a typing mistake, and a
+    ValueError."""
+    def named(check, pattern):
+        return fnmatch.fnmatch(check.full_name, pattern) or pattern in check.full_name
+
+    for pattern in patterns:
+        if not any(named(c, pattern) for c in checks):
+            raise ValueError(f'no check matches {pattern!r}')
+    for tag in tags:
+        if not any(tag in c.tags for c in checks):
+            raise ValueError(f'no check has the tag {tag!r}')
+    selected = [c for c in checks if (not patterns or any(named(c, p) for p in patterns))
+                and (not tags or set(tags) & set(c.tags))]
+    if not selected:
+        raise ValueError('no check has both a name and a tag asked for')
+    return selected
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Run the Limine checks under QEMU.')
     ap.add_argument('-k', '--filter', action='append', default=[],
                     help='only checks whose name matches this glob (repeatable)')
-    ap.add_argument('-p', '--port', action='append', default=[],
+    ap.add_argument('-p', '--port', action='append', default=[], choices=PORTS, metavar='PORT',
                     help=f'only these ports ({", ".join(PORTS)})')
     ap.add_argument('-t', '--tag', action='append', default=[], help='only checks with this tag')
     ap.add_argument('-j', '--jobs', type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)))
@@ -140,7 +160,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     env = Env(args.builddir, args.outdir, args.ovmfdir)
-    checks = load_cases()
+    try:
+        checks = select(load_cases(), args.filter, args.tag)
+    except ValueError as e:
+        ap.error(str(e))
     selected = []
     # Unless asked for by name, ports the build left out are left out here.
     unbuilt = set()
@@ -148,11 +171,6 @@ def main(argv=None):
         if not args.port and not os.path.exists(env.bin(port.efi_name if port.is_uefi else 'limine-bios.sys')):
             unbuilt.add(name)
     for c in checks:
-        if args.filter and not any(fnmatch.fnmatch(c.full_name, f) or f in c.full_name
-                                   for f in args.filter):
-            continue
-        if args.tag and not set(args.tag) & set(c.tags):
-            continue
         for p in c.ports:
             if (args.port and p not in args.port) or p in unbuilt:
                 continue
