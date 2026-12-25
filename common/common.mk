@@ -42,11 +42,13 @@ $(call MKESCAPE,$(BUILDDIR))/flanterm/src/flanterm_backends/fb.o: override CPPFL
 $(call MKESCAPE,$(BUILDDIR))/picoefi/src/%/reloc.o: override CFLAGS_FOR_TARGET += \
     -fno-stack-protector
 
+# nasm before 2.15 calls its warning of 16-bit relocations gnu-elf-extensions.
 override NASMFLAGS_FOR_TARGET += \
     -g \
     -Wall \
     -w-unknown-warning \
     -w-reloc \
+    -w-gnu-elf-extensions \
     $(WERROR_FLAG)
 
 override NASMFLAGS_FOR_TARGET := \
