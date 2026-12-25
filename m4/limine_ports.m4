@@ -18,6 +18,63 @@ AC_DEFUN([LIMINE_X86_CHECKS], [
     TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-fcf-protection=none])
 ])
 
+# LIMINE_AARCH64_CHECKS(VAR)
+AC_DEFUN([LIMINE_AARCH64_CHECKS], [
+    # GNU as 2.24 rejects base instructions under +nosimd.
+    TCH_MIN_DRIVER_GNU_AS([$1], [2.25])
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-fno-stack-clash-protection])
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mbranch-protection=none])
+    # Clang does not take this ABI name.
+    AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xno"],
+        [TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mabi=lp64])])
+])
+
+# LIMINE_RISCV64_CHECKS(VAR)
+AC_DEFUN([LIMINE_RISCV64_CHECKS], [
+    # GNU as 2.29 knows satp by its old name, and fails on some alignments.
+    TCH_MIN_DRIVER_GNU_AS([$1], [2.30])
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-fno-stack-clash-protection])
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-fcf-protection=none])
+    # Name Zicsr and Zifencei only if the compiler knows them, as older ones
+    # have them in the base ISA. The whole compile is checked, as the flag is
+    # not always named when an instruction set is rejected. GNU as 2.38 and
+    # later do not have them there, unless told to follow the ISA spec that
+    # did, which older ones do not know of.
+    TCH_DRIVER_COMPILES_WITH([$1], [-march=rv64imac_zicsr_zifencei],
+        [$1_CFLAGS="$$1_CFLAGS -march=rv64imac"
+         TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-Wa,-misa-spec=2.2])])
+    # Clang called this code model "small" before the ISA's own name.
+    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([$1], [-mcmodel=medlow -mcmodel=small])
+    # UEFI 2.11 section 2.3.7.3 has code assume nothing of unaligned accesses.
+    # Compilers without the flag never make them.
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mstrict-align])
+    # Keep linker relaxation away from gp, which nothing sets up. Linkers
+    # without the flag only use gp if the script defines __global_pointer$.
+    TCH_LINKER_HAS_FLAG([$1], [--no-relax-gp])
+])
+
+# LIMINE_LOONGARCH64_CHECKS(VAR)
+AC_DEFUN([LIMINE_LOONGARCH64_CHECKS], [
+    # GNU as 2.39 takes no symbol for an offset.
+    TCH_MIN_DRIVER_GNU_AS([$1], [2.40])
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-fno-stack-clash-protection])
+    # Clang 16 takes the soft float flags but still records the double float
+    # ABI, which no linker mixes with soft float objects, so read the ABI out
+    # of the ELF header it writes.
+    TCH_DRIVER_ELF_FLAGS([$1], [records the soft float ABI], [*1],
+        [$CC_FOR_TARGET takes -mabi=lp64s, but does not record the soft float ABI])
+    # Do not go through the GOT for external symbols. Only GCC is checked, as
+    # Clang had its flag before the architecture existed.
+    AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xyes"],
+        [$1_CFLAGS="$$1_CFLAGS -fdirect-access-external-data"],
+        [TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mdirect-extern-access])])
+    # Clang called this code model "small" before the ISA's own name.
+    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([$1], [-mcmodel=normal -mcmodel=small])
+    # Not every processor supports unaligned accesses (LoongArch Vol. 1 v1.11,
+    # table 2-2, UAL).
+    TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mstrict-align])
+])
+
 # LIMINE_PORTS_FLAGS
 # Sets the C and linker flags of each port that is enabled, checking the
 # target toolchain with them.
@@ -124,13 +181,7 @@ LIMINE_PORT_FLAGS([UEFI_AARCH64], [the aarch64 UEFI port], [aarch64], [aarch64-u
     [$limine_ldflags -m aarch64elf -pie -z text --hash-style=gnu --fix-cortex-a53-843419], [
     # LLD 7 takes no symbol map, which is not allocated, among read-only data.
     TCH_LINKER([UEFI_AARCH64], [8])
-    # GNU as 2.24 rejects base instructions under +nosimd.
-    TCH_MIN_DRIVER_GNU_AS([UEFI_AARCH64], [2.25])
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_AARCH64], [-fno-stack-clash-protection])
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_AARCH64], [-mbranch-protection=none])
-    # Clang does not take this ABI name.
-    AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xno"],
-        [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_AARCH64], [-mabi=lp64])])
+    LIMINE_AARCH64_CHECKS([UEFI_AARCH64])
     TCH_PACK_RELATIVE_RELOCS([UEFI_AARCH64])
     TCH_TEST_LINK([UEFI_AARCH64], [script])
 ])
@@ -142,26 +193,7 @@ LIMINE_PORT_FLAGS([UEFI_RISCV64], [the riscv64 UEFI port], [riscv64], [riscv64-u
     [$limine_ldflags -m elf64lriscv -pie -z text --hash-style=gnu], [
     # LLD 9 misaligns code that is left to linker relaxation to align.
     TCH_LINKER([UEFI_RISCV64], [10])
-    # GNU as 2.29 knows satp by its old name, and fails on some alignments.
-    TCH_MIN_DRIVER_GNU_AS([UEFI_RISCV64], [2.30])
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-fno-stack-clash-protection])
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-fcf-protection=none])
-    # Name Zicsr and Zifencei only if the compiler knows them, as older ones
-    # have them in the base ISA. The whole compile is checked, as the flag is
-    # not always named when an instruction set is rejected. GNU as 2.38 and
-    # later do not have them there, unless told to follow the ISA spec that
-    # did, which older ones do not know of.
-    TCH_DRIVER_COMPILES_WITH([UEFI_RISCV64], [-march=rv64imac_zicsr_zifencei],
-        [UEFI_RISCV64_CFLAGS="$UEFI_RISCV64_CFLAGS -march=rv64imac"
-         TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-Wa,-misa-spec=2.2])])
-    # Clang called this code model "small" before the ISA's own name.
-    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([UEFI_RISCV64], [-mcmodel=medlow -mcmodel=small])
-    # UEFI 2.11 section 2.3.7.3 has code assume nothing of unaligned accesses.
-    # Compilers without the flag never make them.
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_RISCV64], [-mstrict-align])
-    # Keep linker relaxation away from gp, which nothing sets up. Linkers
-    # without the flag only use gp if the script defines __global_pointer$.
-    TCH_LINKER_HAS_FLAG([UEFI_RISCV64], [--no-relax-gp])
+    LIMINE_RISCV64_CHECKS([UEFI_RISCV64])
     TCH_PACK_RELATIVE_RELOCS([UEFI_RISCV64])
     # Some linkers misalign or do not link code that is left to linker
     # relaxation to align, so build without relaxation where the test link
@@ -176,24 +208,7 @@ LIMINE_PORT_FLAGS([UEFI_LOONGARCH64], [the loongarch64 UEFI port], [loongarch64]
     [$limine_cflags -fPIE -fvisibility=hidden -fshort-wchar -mabi=lp64s -march=loongarch64 -msoft-float],
     [$limine_ldflags -m elf64loongarch -pie -z text --hash-style=gnu], [
     TCH_LINKER([UEFI_LOONGARCH64])
-    # GNU as 2.39 takes no symbol for an offset.
-    TCH_MIN_DRIVER_GNU_AS([UEFI_LOONGARCH64], [2.40])
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-fno-stack-clash-protection])
-    # Clang 16 takes the soft float flags but still records the double float
-    # ABI, which no linker mixes with soft float objects, so read the ABI out
-    # of the ELF header it writes.
-    TCH_DRIVER_ELF_FLAGS([UEFI_LOONGARCH64], [records the soft float ABI], [*1],
-        [$CC_FOR_TARGET takes -mabi=lp64s, but does not record the soft float ABI])
-    # Do not go through the GOT for external symbols. Only GCC is checked, as
-    # Clang had its flag before the architecture existed.
-    AS_IF([test "x$TCH_CC_FOR_TARGET_IS_CLANG" = "xyes"],
-        [UEFI_LOONGARCH64_CFLAGS="$UEFI_LOONGARCH64_CFLAGS -fdirect-access-external-data"],
-        [TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mdirect-extern-access])])
-    # Clang called this code model "small" before the ISA's own name.
-    TCH_DRIVER_FIRST_ACCEPTED_COMPILE_FLAG([UEFI_LOONGARCH64], [-mcmodel=normal -mcmodel=small])
-    # Not every processor supports unaligned accesses (LoongArch Vol. 1 v1.11,
-    # table 2-2, UAL).
-    TCH_DRIVER_HAS_COMPILE_FLAG([UEFI_LOONGARCH64], [-mstrict-align])
+    LIMINE_LOONGARCH64_CHECKS([UEFI_LOONGARCH64])
     TCH_PACK_RELATIVE_RELOCS([UEFI_LOONGARCH64])
     # Some linkers misalign or do not link code that is left to linker
     # relaxation to align, so build without relaxation where the test link
