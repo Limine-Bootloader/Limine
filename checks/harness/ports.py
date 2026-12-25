@@ -138,6 +138,12 @@ class MachineSpec:
         self.rng = rng
 
 
+def quoted(path):
+    """path as QEMU takes it in an option's value, where a doubled comma stands
+    for one."""
+    return path.replace(',', ',,')
+
+
 def _drive_args(port, idx, d):
     kind = d.kind
     if kind is None:
@@ -149,7 +155,7 @@ def _drive_args(port, idx, d):
             kind = 'virtio'
     fmt = 'raw'
     drive_id = f'drv{idx}'
-    opts = f'if=none,id={drive_id},format={fmt},file={d.path}'
+    opts = f'if=none,id={drive_id},format={fmt},file={quoted(d.path)}'
     if d.readonly or d.media == 'cdrom':
         opts += ',readonly=on'
     args = ['-drive', opts]
@@ -204,10 +210,6 @@ def build_machine(env, spec, workdir, coverage=None):
     argv += ['-display', 'none']
     sockdir = socket_dir()
 
-    def quoted(path):
-        # QEMU takes a doubled comma for one in an option's value.
-        return path.replace(',', ',,')
-
     # The guest's output goes to a file, which takes it as fast as it comes:
     # a UART QEMU keeps busy while a reader catches up makes firmware drop
     # bytes. Input comes from a FIFO.
@@ -230,8 +232,8 @@ def build_machine(env, spec, workdir, coverage=None):
         vars_path = os.path.join(workdir, 'vars.fd')
         if not os.path.exists(vars_path):
             shutil.copyfile(spec.vars_file or env.ovmf(port.vars), vars_path)
-        argv += ['-drive', f'if=pflash,unit=0,format=raw,file={code},readonly=on',
-                 '-drive', f'if=pflash,unit=1,format=raw,file={vars_path}']
+        argv += ['-drive', f'if=pflash,unit=0,format=raw,file={quoted(code)},readonly=on',
+                 '-drive', f'if=pflash,unit=1,format=raw,file={quoted(vars_path)}']
     usb = False
     if port.machine == 'virt':
         usb = True

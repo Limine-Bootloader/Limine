@@ -5,7 +5,7 @@ import struct
 from harness.api import check
 from harness.elf import ElfFile
 from harness.media import Fat, HostFile, Iso, Tree
-from harness.ports import Drive
+from harness.ports import Drive, quoted
 from harness.report import fnv1a
 from cases._common import check_report_clean, entry, kernel_file, wait_panic
 from cases.menu import boot_menu, menu_entry
@@ -139,7 +139,7 @@ def bios_a20_null_command(t):
     t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'), tree)
     trace = t.path('kbc.log')
     m = t.boot(drives=[record_disk(t, 'a20off-noint15'), Drive(t.boot_disk(tree).path)],
-               extra=['-trace', f'pckbd_kbd_write_*,file={trace}'])
+               extra=['-trace', f'pckbd_kbd_write_*,file={quoted(trace)}'])
     check_report_clean(t, t.kernel_report(m, timeout=20))
     m.stop()
     with open(trace, errors='replace') as f:

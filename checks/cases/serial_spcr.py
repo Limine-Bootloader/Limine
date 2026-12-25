@@ -1,6 +1,7 @@
 import struct
 
 from harness.api import check
+from harness.ports import quoted
 from cases._common import boot_entry, entry
 
 # Where BIOS Limine's serial output goes (CONFIG.md's serial option): the
@@ -30,8 +31,8 @@ def boot_with_spcr(t, table):
     with open(path, 'wb') as f:
         f.write(table)
     config = 'timeout: 0\nserial: yes\nverbose: yes\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x')
-    m, _ = boot_entry(t, config, extra=['-acpitable', f'file={path}', '-chardev', f'file,id=com2,path={com2}',
-                                        '-serial', 'chardev:com2'])
+    m, _ = boot_entry(t, config, extra=['-acpitable', f'file={quoted(path)}', '-chardev',
+                                        f'file,id=com2,path={quoted(com2)}', '-serial', 'chardev:com2'])
     t.kernel_report(m)
     m.stop()
     with open(com2, errors='replace') as f:

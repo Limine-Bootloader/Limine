@@ -1,6 +1,6 @@
 from harness.api import check
 from harness.media import Disk, Fat, HostFile, Part, Tree, ESP_TYPE, BASIC_DATA_TYPE
-from harness.ports import ALL_PORTS, UEFI_PORTS
+from harness.ports import ALL_PORTS, UEFI_PORTS, quoted
 from harness import media
 from harness.report import unescape
 from cases._common import boot_kernel, check_report_clean, entry, kernel_file, wait_panic
@@ -132,7 +132,7 @@ def config_from_smbios(t):
         f.write('limine:config:' + kernel_config('from SMBIOS', path=path))
     tree = with_kernel(t)
     tree.add('/boot/limine.conf', kernel_config('from the disk'))
-    m = t.boot(t.boot_disk(tree), smbios=[f'type=11,path={smbios_file}'])
+    m = t.boot(t.boot_disk(tree), smbios=[f'type=11,path={quoted(smbios_file)}'])
     t.expect_eq(booted_cmdline(t, m), 'from SMBIOS', 'config taken from SMBIOS')
 
 
@@ -148,7 +148,7 @@ def config_from_smbios_out_of_reach(t):
         f.write('limine:config:' + kernel_config('from SMBIOS'))
     m = probe_then_limine(t, 'tables smbios3:fffffffffffff000:2000', kernel_config('from the disk'),
                           {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))},
-                          smbios=[f'type=11,path={smbios_file}'])
+                          smbios=[f'type=11,path={quoted(smbios_file)}'])
     cmdline = booted_cmdline(t, m)
     text = m.stream(t.kernel_channel).text()
     t.check('K smbios3=0' in text.splitlines(), 'the probe put its entry point in place')
