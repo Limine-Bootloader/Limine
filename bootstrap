@@ -100,11 +100,14 @@ fi
 
 # Create timestamps file
 if test -e .git && git log -1 >/dev/null 2>&1; then
-    cat >timestamps <<EOF
-REGEN_DATE="$(LC_ALL=C git -c log.showSignature=false log -1 --pretty=%cd --date='format:%B %Y')"
-SOURCE_DATE_EPOCH="$(git -c log.showSignature=false log -1 --pretty=%ct)"
-SOURCE_DATE_EPOCH_TOUCH="$(TZ=UTC0 git -c log.showSignature=false log -1 --pretty=%cd --date='format-local:%Y%m%d%H%M')"
-EOF
+    # Git before 2.7 has no --date=format-local, so awk formats the date.
+    TZ=UTC0 git -c log.showSignature=false log -1 --pretty='%ct %cd' --date=local | awk '{
+        split("January February March April May June July August September October November December", names)
+        month = (index("JanFebMarAprMayJunJulAugSepOctNovDec", $3) + 2) / 3
+        split($5, time, ":")
+        printf "REGEN_DATE=\"%s %s\"\nSOURCE_DATE_EPOCH=\"%s\"\n", names[month], $6, $1
+        printf "SOURCE_DATE_EPOCH_TOUCH=\"%s%02d%02d%s%s\"\n", $6, month, $4, time[1], time[2]
+    }' >timestamps
 else
     if ! test -f timestamps; then
         cat >timestamps <<EOF
