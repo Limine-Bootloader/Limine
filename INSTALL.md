@@ -103,10 +103,10 @@ Options for the check runner, which only runs through `make check`, go in
   checks run, and report it in the `coverage` directory among the results.
 
 `-k`, `-p`, and `-t` can each be given more than once, and a check runs on a
-port when it matches one of the values given for each of them.
-`make check CHECKFLAGS=--help` lists every option. On a slow machine, setting
-the `LIMINE_CHECK_SLOWDOWN` environment variable to a number multiplies every
-timeout by it.
+port when it matches one of the values given for each of them. A value that no
+check matches on any port is an error. `make check CHECKFLAGS=--help` lists
+every option. On a slow machine, setting the `LIMINE_CHECK_SLOWDOWN`
+environment variable to a number multiplies every timeout by it.
 
 To remove the check programs and results, run:
 ```bash
