@@ -1,3 +1,5 @@
+import os
+
 from harness.api import check
 from harness.ports import ALL_PORTS
 from harness.elf import ElfFile
@@ -69,8 +71,9 @@ def kaslr_needs_relocatable(t):
 @check(ports=ALL_PORTS, tags=['limine', 'relocation'])
 def relocatable_relr(t):
     """DT_RELR relocations (ELF gABI 4.3) are applied, slid or not."""
-    if '.relr.dyn' not in ElfFile(read(kernel_file(t, 'pierelr'))).sections:
-        t.skip('the linker that built the executable does not pack relative relocations')
+    if not os.path.exists(kernel_file(t, 'pierelr')):
+        t.skip('the linker that builds the executables does not pack relative relocations')
+    t.require('.relr.dyn' in ElfFile(read(kernel_file(t, 'pierelr'))).sections, 'relative relocations packed')
     for options in ('', 'kaslr: yes'):
         base, _ = layout(t, 'pierelr', options)
         t.check(base >= HIGHER_HALF, f'[spec] {options or "no KASLR"}: slid into the higher half: {base:#x}')
