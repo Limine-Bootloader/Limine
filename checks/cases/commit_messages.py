@@ -189,7 +189,7 @@ def commit_messages_range(t):
         return res.stdout.decode().strip()
 
     try:
-        git('init', '-q', '-b', 'trunk')
+        git('init', '-q')
     except OSError:
         t.skip('no git')
     git('commit', '-q', '--allow-empty', '-m', 'lib/pe: Verify the image\'s hash')
@@ -200,7 +200,7 @@ def commit_messages_range(t):
     bad = git('rev-parse', 'HEAD')
     git('checkout', '-q', '-b', 'side', base)
     git('commit', '-q', '--allow-empty', '-m', 'lib/acpi: Check the checksum of the RSDP')
-    git('checkout', '-q', 'trunk')
+    git('checkout', '-q', '-')
     git('merge', '-q', '--no-ff', '--no-edit', 'side')
 
     code, out = run(t, ['--range', f'{base}..{good}'], cwd=repo)
