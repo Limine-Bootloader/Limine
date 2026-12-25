@@ -18,6 +18,22 @@ TCH_PATH_CHARACTER([the build directory path], ["$BUILDDIR"],
     ["'" '%' ':' '#' '$' '&' ';' '|' '=' '*' '?' newline], [use a different build directory])
 AC_MSG_RESULT([yes])
 
+# These may refer to each other. make would misread any other '$', a '#', or a
+# backslash at the end.
+AC_MSG_CHECKING([whether the install directories are usable])
+limine_refs='s/\${PACKAGE_TARNAME}//g'
+for limine_dir in prefix exec_prefix datarootdir bindir mandir docdir; do
+    eval "limine_path=\$$limine_dir"
+    limine_path="$(printf '%s/\n' "$limine_path" | sed "$limine_refs")"
+    TCH_PATH_CHARACTER([the install directory $limine_dir], ["$limine_path"], ['#' '$' newline],
+        [use a plain path, which may refer to \${prefix}, \${exec_prefix}, and \${datarootdir}])
+    AS_CASE([$limine_path], [*'\/'],
+        [AC_MSG_RESULT([no])
+         AC_MSG_ERROR([the install directory $limine_dir ends in a backslash; use a plain path])])
+    limine_refs="$limine_refs;s/\\\${$limine_dir}//g"
+done
+AC_MSG_RESULT([yes])
+
 AC_SUBST([SRCDIR])
 AC_SUBST([BUILDDIR])
 
