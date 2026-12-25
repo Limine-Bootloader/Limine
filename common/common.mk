@@ -513,86 +513,86 @@ endif
 # pattern rule rather than the shortest stem, and both match a .s2.o target.
 ifeq ($(TARGET),bios)
 $(call MKESCAPE,$(BUILDDIR))/%.s2.o: ../%.s2.c
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(S2CFLAGS) $(CPPFLAGS_FOR_TARGET) -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 endif
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.c
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.S
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 ifeq ($(TARGET),bios)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_bios_ia32
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-x86-64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86_64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_x86_64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-aarch64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_aarch64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_aarch64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-riscv64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_riscv64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_riscv64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-loongarch64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_loongarch64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_loongarch64
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(CC_FOR_TARGET) $(CFLAGS_FOR_TARGET) $(CPPFLAGS_FOR_TARGET) -x assembler-with-cpp -c '$(call SHESCAPE,$<)' -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-ia32)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_ia32
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
-	$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
 	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
 endif
