@@ -37,7 +37,8 @@ FOLLOW = [
     'This reverts commit 0123456789abcdef0123456789abcdef01234567.\n',
     'misc: Drop the space between defined and its parenthesis' + TRAILER
     + 'Co-authored-by: Jane Doe <jane@example.org>\n'
-    'Co-authored-by: Claude Dupont <claude@example.org>\n',
+    'Co-authored-by: Claude Dupont <claude@example.org>\n'
+    'Co-authored-by: John Doe <john@warp.dev>\n',
     # People's trailers that only look like an AI's.
     'lib/term: Keep the cursor where the terminal has it\n\n'
     'Fixes: 0123456789ab ("lib/term: Make ConOut\'s cursor follow the terminal\'s")\n'
@@ -81,6 +82,12 @@ BREAK = [
      + 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nCo-authored-by: copilot-swe-agent[bot] '
      '<198982749+Copilot@users.noreply.github.com>\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER
+     + 'Co-authored-by: aider (some-model) <aider@aider.chat>\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER
+     + 'Co-Authored-By: Warp <agent@warp.dev>\n', 'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER + 'Co-authored-by: factory-droid[bot] '
+     '<138933559+factory-droid[bot]@users.noreply.github.com>\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash' + TRAILER
      + 'Session: https://claude.ai/code/session_0123456789abcdef\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nClaude-Session-Id: 0123456789abcdef\n',

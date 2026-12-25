@@ -48,10 +48,16 @@ URL_HOST = re.compile(r'(?i)\bhttps?://([a-z0-9.-]+)')
 
 # How AI assistants name themselves as co-authors, where people do not, and
 # where their sessions are.
-AI_DOMAINS = ('anthropic.com', 'chatgpt.com', 'claude.ai', 'claude.com', 'cursor.com',
-              'gemini.google.com', 'openai.com')
+AI_DOMAINS = ('aider.chat', 'anthropic.com', 'chatgpt.com', 'claude.ai', 'claude.com',
+              'cursor.com', 'gemini.google.com', 'openai.com', 'opencode.ai')
+# The addresses of those that share their domain with people.
+AI_ADDRESSES = {
+    'agent@warp.dev', 'amp@ampcode.com', 'crush@charm.land', 'openhands@all-hands.dev',
+    'qwen-coder@alibabacloud.com', 'roomote@roocode.com', 'vibe@mistral.ai'
+}
 AI_FIRST_WORDS = {'antigravity', 'chatgpt', 'codex', 'copilot', 'cursor', 'gemini', 'windsurf'}
-AI_BOT = re.compile(r'(?i)(claude|codex|copilot|cursor|devin|gemini|jules|openhands)[\w-]*\[bot\]')
+AI_BOT = re.compile(r'(?i)(claude|codex|copilot|cursor|devin|factory-droid|gemini|jules|openhands)'
+                    r'[\w-]*\[bot\]')
 CLAUDE = re.compile(r'(?i)claude(?: (?:code|fable|haiku|opus|sonnet)\b.*)?')
 
 # What AI tools put in a trailer's key, where the trailers people use have
@@ -93,8 +99,10 @@ def parse(text):
 def credits_ai(author):
     """Whether a `Name <email>` names an AI assistant."""
     name, _, email = author.partition('<')
-    domain = email.rstrip('>').strip().lower().rpartition('@')[2]
-    return (AI_BOT.search(author) is not None
+    address = email.rstrip('>').strip().lower()
+    domain = address.rpartition('@')[2]
+    return (address in AI_ADDRESSES
+            or AI_BOT.search(author) is not None
             or any(domain == d or domain.endswith('.' + d) for d in AI_DOMAINS)
             or any(word in AI_FIRST_WORDS for word in name.lower().split()[:1])
             or CLAUDE.fullmatch(name.strip()) is not None)
