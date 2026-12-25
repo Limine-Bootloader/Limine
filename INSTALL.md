@@ -67,8 +67,8 @@ The checks that need one of these are skipped where it is missing:
 - `git`, for the checks of the scripts that check commits and code style.
 
 `make check` also runs:
-- `curl`, `gunzip`, and `tar`, to download and unpack the UEFI firmware, unless
-  `--ovmfdir` gives it;
+- `curl`, `gunzip`, `tar`, and one of `sha256sum`, `sha256`, and `shasum`, to
+  fetch the UEFI firmware, unless `--ovmfdir` gives it;
 - `ps`, to find the `-j` option it was run with, where GNU make is older than
   4.2;
 - for coverage reports, `clang`, `llvm-objdump`, `llvm-symbolizer`,
