@@ -7,10 +7,11 @@
 
 In order to build Limine, the following programs have to be installed:
 common UNIX tools (also known as `coreutils`),
-`GNU make`, `grep`, `sed`, `find`, `awk`, `nasm` (necessary to build the x86
-ports), `mtools` (optional, necessary to build `limine-uefi-cd.bin`).
-Furthermore, `gcc` or `llvm/clang` must also be installed, alongside
-the respective binutils.
+`GNU make` 3.81 or later, `grep`, `sed`, `find`, `awk`, `nasm` 2.13.02 or later
+(necessary to build the x86 ports), `mtools` 4.0.18 or later (optional,
+necessary to build `limine-uefi-cd.bin`).
+Furthermore, `gcc` 5 or later, or `llvm/clang` 10 or later, must also be
+installed, alongside the respective binutils.
 
 ## Configure
 
@@ -20,8 +21,8 @@ directly.
 
 If checking out from the repository, run `./bootstrap` first in order to
 download the necessary [dependencies](3RDPARTY.md) and generate the configure
-script (`git`, `patch`, `GNU autoconf` 2.64 or later and `GNU automake` 1.13
-or later required).
+script (`git` 2.6 or later, `patch`, `GNU autoconf` 2.64 or later, and
+`GNU automake` 1.13 or later required).
 
 `./configure` takes arguments and environment variables; for more information
 on these, run `./configure --help`.
@@ -53,7 +54,7 @@ does not turn on. Besides what building Limine needs, `configure` then looks
 for what every run of the checks needs, and stops where it is missing:
 - Python 3.8 or later, as `python3`, or else `python`, or the command that
   `PYTHON` names when given to `configure`;
-- `mtools`, which makes the disk images;
+- `mtools` 4.0.18 or later;
 - QEMU 9.2 or later, for the ports that are enabled: `qemu-system-x86_64` for
   the BIOS, IA-32 UEFI, and x86-64 UEFI ports, and `qemu-system-aarch64`,
   `qemu-system-riscv64`, and `qemu-system-loongarch64` for the other UEFI
