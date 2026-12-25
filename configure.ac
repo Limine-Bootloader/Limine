@@ -173,6 +173,16 @@ LIMINE_PORT([UEFI_RISCV64], [limine-uefi-riscv64])
 LIMINE_ENABLE([uefi-loongarch64], [UEFI_LOONGARCH64], [enable building the loongarch64 UEFI port])
 LIMINE_PORT([UEFI_LOONGARCH64], [limine-uefi-loongarch64])
 
+# LIMINE_MTOOLS(what to do if it is missing)
+# Older releases cannot make limine-uefi-cd.bin or the disks of make check.
+AC_DEFUN([LIMINE_MTOOLS], [
+    AC_MSG_CHECKING([for the version of mtools])
+    limine_mtools="$(mformat --version 2>/dev/null |
+        $SED -n 's/^mformat (GNU mtools) \([[0-9.]]*\).*/\1/p')"
+    AC_MSG_RESULT([${limine_mtools:-none}])
+    AS_VERSION_COMPARE([${limine_mtools:-0}], [4.0.18], [$1])
+])
+
 # limine-uefi-cd.bin is a container for the UEFI ports' binaries, so without one
 # it would just be an empty filesystem.
 BUILD_ANY_UEFI="no"
@@ -192,11 +202,10 @@ AS_IF([test "x$BUILD_UEFI_CD" = "xyes"], [
          AC_MSG_ERROR([limine-uefi-cd.bin needs at least one UEFI port enabled])])
 ])
 AS_IF([test "x$BUILD_UEFI_CD" != "xno"], [
-    AC_CHECK_PROG([MTOOLS_FOUND], [mcopy], [yes])
-    AS_IF([test "x$MTOOLS_FOUND" != "xyes"], [
+    LIMINE_MTOOLS([
         AS_IF([test "x$BUILD_UEFI_CD" = "xyes"],
-            [AC_MSG_ERROR([mtools not found, install mtools to build limine-uefi-cd.bin])])
-        AC_MSG_WARN([mtools not found, install mtools to build limine-uefi-cd.bin])
+            [AC_MSG_ERROR([mtools 4.0.18 or later not found, install it to build limine-uefi-cd.bin])])
+        AC_MSG_WARN([mtools 4.0.18 or later not found, install it to build limine-uefi-cd.bin])
         BUILD_UEFI_CD="no"
     ])
 ])
