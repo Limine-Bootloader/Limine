@@ -101,7 +101,10 @@ def run_one(env, check, port, coverage, keep):
             status = 'FAIL'
             detail = '\n'.join(ctx.soft_failures)
     except api.Skip as e:
-        status, detail = 'SKIP', str(e)
+        if ctx.soft_failures:
+            status, detail = 'FAIL', '\n'.join(ctx.soft_failures)
+        else:
+            status, detail = 'SKIP', str(e)
     except (api.CheckFailure, AssertionError, api.CheckTimeout) as e:
         status = 'FAIL'
         detail = '\n'.join(ctx.soft_failures + [f'{e.__class__.__name__}: {e}'])

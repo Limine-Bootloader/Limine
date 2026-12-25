@@ -4,6 +4,7 @@ import time
 import traceback
 
 from harness import media
+from harness.env import Skip
 from harness.media import Disk, Part, Fat, Iso, HostFile, Tree, ESP_TYPE
 from harness.ports import PORTS, MachineSpec, Drive, build_machine, qemu_version, quoted
 from harness.report import Report
@@ -30,10 +31,6 @@ def settled(first, second):
 
 
 class CheckFailure(AssertionError):
-    pass
-
-
-class Skip(Exception):
     pass
 
 

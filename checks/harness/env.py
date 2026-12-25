@@ -41,6 +41,19 @@ class Env:
         return os.path.join(self.builddir, sub, 'limine.elf')
 
 
+class Skip(Exception):
+    """Raised to skip a check, saying why."""
+
+
+def optional(prog):
+    """The path of a program that only some checks need, for those to be skipped
+    where it is missing."""
+    path = shutil.which(prog)
+    if path is None:
+        raise Skip(f'no {prog}')
+    return path
+
+
 def which(prog):
     path = shutil.which(prog)
     if path is None:

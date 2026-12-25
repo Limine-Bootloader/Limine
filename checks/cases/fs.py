@@ -4,7 +4,7 @@ import subprocess
 
 from harness.api import check
 from harness import media
-from harness.env import which
+from harness.env import optional, which
 from harness.media import Disk, Fat, HostFile, Iso, Part, Tree, BASIC_DATA_TYPE, ESP_TYPE
 from harness.ports import ALL_PORTS, Drive
 from harness.report import fnv1a, unescape
@@ -22,7 +22,7 @@ def blake2b(data):
 
 
 def blake3(data, length=32):
-    return subprocess.run(['b3sum', '--no-names', '-l', str(length)], input=data,
+    return subprocess.run([optional('b3sum'), '--no-names', '-l', str(length)], input=data,
                           stdout=subprocess.PIPE, check=True).stdout.decode().strip()
 
 
@@ -294,14 +294,13 @@ def fs_iso9660_rr_identifiers(t):
     data disks here, names keep their case. A path component longer than a
     Rock Ridge name can be stops the boot."""
     import os
-    from harness.env import which
     data = b'rock ridge module, newer ER\n' * 30
     root = t.path('isoroot-rr')
     os.makedirs(root)
     with open(os.path.join(root, 'MixedCase.Module'), 'wb') as f:
         f.write(data)
     new = t.path('ieee1282.iso')
-    subprocess.run([which('xorriso'), '-outdev', new, '-volid', 'RRNEW', '-compliance', 'new_rr',
+    subprocess.run([optional('xorriso'), '-outdev', new, '-volid', 'RRNEW', '-compliance', 'new_rr',
                     '-map', root, '/'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     draft = t.path('ieeep1282.iso')
     Iso(Tree({'/MixedCase.Module': data}), volid='RRDRAFT', hybrid=False).build(draft, t.workdir)

@@ -90,7 +90,7 @@ RUN_ALONE = """
 import os, signal, subprocess, sys
 from harness import qemu, runner
 from harness.api import CheckDef
-from harness.env import Env
+from harness.env import Env, optional
 
 def func(t):
     exec(sys.argv[1])
@@ -116,6 +116,15 @@ def hung_checks_ended(t):
                        ('QEMU', "m = t.machine(); os.kill(m.proc.pid, signal.SIGSTOP); m.qmp.cmd('query-status')")):
         out = run_alone(t, body)
         t.check(out.startswith('ERROR') and 'check exceeded its 1s budget' in out, f'{what}: {out}')
+
+
+@check(ports=['bios'], tags=['suite'])
+def missing_tools_skip(t):
+    """A check that needs a tool the machine lacks is skipped for that, unless
+    it has failed before it gets there."""
+    t.expect_eq(run_alone(t, "optional('no-such-tool')"), 'SKIP no no-such-tool\n', 'a tool missing')
+    t.expect_eq(run_alone(t, "t.check(False, 'it failed'); optional('no-such-tool')"), 'FAIL it failed\n',
+                'a tool missing after a failure')
 
 
 @check(ports=['bios', 'uefi-x86-64'], tags=['suite', 'pxe'])

@@ -1,9 +1,10 @@
 import os
+import shutil
 import subprocess
 import sys
 
 from harness.api import check
-from harness.env import SRCDIR
+from harness.env import SRCDIR, optional
 
 # .github/scripts/check_commit_messages.py, which CI runs on the commits of a
 # pull request, held to the rules CONTRIBUTING.md sets for commit messages.
@@ -139,6 +140,8 @@ def run_message(t, name, text):
 
 def tracks_files():
     """Whether the source tree is a git checkout, whose files areas may quote."""
+    if shutil.which('git') is None:
+        return False
     res = subprocess.run(['git', '-C', SRCDIR, 'ls-files', 'ChangeLog'],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return res.returncode == 0 and res.stdout.strip() != b''
@@ -183,15 +186,12 @@ def commit_messages_range(t):
                GIT_COMMITTER_NAME='A Person', GIT_COMMITTER_EMAIL='person@example.org')
 
     def git(*args):
-        res = subprocess.run(['git', *args], cwd=repo, env=env, stdout=subprocess.PIPE,
+        res = subprocess.run([optional('git'), *args], cwd=repo, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT)
         t.require(res.returncode == 0, f'git {" ".join(args)} failed: {res.stdout.decode()}')
         return res.stdout.decode().strip()
 
-    try:
-        git('init', '-q')
-    except OSError:
-        t.skip('no git')
+    git('init', '-q')
     git('commit', '-q', '--allow-empty', '-m', 'lib/pe: Verify the image\'s hash')
     base = git('rev-parse', 'HEAD')
     git('commit', '-q', '--allow-empty', '-m', 'lib/elf: Reject empty load images')

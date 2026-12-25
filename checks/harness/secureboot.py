@@ -12,7 +12,7 @@ import subprocess
 import uuid
 
 from harness import authenticode, efivars
-from harness.env import which
+from harness.env import optional
 
 OWNER = '6106575a-aa8e-41ca-b306-52596bcf4244'
 # UEFI 2.11 sections 32.7.1 and 32.4.1.
@@ -46,7 +46,7 @@ def keys(env):
         fcntl.flock(lock, fcntl.LOCK_EX)
         for name, (key, cert) in out.items():
             if not os.path.exists(cert):
-                _run([which('openssl'), 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256',
+                _run([optional('openssl'), 'req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256',
                       '-days', '3650', '-subj', f'/CN=Limine test {name}/', '-keyout', key, '-out', cert])
     return out
 
