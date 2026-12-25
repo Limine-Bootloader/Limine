@@ -12,6 +12,9 @@ CHECKER = os.path.join(SRCDIR, '.github', 'scripts', 'check_commit_messages.py')
 
 TRAILER = '\n\nSigned-off-by: A Person <person@example.org>\n'
 
+LATIN1 = ('lib/pe: Verify the image\'s hash\n\n'
+          'Signed-off-by: Andr\xe9 Person <person@example.org>\n').encode('latin-1')
+
 FOLLOW = [
     'lib/pe: Verify the image\'s hash before loading it\n',
     'lib/pe: Verify the image\'s hash before loading it' + TRAILER,
@@ -112,6 +115,7 @@ BREAK = [
      '\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n',
      '"Generated with"'),
     ('lib/pe: Verify the image\'s hash — always\n', 'non-ASCII'),
+    (LATIN1, 'not UTF-8'),
     ('\n', 'empty')
 ]
 
@@ -128,8 +132,8 @@ def run(t, args, cwd=None):
 
 def run_message(t, name, text):
     path = t.path(name)
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(text)
+    with open(path, 'wb') as f:
+        f.write(text if isinstance(text, bytes) else text.encode())
     return run(t, ['--message-file', path])
 
 
@@ -207,3 +211,15 @@ def commit_messages_range(t):
     t.check(good[:12] not in out, f'the good commits are not reported: {out}')
     t.check('Merge branch' not in out, f'the merge is left out: {out}')
     t.check('1 of 3 commit messages' in out, f'three commits are checked: {out}')
+
+    # Written as an object, as git commit takes such a message for Latin-1 and
+    # converts it.
+    tree = git('rev-parse', 'HEAD^{tree}')
+    person = 'A Person <person@example.org> 0 +0000'
+    with open(t.path('latin1'), 'wb') as f:
+        f.write(f'tree {tree}\nparent {good}\nauthor {person}\ncommitter {person}\n\n'.encode()
+                + LATIN1)
+    latin1 = git('hash-object', '-t', 'commit', '-w', t.path('latin1'))
+    code, out = run(t, ['--range', f'{good}..{latin1}'], cwd=repo)
+    t.expect_eq(code, 1, f'a commit that is not in UTF-8 fails: {out}')
+    t.check('not UTF-8' in out, f'the report says that it is not UTF-8: {out}')

@@ -247,7 +247,7 @@ def report(name, subject, errors, warnings):
 
 
 def git(*args):
-    return subprocess.run(['git', *args], stdout=subprocess.PIPE, check=True).stdout.decode()
+    return subprocess.run(['git', *args], stdout=subprocess.PIPE, check=True).stdout
 
 
 def main():
@@ -258,11 +258,11 @@ def main():
     args = parser.parse_args()
 
     if args.message_file is not None:
-        with open(args.message_file, encoding='utf-8') as f:
+        with open(args.message_file, 'rb') as f:
             messages = [('message', f.read())]
     else:
         try:
-            shas = git('rev-list', '--no-merges', '--reverse', args.range).split()
+            shas = git('rev-list', '--no-merges', '--reverse', args.range).decode().split()
             messages = [(sha[:12], git('log', '-1', '--no-show-signature', '--format=%B', sha))
                         for sha in shas]
         except (OSError, subprocess.CalledProcessError) as e:
@@ -271,8 +271,11 @@ def main():
 
     names = tracked_names()
     failed = 0
-    for name, text in messages:
+    for name, message in messages:
+        text = message.decode(errors='replace')
         errors, warnings = check_message(text, names)
+        if text.encode() != message:
+            errors.append('the message is not UTF-8')
         if errors or warnings:
             report(name, text.strip('\n').split('\n')[0], errors, warnings)
         if errors:
