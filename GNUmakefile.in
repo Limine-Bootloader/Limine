@@ -229,7 +229,7 @@ $(call MKESCAPE,$(BINDIR))/limine: $(call MKESCAPE,$(BUILDDIR))/GNUmakefile $(ca
 
 $(call MKESCAPE,$(BINDIR))/Makefile: $(call MKESCAPE,$(SRCDIR))/host/host.mk
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(SRCDIR))/host/host.mk' '$(call SHESCAPE,$(BINDIR))/Makefile'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine
 limine:
@@ -391,7 +391,7 @@ ifneq ($(BUILD_BIOS_PXE),no)
 	cd '$(call SHESCAPE,$(SRCDIR))/stage1/pxe' && $(NASM) bootsect.asm -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -DBUILDDIR="'"'$(call NASMESCAPE,$(BUILDDIR))'"'" -o '$(call SHESCAPE,$(BINDIR))/limine-bios-pxe.bin'
 endif
 	cp '$(call SHESCAPE,$(BUILDDIR))/common-bios/limine-bios.sys' '$(call SHESCAPE,$(BINDIR))/'
-	touch '$(call SHESCAPE,$(BUILDDIR))/stage1.stamp'
+	touch '$(call SHESCAPE,$@)'
 
 .PHONY: limine-bios
 limine-bios: common-bios
@@ -431,7 +431,7 @@ limine-uefi-cd:
 
 $(call MKESCAPE,$(BINDIR))/BOOTX64.EFI: $(call MKESCAPE,$(BUILDDIR))/common-uefi-x86-64/BOOTX64.EFI
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-uefi-x86-64/BOOTX64.EFI' '$(call SHESCAPE,$(BINDIR))/'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine-uefi-x86-64
 limine-uefi-x86-64:
@@ -440,7 +440,7 @@ limine-uefi-x86-64:
 
 $(call MKESCAPE,$(BINDIR))/BOOTIA32.EFI: $(call MKESCAPE,$(BUILDDIR))/common-uefi-ia32/BOOTIA32.EFI
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-uefi-ia32/BOOTIA32.EFI' '$(call SHESCAPE,$(BINDIR))/'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine-uefi-ia32
 limine-uefi-ia32:
@@ -449,7 +449,7 @@ limine-uefi-ia32:
 
 $(call MKESCAPE,$(BINDIR))/BOOTAA64.EFI: $(call MKESCAPE,$(BUILDDIR))/common-uefi-aarch64/BOOTAA64.EFI
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-uefi-aarch64/BOOTAA64.EFI' '$(call SHESCAPE,$(BINDIR))/'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine-uefi-aarch64
 limine-uefi-aarch64:
@@ -458,7 +458,7 @@ limine-uefi-aarch64:
 
 $(call MKESCAPE,$(BINDIR))/BOOTRISCV64.EFI: $(call MKESCAPE,$(BUILDDIR))/common-uefi-riscv64/BOOTRISCV64.EFI
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-uefi-riscv64/BOOTRISCV64.EFI' '$(call SHESCAPE,$(BINDIR))/'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine-uefi-riscv64
 limine-uefi-riscv64:
@@ -467,7 +467,7 @@ limine-uefi-riscv64:
 
 $(call MKESCAPE,$(BINDIR))/BOOTLOONGARCH64.EFI: $(call MKESCAPE,$(BUILDDIR))/common-uefi-loongarch64/BOOTLOONGARCH64.EFI
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-uefi-loongarch64/BOOTLOONGARCH64.EFI' '$(call SHESCAPE,$(BINDIR))/'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
 
 .PHONY: limine-uefi-loongarch64
 limine-uefi-loongarch64:
