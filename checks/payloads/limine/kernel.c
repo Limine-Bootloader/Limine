@@ -307,8 +307,7 @@ __attribute__((noreturn)) void halt(void) {
 
 // The executable image's own extent, from the linker script. Its ELF header,
 // which the linker places at its start, begins the text segment too.
-extern char __ehdr_start[], executable_end[];
-extern char text_end[], rodata_start[], rodata_end[], data_start[], data_end[];
+extern char __ehdr_start[], text_end[], rodata_start[], data_start[], data_end[];
 
 __attribute__((unused)) static const char *memmap_type_name(uint64_t type) {
     static const char *names[] = {
@@ -482,6 +481,51 @@ __attribute__((unused)) static void check_memmap(void) {
 #endif
 }
 
+#if !TEST_MINIMAL
+struct mapping {
+    bool contiguous;
+    bool perms;
+    bool cache;
+};
+
+// With gold, linker script symbols in data are not relocated, so take them as
+// arguments.
+static void check_segment(
+    const char *name,
+    char *start,
+    char *end,
+    bool writable,
+    bool executable,
+    struct mapping *mapping
+) {
+    struct limine_executable_address_response *r = executable_address_request.response;
+    uint64_t va = (uint64_t)(uintptr_t)start & ~(uint64_t)0xfff;
+    for (; va < (uint64_t)(uintptr_t)end; va += 4096) {
+        struct pt_walk w;
+        if (!arch_walk(va, &w)) {
+            mapping->contiguous = false;
+            kprintf("C FAIL executable.mapped: %s page %lx not mapped\n", name, va);
+            continue;
+        }
+        if (w.phys != va - r->virtual_base + r->physical_base) {
+            mapping->contiguous = false;
+            kprintf("C FAIL executable.offset: %s page %lx -> %lx\n", name, va, w.phys);
+        }
+        if (w.writable != writable || (arch_has_nx() && w.executable != executable)) {
+            mapping->perms = false;
+            kprintf(
+                "C FAIL executable.permissions: %s page %lx w=%d x=%d\n",
+                name, va, w.writable, w.executable
+            );
+        }
+        if (w.cache != arch_cache_normal()) {
+            mapping->cache = false;
+            kprintf("C FAIL executable.cache: %s page %lx cache=%d\n", name, va, w.cache);
+        }
+    }
+}
+#endif
+
 __attribute__((unused)) static void check_kernel_mapping(void) {
 #if !TEST_MINIMAL
     struct limine_executable_address_response *r = executable_address_request.response;
@@ -503,48 +547,22 @@ __attribute__((unused)) static void check_kernel_mapping(void) {
         return;
     }
     if (memmap != NULL) {
-        check(range_of_type(r->physical_base, (uint64_t)(executable_end - __ehdr_start),
-                            LIMINE_MEMMAP_EXECUTABLE_AND_MODULES),
-              "executable_address.memmap_type", "image is not in executable_and_modules memory");
+        bool type_ok = range_of_type(
+            r->physical_base, (uint64_t)(data_end - __ehdr_start),
+            LIMINE_MEMMAP_EXECUTABLE_AND_MODULES
+        );
+        check(
+            type_ok, "executable_address.memmap_type",
+            "image is not in executable_and_modules memory"
+        );
     }
-    // Every page of every segment, at its own offset, with its own permissions.
-    struct {
-        const char *name;
-        char *start, *end;
-        bool w, x;
-    } segs[] = {
-        { "text", __ehdr_start, text_end, false, true },
-        { "rodata", rodata_start, rodata_end, false, false },
-        { "data", data_start, data_end, true, false },
-    };
-    bool contiguous = true, perms = true, cache = true;
-    for (size_t s = 0; s < sizeof(segs) / sizeof(segs[0]); s++) {
-        uint64_t va = (uint64_t)(uintptr_t)segs[s].start & ~(uint64_t)0xfff;
-        for (; va < (uint64_t)(uintptr_t)segs[s].end; va += 4096) {
-            struct pt_walk w;
-            if (!arch_walk(va, &w)) {
-                contiguous = false;
-                kprintf("C FAIL executable.mapped: %s page %lx not mapped\n", segs[s].name, va);
-                continue;
-            }
-            if (w.phys != va - r->virtual_base + r->physical_base) {
-                contiguous = false;
-                kprintf("C FAIL executable.offset: %s page %lx -> %lx\n", segs[s].name, va, w.phys);
-            }
-            if (w.writable != segs[s].w || (arch_has_nx() && w.executable != segs[s].x)) {
-                perms = false;
-                kprintf("C FAIL executable.permissions: %s page %lx w=%d x=%d\n", segs[s].name, va,
-                        w.writable, w.executable);
-            }
-            if (w.cache != arch_cache_normal()) {
-                cache = false;
-                kprintf("C FAIL executable.cache: %s page %lx cache=%d\n", segs[s].name, va, w.cache);
-            }
-        }
-    }
-    check(contiguous, "executable.uniform_offset", "see above");
-    check(perms, "executable.segment_permissions", "see above");
-    check(cache, "executable.caching", "see above");
+    struct mapping mapping = { true, true, true };
+    check_segment("text", __ehdr_start, text_end, false, true, &mapping);
+    check_segment("rodata", rodata_start, data_start, false, false, &mapping);
+    check_segment("data", data_start, data_end, true, false, &mapping);
+    check(mapping.contiguous, "executable.uniform_offset", "see above");
+    check(mapping.perms, "executable.segment_permissions", "see above");
+    check(mapping.cache, "executable.caching", "see above");
 #endif
 }
 
