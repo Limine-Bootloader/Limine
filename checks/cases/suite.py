@@ -101,6 +101,22 @@ def jobs_as_make_has_them(t):
     t.expect_eq(run('-j0')[0], 2, '-j0 refused')
 
 
+@check(ports=['bios'], tags=['suite'])
+def jobserver_left_out(t):
+    """run-checks takes the jobserver out of the MAKEFLAGS it passes on."""
+    log, make = t.path('make.log'), t.path('make')
+    with open(make, 'w') as f:
+        f.write('#!/bin/sh\necho "$MAKEFLAGS" >make.log\nexit 1\n')
+    os.chmod(make, 0o755)
+    for flags, kept in (('k --jobserver-fds=3,4 -j -- A=b', 'k -j -- A=b'),
+                        ('k -j8 --jobserver-auth=3,4 -- A=b', 'k -j8 -- A=b')):
+        subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
+                        t.env.builddir, '--outdir', t.path('results'), '-p', 'bios'], cwd=t.workdir,
+                       env=dict(os.environ, MAKE=make, MAKEFLAGS=flags), stdout=subprocess.DEVNULL)
+        with open(log) as f:
+            t.expect_eq(f.read(), kept + '\n', f'what is left of {flags}')
+
+
 @check(ports=['bios'], tags=['suite'], timeout=120)
 def budget_per_machine(t):
     """A check's budget restarts with each machine it starts, so that one
