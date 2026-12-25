@@ -226,9 +226,10 @@ check: all
 # toolchain that builds Limine. checks/run-checks makes them first.
 .PHONY: check-payloads
 check-payloads:
-	$(MAKE) -f '$(call SHESCAPE,$(SRCDIR))/checks/payloads/payloads.mk' \
-		SRCDIR='$(call SHESCAPE,$(SRCDIR))' \
-		OUT='$(call SHESCAPE,$(BUILDDIR))/checks-build' \
+	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/checks-build'
+	rm -f '$(call SHESCAPE,$(BUILDDIR))/checks-build/src'
+	ln -s '$(call SHESCAPE,$(SRCDIR))' '$(call SHESCAPE,$(BUILDDIR))/checks-build/src'
+	$(MAKE) -C '$(call SHESCAPE,$(BUILDDIR))/checks-build' -f src/checks/payloads/payloads.mk \
 		CC='$(call SHESCAPE,$(CC_FOR_TARGET))' \
 		LD='$(call SHESCAPE,$(LD_FOR_TARGET))' \
 		OBJCOPY='$(call SHESCAPE,$(OBJCOPY_FOR_TARGET))' \
