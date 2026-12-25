@@ -509,6 +509,10 @@ endif
 
 -include $(HEADER_DEPS)
 
+# Without -MT, nasm before 2.16 can crash on a path with two blanks in a row.
+override NASM_DEPFLAGS = -MD '$(call SHESCAPE,$(BUILDDIR))/$*.d' -MP \
+    -MT '$(call SHESCAPE,$(call MKESCAPE,$@))'
+
 # Must precede the generic .c rule: make before 3.82 picks the first matching
 # pattern rule rather than the shortest stem, and both match a .s2.o target.
 ifeq ($(TARGET),bios)
@@ -528,29 +532,29 @@ $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.S
 ifeq ($(TARGET),bios)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_bios_ia32
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-x86-64)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86_64
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_x86_64
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 endif
 
 ifeq ($(TARGET),uefi-aarch64)
@@ -586,13 +590,13 @@ endif
 ifeq ($(TARGET),uefi-ia32)
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_ia32
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_uefi_ia32
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 
 $(call MKESCAPE,$(BUILDDIR))/%.o: ../%.asm_x86
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $*)'
-	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) -o '$(call SHESCAPE,$@)'
+	$(NASM) '$(call SHESCAPE,$<)' $(NASMFLAGS_FOR_TARGET) $(NASM_DEPFLAGS) -o '$(call SHESCAPE,$@)'
 endif
