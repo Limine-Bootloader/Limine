@@ -26,49 +26,61 @@ it. The file name depends on the Limine EFI executable:
 This is not available when Limine is booted over PXE.
 
 ## Secure Boot
-Limine can be booted with Secure Boot if the executable is signed and the key
-used to sign it is added to the firmware's keychain. This should be done in
-combination with enrolling the BLAKE2b or BLAKE3 hash of the Limine config
-file into the Limine EFI executable image itself for verification purposes.
-For config enrollment, BLAKE3 must use 128-byte extended output (256
-hexadecimal characters), generated with `b3sum --length 128 limine.conf`,
-rather than the default 32-byte output used in resource paths.
-For more information see the `limine enroll-config` program and
-[the FAQ](FAQ.md).
+Sign the Limine EFI executable with a key trusted by the firmware. To protect
+the configuration too, use `limine enroll-config` **before** signing. Use
+a 64-byte BLAKE2b digest or a 128-byte BLAKE3 digest
+(`b3sum --length 128 limine.conf` for BLAKE3). Limine checks an enrolled
+checksum on every boot.
 
-When Limine detects that UEFI Secure Boot is active (the `SecureBoot` variable
-is set and `SetupMode` is not) **and** a config hash is enrolled
-in the Limine EFI executable, the following security policies are enforced:
+Secure Boot applies in User Mode and Deployed Mode when `SecureBoot` is 1 and
+`SetupMode` is 0 or absent. A missing or clear `SecureBoot`, or a set
+`SetupMode`, disables enforcement. Limine halts if it cannot determine
+whether Secure Boot is active.
 
-* The config file is verified against the enrolled checksum on every boot.
-  Any mismatch will cause a panic.
-* All file paths (kernels, modules, DTBs, etc.) **must** have a BLAKE2b
-  or BLAKE3 hash appended (e.g. `boot():/kernel#<hash>`). Loading a file
-  without a hash will cause a panic. The exception is EFI chainloading, where
-  the firmware's own Secure Boot image verification is used instead.
-* Wallpaper and font files without an associated hash are silently skipped
-  (falling back to defaults) rather than causing a panic.
-* The config editor is unconditionally disabled.
-* The UEFI Shell key (`U`) is unavailable.
-* `hash_mismatch_panic` is forced to `yes` regardless of the config setting.
+With Secure Boot active, the editor and UEFI Shell shortcut are disabled.
+Limine halts if it cannot match the boot device or find a configuration. It
+reads files itself, including on ISO 9660 and over PXE. The [configuration
+search order](CONFIG.md#location-of-the-config-file) still applies.
 
-If no config checksum is enrolled, Limine treats Secure Boot as inactive and
-none of the above hardening is applied. Enrolling a checksum is the explicit
-opt-in to Secure Boot enforcement; an unenrolled image can still be signed
-and booted under Secure Boot, but it provides no integrity guarantees beyond
-those of the firmware itself.
+**With an enrolled checksum**, native Linux, Limine, and supported Multiboot
+entries require hashes on the kernel, modules, initramfs files, and external
+device trees. An unsigned Linux kernel with a matching hash can boot. For a
+`$` path, Limine checks the compressed bytes before decoding. It skips
+unverified wallpapers and fonts.
+
+**Without an enrolled checksum**, `protocol: linux` requires a kernel the
+firmware accepts as an EFI image. Limine passes the kernel bytes and full
+device path to `LoadImage`, unloads the image, and boots the same bytes with
+the native Linux loader. A verification or unload error stops the boot.
+Limine rejects external device trees, compressed `$` paths, and other native
+protocols. It ignores custom fonts and wallpapers. The configuration, command
+line, and external initramfs are outside the kernel signature. Measuring these
+inputs does not authenticate them.
+
+In both cases, use `protocol: efi` for an EFI application or Unified Kernel
+Image (UKI). Limine calls `LoadImage` with the full device path and file
+bytes, then `StartImage`. A path hash cannot replace firmware approval. A
+compressed EFI image also requires a hash on the compressed file. The `uefi`
+and `efi_chainload` aliases work the same way. The `efi_boot_entry` protocol
+requests a firmware boot entry on the next boot.
 
 ## Measured Boot
-Measured boot is opt-in. Limine performs measurements only when the
-`measured_boot` config option is set to `yes` (also forced on under UEFI
-Secure Boot) **and** the firmware exposes `EFI_TCG2_PROTOCOL` with a TPM
-present. With either condition unmet, no PCR is extended by the bootloader;
-firmware's pre-boot event log is still captured and relayed if a TPM is
-present, since it carries useful PCR 0-7 information regardless of what Limine
-does.
 
-When measured boot is active, Limine extends the platform PCRs with the
-artifacts it loads, following the GRUB convention from the
+Limine measures when UEFI Secure Boot is active or `measured_boot: yes` is
+set, provided the firmware exposes a TPM through TCG2. With Secure Boot
+active, a missing TPM produces a warning. An old TCG2 interface, missing bank
+information, no reported active SHA-2 bank, or no TCG 2.0 log also produces a
+warning, and Limine continues measuring if a TPM is present. A failed
+measurement halts the boot under Secure Boot. If the event log fills up, the
+PCR still changes. Limine warns once and does not repeat the measurement.
+
+Firmware can record the device paths of Limine and images passed to
+`LoadImage` in PCR 4 events and the signing authorities in PCR 7. The
+firmware decides which events it emits. For EFI entries Limine measures the
+configuration and leaves any further measurements to the firmware and child.
+For native Linux it measures each external initramfs itself.
+
+The native measurements follow the GRUB convention from the
 [UAPI Linux TPM PCR Registry](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/):
 
 * **PCR 8** receives, in order, the kernel command line of the booted entry
@@ -87,12 +99,12 @@ artifacts it loads, following the GRUB convention from the
   `EFI_DTB_TABLE_GUID` table) before Limine's `/chosen` and memory-node
   fixups.
 
-All measurements use event type `EV_IPL` (`0x0000000d`). Each event's payload
+Limine uses event type `EV_IPL` (`0x0000000d`). Each event's payload
 in the TCG log is the NUL-terminated description identifying what was
 measured: `cmdline: <cmdline>` for command lines, `path: <kernel_path>` for
 the kernel image, `module_path: <module_path>` for modules and initrds,
 `dtb_path: <dtb_path>` for a DTB loaded from a file, `efi_dtb` for the
-firmware-provided DTB, and `limine_cfg` for the `limine.conf` blob.
+firmware-provided DTB, and `limine_cfg` for the configuration.
 
 The captured TCG event log is published to the operating system via the
 `LINUX_EFI_TPM_EVENT_LOG` configuration table (for the Linux protocol), or
@@ -123,13 +135,13 @@ For PCR 8:
 
 For PCR 9:
 
-* `limine_cfg`: the on-disk `limine.conf` file bytes verbatim (no trailing
-  newline added, no NUL appended).
+* `limine_cfg`: the configuration bytes verbatim (no trailing newline added,
+  no NUL appended).
 * `path: <kernel_path>`: the full file bytes of the kernel image as opened
   by Limine (post-decompression for `$`-prefixed paths, after hash
-  verification when Secure Boot is active).
+  verification where a hash is supplied).
 * `module_path: <module_path>`: the full file bytes of the module/initrd as
-  loaded.
+  loaded, without alignment padding.
 * `dtb_path: <dtb_path>`/`efi_dtb`: the device tree blob bytes as loaded,
   before Limine's `/chosen` and memory-node fixups (i.e. exactly the bytes
   on disk or in the firmware's `EFI_DTB_TABLE_GUID` table).
