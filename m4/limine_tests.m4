@@ -73,12 +73,30 @@ AC_DEFUN([LIMINE_TESTS_KERNEL_LAYOUTS], [
         [AC_MSG_ERROR([$LD_FOR_TARGET cannot link the shared object of make check])])
 ])
 
+# LIMINE_TESTS_EFI(VAR, what is built, architecture, Clang triple,
+#                  architecture macro, architecture flags)
+# Takes the flags of the port without those given for Limine, which come first.
+AC_DEFUN([LIMINE_TESTS_EFI], [
+    LIMINE_TESTS_ARCH([TEST_$1], [$BUILD_$1], [$2], [$3], [$4], [$5], [$6],
+        [${$1_CFLAGS@%:@*_FOR_TARGET? }], [${$1_LDFLAGS@%:@*_FOR_TARGET? }],
+        [TCH_TEST_LINK([TEST_$1], [script])])
+])
+
 # LIMINE_TESTS_FLAGS
 # Sets the C and linker flags of the programs that make check boots, for each
 # architecture that the enabled ports boot them on, checking the target
 # toolchain with them. checks/payloads/payloads.mk adds what each program needs
 # for being what it is, such as where it is linked.
 AC_DEFUN([LIMINE_TESTS_FLAGS], [
+# Flags given for Limine must not change the programs that test it.
+TEST_CFLAGS="-g -O2 -pipe"
+AC_SUBST([TEST_CFLAGS])
+TEST_LDFLAGS=""
+AC_SUBST([TEST_LDFLAGS])
+TCH_TOOLCHAIN([CC_FOR_TARGET], [TEST_CFLAGS], [LD_FOR_TARGET], [TEST_LDFLAGS],
+    [use Clang, or a cross compiler for $tch_arch with TOOLCHAIN_FOR_TARGET],
+    [OBJCOPY_FOR_TARGET OBJDUMP_FOR_TARGET READELF_FOR_TARGET], [ELF])
+
 # Those of the bootloader, but for two of its warnings, the stack protector,
 # whose runtime the programs do not have, the frame pointer, which nothing here
 # follows, and a section for each function, as the linker is to drop none.
@@ -152,6 +170,17 @@ LIMINE_TESTS_ARCH([TEST_LOONGARCH64], [$BUILD_UEFI_LOONGARCH64], [the loongarch6
     AC_SUBST([TEST_LOONGARCH64_GOT_CFLAGS])
     LIMINE_TESTS_KERNEL_LAYOUTS([TEST_LOONGARCH64], [$TEST_LOONGARCH64_GOT_CFLAGS])
 ])
+
+LIMINE_TESTS_EFI([UEFI_IA32], [the IA-32 EFI program of make check],
+    [i686], [i686-unknown-none-elf], [__i386__], [-m32])
+LIMINE_TESTS_EFI([UEFI_X86_64], [the x86-64 EFI program of make check],
+    [x86_64], [x86_64-unknown-none-elf], [__x86_64__], [-m64])
+LIMINE_TESTS_EFI([UEFI_AARCH64], [the aarch64 EFI program of make check],
+    [aarch64], [aarch64-unknown-none-elf], [__aarch64__], [])
+LIMINE_TESTS_EFI([UEFI_RISCV64], [the riscv64 EFI program of make check],
+    [riscv64], [riscv64-unknown-none-elf], [__riscv_xlen 64], [])
+LIMINE_TESTS_EFI([UEFI_LOONGARCH64], [the loongarch64 EFI program of make check],
+    [loongarch64], [loongarch64-unknown-none-elf], [__loongarch_grlen 64], [])
 ])
 
 # LIMINE_TESTS
