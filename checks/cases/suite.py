@@ -76,6 +76,31 @@ def firmware_fetched_where_needed(t):
             t.expect_eq('edk2-ovmf-bins' in f.read(), wanted, f'{args}: whether the firmware is asked for')
 
 
+@check(ports=['bios'], tags=['suite'])
+def jobs_as_make_has_them(t):
+    """-j means what it means to make, for building the programs too."""
+    log, make = t.path('make.log'), t.path('make')
+    with open(make, 'w') as f:
+        f.write('#!/bin/sh\necho "$*" >make.log\n')
+    os.chmod(make, 0o755)
+
+    def run(*args):
+        res = subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
+                              t.env.builddir, '--outdir', t.path('results'), '-p', 'bios',
+                              '-k', 'suite.missing_tools_skip', '-k', 'suite.selection_mistakes',
+                              '-k', 'suite.budget_per_machine', *args], cwd=t.workdir,
+                             env=dict(os.environ, MAKE=make), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return res.returncode, res.stdout.decode()
+
+    for args, option, jobs in (((), '-j1', 1), (('-j2',), '-j2', 2), (('-j',), '-j', 3)):
+        code, out = run(*args)
+        t.expect_eq(code, 0, f'{args}: {out}')
+        t.check(f'3 check runs on bios, {jobs} at a time' in out, f'{args}: {jobs} at a time: {out}')
+        with open(log) as f:
+            t.expect_eq(f.read().split()[-2:], [option, 'check-payloads'], f'{args}: how the programs are built')
+    t.expect_eq(run('-j0')[0], 2, '-j0 refused')
+
+
 @check(ports=['bios'], tags=['suite'], timeout=120)
 def budget_per_machine(t):
     """A check's budget restarts with each machine it starts, so that one
