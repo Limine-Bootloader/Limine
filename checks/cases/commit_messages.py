@@ -42,7 +42,11 @@ FOLLOW = [
     'lib/term: Keep the cursor where the terminal has it\n\n'
     'Fixes: 0123456789ab ("lib/term: Make ConOut\'s cursor follow the terminal\'s")\n'
     'Link: https://github.com/Limine-Bootloader/Limine/issues/723\n'
-    'Reported-by: Claude Dupont <claude@example.org>\n'
+    'Reported-by: Claude Dupont <claude@example.org>\n',
+    # A body whose lines only look like trailers.
+    'lib/uri: Leave the headers of a request alone\n\n'
+    'User-Agent: is sent as is.\n'
+    'Session: is not, and nor is Cursor.' + TRAILER
 ]
 
 BREAK = [
@@ -81,6 +85,10 @@ BREAK = [
      + 'Session: https://claude.ai/code/session_0123456789abcdef\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nClaude-Session-Id: 0123456789abcdef\n',
      'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\nClaude-Session-Id: 0123456789abcdef' + TRAILER,
+     'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER + 'Agent-Session: 0123456789abcdef\n',
+     'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nAI-Assisted: yes\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nGenerated-by: Codex:gpt-6-astra\n',
      'credits an AI assistant'),
@@ -91,6 +99,8 @@ BREAK = [
      'links to an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:claude-opus-5-5' + TRAILER,
      'credits an AI assistant'),
+    ('lib/pe: Verify the image\'s hash\n\n'
+     'Co-authored-by: Cursor <cursoragent@cursor.com>' + TRAILER, 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\n'
      '\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n',
      '"Generated with"'),

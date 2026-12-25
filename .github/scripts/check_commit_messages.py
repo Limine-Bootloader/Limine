@@ -57,9 +57,11 @@ CLAUDE = re.compile(r'(?i)claude(?: (?:code|fable|haiku|opus|sonnet)\b.*)?')
 # What AI tools put in a trailer's key, where the trailers people use have
 # none of it, and in its value, as AGENT_NAME:MODEL_VERSION.
 AI_KEY_WORDS = {
-    'agent', 'ai', 'antigravity', 'chatgpt', 'claude', 'codex', 'copilot', 'cursor', 'gemini',
-    'llm', 'session', 'windsurf'
+    'ai', 'antigravity', 'chatgpt', 'claude', 'codex', 'copilot', 'gemini', 'llm', 'windsurf'
 }
+# Ordinary words, which a line of the body may begin with too, so that they
+# tell something in a trailer only.
+ORDINARY_KEY_WORDS = {'agent', 'cursor', 'session'}
 AGENT_MODEL = re.compile(r'(?i)(antigravity|chatgpt|claude|codex|copilot|cursor|gemini|windsurf)'
                          r'[\w .-]*:\S')
 
@@ -104,12 +106,14 @@ def links_ai(text):
                for host in (h.lower() for h in URL_HOST.findall(text)) for d in AI_DOMAINS)
 
 
-def names_ai(key, value):
+def names_ai(key, value, is_trailer):
     """Whether a trailer, or a line shaped like one, credits, names, or links
     to an AI assistant. Only a value naming a person is read as a name, so that
     a word like "cursor" elsewhere is no AI."""
+    words = key.lower().split('-')
     return (key.lower() == 'assisted-by'
-            or not AI_KEY_WORDS.isdisjoint(key.lower().split('-'))
+            or not AI_KEY_WORDS.isdisjoint(words)
+            or (is_trailer and not ORDINARY_KEY_WORDS.isdisjoint(words))
             or AGENT_MODEL.match(value) is not None
             or links_ai(value)
             or ((key.lower().endswith('-by') or '<' in value) and credits_ai(value)))
@@ -181,14 +185,14 @@ def check_subject(subject, names, errors, warnings):
         errors.append(f'the summary is not in the imperative mood: `{word}`')
 
 
-def check_ai(lines, errors):
+def check_ai(lines, trailers, errors):
     """No line but the subject credits, names, or links to an AI assistant,
     whether among the trailers or misplaced in the body."""
     for line in lines[1:]:
-        trailer = TRAILER.fullmatch(line)
+        match = TRAILER.fullmatch(line)
         if GENERATED.search(line):
             errors.append('a "Generated with" line credits an AI assistant')
-        elif trailer is not None and names_ai(*trailer.groups()):
+        elif match is not None and names_ai(*match.groups(), match.groups() in trailers):
             errors.append(f'`{line}` credits an AI assistant, as no trailer may')
         elif links_ai(line):
             errors.append(f'`{line}` links to an AI assistant')
@@ -200,7 +204,7 @@ def check_message(text, names):
     warnings = []
     if text.strip() == '':
         return ['the message is empty'], warnings
-    lines, body, _ = parse(text)
+    lines, body, trailers = parse(text)
 
     check_subject(lines[0], names, errors, warnings)
     if len(lines) > 1 and lines[1] != '':
@@ -209,7 +213,7 @@ def check_message(text, names):
         errors.append(f'the body is {len(body)} lines long, past the 3 it may be')
     if not all(line.isascii() for line in [lines[0]] + body):
         errors.append('the subject or body has a non-ASCII character')
-    check_ai(lines, errors)
+    check_ai(lines, trailers, errors)
     for line in body:
         if len(line) > WIDTH:
             warnings.append(f'a body line is {len(line)} columns long, past about {WIDTH}')
