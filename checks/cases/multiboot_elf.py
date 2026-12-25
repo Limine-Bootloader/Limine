@@ -77,8 +77,8 @@ def mb1_elf_hostile(t):
     """Spoilt Multiboot 1 ELF kernels end in the panic for what is wrong with
     them, and the menu comes back."""
     cases = []
-    for name in ('kernel.elf', 'kernel64.elf'):
-        e = ElfFile(read(mb1_kernel(t, 'elf', name)))
+    kernel = ElfFile(read(mb1_kernel(t)))
+    for name, e in (('ELF32', kernel), ('ELF64', ElfFile(kernel.as_elf64()))):
         cases += [(f'{name}: {what}', image, msg) for what, image, msg in hostile_images(e, 'multiboot1')]
     run_hostile(t, cases, 'multiboot1')
 

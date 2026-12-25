@@ -86,23 +86,30 @@ def data_va(base=HIGHER_HALF, offset=0):
 # Field layouts of ELF64 and ELF32 files: header, program header and section
 # header fields as (name, offset, struct format).
 LAYOUTS = {
-    2: {'header': (('e_type', 16, 'H'), ('e_machine', 18, 'H'), ('e_entry', 24, 'Q'), ('e_phoff', 32, 'Q'),
-                   ('e_shoff', 40, 'Q'), ('e_phentsize', 54, 'H'), ('e_phnum', 56, 'H'), ('e_shentsize', 58, 'H'),
+    2: {'header': (('ei_class', 4, 'B'), ('ei_data', 5, 'B'), ('e_type', 16, 'H'), ('e_machine', 18, 'H'),
+                   ('e_entry', 24, 'Q'), ('e_phoff', 32, 'Q'), ('e_shoff', 40, 'Q'), ('e_flags', 48, 'I'),
+                   ('e_ehsize', 52, 'H'), ('e_phentsize', 54, 'H'), ('e_phnum', 56, 'H'), ('e_shentsize', 58, 'H'),
                    ('e_shnum', 60, 'H'), ('e_shstrndx', 62, 'H')),
         'phdr': (('p_type', 0, 'I'), ('p_flags', 4, 'I'), ('p_offset', 8, 'Q'), ('p_vaddr', 16, 'Q'),
                  ('p_paddr', 24, 'Q'), ('p_filesz', 32, 'Q'), ('p_memsz', 40, 'Q'), ('p_align', 48, 'Q')),
         'shdr': (('sh_name', 0, 'I'), ('sh_type', 4, 'I'), ('sh_flags', 8, 'Q'), ('sh_addr', 16, 'Q'),
                  ('sh_offset', 24, 'Q'), ('sh_size', 32, 'Q'), ('sh_link', 40, 'I'), ('sh_info', 44, 'I'),
-                 ('sh_addralign', 48, 'Q'))},
-    1: {'header': (('e_type', 16, 'H'), ('e_machine', 18, 'H'), ('e_entry', 24, 'I'), ('e_phoff', 28, 'I'),
-                   ('e_shoff', 32, 'I'), ('e_phentsize', 42, 'H'), ('e_phnum', 44, 'H'), ('e_shentsize', 46, 'H'),
+                 ('sh_addralign', 48, 'Q'), ('sh_entsize', 56, 'Q'))},
+    1: {'header': (('ei_class', 4, 'B'), ('ei_data', 5, 'B'), ('e_type', 16, 'H'), ('e_machine', 18, 'H'),
+                   ('e_entry', 24, 'I'), ('e_phoff', 28, 'I'), ('e_shoff', 32, 'I'), ('e_flags', 36, 'I'),
+                   ('e_ehsize', 40, 'H'), ('e_phentsize', 42, 'H'), ('e_phnum', 44, 'H'), ('e_shentsize', 46, 'H'),
                    ('e_shnum', 48, 'H'), ('e_shstrndx', 50, 'H')),
         'phdr': (('p_type', 0, 'I'), ('p_offset', 4, 'I'), ('p_vaddr', 8, 'I'), ('p_paddr', 12, 'I'),
                  ('p_filesz', 16, 'I'), ('p_memsz', 20, 'I'), ('p_flags', 24, 'I'), ('p_align', 28, 'I')),
         'shdr': (('sh_name', 0, 'I'), ('sh_type', 4, 'I'), ('sh_flags', 8, 'I'), ('sh_addr', 12, 'I'),
                  ('sh_offset', 16, 'I'), ('sh_size', 20, 'I'), ('sh_link', 24, 'I'), ('sh_info', 28, 'I'),
-                 ('sh_addralign', 32, 'I'))},
+                 ('sh_addralign', 32, 'I'), ('sh_entsize', 36, 'I'))},
 }
+
+
+def table_fields(layout, offset, size, count):
+    """The fields of the entries of a header table, numbered."""
+    return {f'{name}{i}': (offset + i * size + off, fmt) for i in range(count) for name, off, fmt in layout}
 
 
 class ElfFile(ElfImage):
@@ -112,19 +119,14 @@ class ElfFile(ElfImage):
 
     def __init__(self, data):
         layout = LAYOUTS[data[4]]
-        fields = {'ei_class': (4, 'B'), 'ei_data': (5, 'B')}
-        fields.update({name: (off, fmt) for name, off, fmt in layout['header']})
+        fields = {name: (off, fmt) for name, off, fmt in layout['header']}
         self.fields = fields
         self.data = bytes(data)
         phoff, phentsize, phnum = self.field('e_phoff'), self.field('e_phentsize'), self.field('e_phnum')
-        for i in range(phnum):
-            for name, off, fmt in layout['phdr']:
-                fields[f'{name}{i}'] = (phoff + i * phentsize + off, fmt)
+        fields.update(table_fields(layout['phdr'], phoff, phentsize, phnum))
         self.phdrs = [{name: self.field(f'{name}{i}') for name, _, _ in layout['phdr']} for i in range(phnum)]
         shoff, shentsize, shnum = self.field('e_shoff'), self.field('e_shentsize'), self.field('e_shnum')
-        for i in range(shnum):
-            for name, off, fmt in layout['shdr']:
-                fields[f'{name}{i}'] = (shoff + i * shentsize + off, fmt)
+        fields.update(table_fields(layout['shdr'], shoff, shentsize, shnum))
         self.shstrndx = self.field('e_shstrndx')
         strtab = self.field(f'sh_offset{self.shstrndx}')
         self.sections = {}
@@ -166,6 +168,29 @@ class ElfFile(ElfImage):
             off, fmt = self.fields[name]
             struct.pack_into('<' + fmt, out, off, value)
         return bytes(out)
+
+    def as_elf64(self):
+        """An ELF32 file of x86 code as an ELF64 one for x86-64, with nothing
+        moved but the symbols and the header tables, whose entries are wider
+        there: they go at the end, leaving room for the wider header."""
+        i, offset, size = self.section('.symtab')
+        symbols = b''.join(struct.pack('<IBBHQQ', name, info, other, shndx, value, sym_size)
+                           for name, value, sym_size, info, other, shndx
+                           in struct.iter_unpack('<IIIBBH', self.data[offset:offset + size]))
+        phnum, shnum = self.field('e_phnum'), self.field('e_shnum')
+        symoff = len(self.data) + -len(self.data) % 8
+        phoff = symoff + len(symbols)
+        shoff = phoff + 56 * phnum
+        out = self.data.ljust(symoff, b'\0') + symbols + bytes(56 * phnum + 64 * shnum)
+        layout = LAYOUTS[2]
+        fields = {name: (off, fmt) for name, off, fmt in layout['header']}
+        fields.update(table_fields(layout['phdr'], phoff, 56, phnum))
+        fields.update(table_fields(layout['shdr'], shoff, 64, shnum))
+        values = {name: self.field(name) for name in self.fields}
+        values.update({'ei_class': 2, 'e_machine': MACHINES['x86_64'], 'e_phoff': phoff, 'e_shoff': shoff,
+                       'e_ehsize': 64, 'e_phentsize': 56, 'e_shentsize': 64, f'sh_offset{i}': symoff,
+                       f'sh_size{i}': len(symbols), f'sh_addralign{i}': 8, f'sh_entsize{i}': 24})
+        return ElfImage(out, fields).patched(**values)
 
     def symbols(self):
         """{name: (value, size)} from the symbol table."""

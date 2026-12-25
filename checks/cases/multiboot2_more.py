@@ -67,18 +67,20 @@ def mb2_elf64_container(t):
     """[intent] The same kernels in ELF64 files: loaded alike, their section
     headers passed in the 64-bit form, and a relocated one's allocated
     sections given where they went."""
-    path = mb2_kernel(t, 'elf', 'kernel64.elf')
-    m = boot_mb2(t, HostFile(path), modules=MB2_MODULES)
+    path = mb2_kernel(t)
+    data = ElfFile(read(path)).as_elf64()
+    m = boot_mb2(t, data, modules=MB2_MODULES)
     r = mb2_report(t, m)
-    check_mb2_info(t, r, 'mb2 command line', MB2_MODULES, kernel_range(mb2_kernel(t)), elf=read(path))
+    check_mb2_info(t, r, 'mb2 command line', MB2_MODULES, kernel_range(path), elf=data)
     t.expect_eq(h(r, 'elf.entsize'), 64, 'ELF64 section headers')
     m.stop()
-    path = mb2_kernel(t, 'relochigh', 'kernel64.elf')
-    lo, hi = kernel_range(mb2_kernel(t, 'relochigh'))
-    m = boot_mb2(t, HostFile(path))
+    path = mb2_kernel(t, 'relochigh')
+    data = ElfFile(read(path)).as_elf64()
+    lo, hi = kernel_range(path)
+    m = boot_mb2(t, data)
     r = mb2_report(t, m)
     base = h(r, 'load_base')
-    check_mb2_info(t, r, 'mb2 command line', [], (base, base + hi - lo), elf=read(path), load_base=base)
+    check_mb2_info(t, r, 'mb2 command line', [], (base, base + hi - lo), elf=data, load_base=base)
 
 
 @check(ports=X86_PORTS, tags=['multiboot2'])
