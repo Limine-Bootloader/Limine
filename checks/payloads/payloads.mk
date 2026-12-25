@@ -45,7 +45,8 @@ override LAYOUT_CFLAGS_shared_loongarch64 := $(TEST_LOONGARCH64_GOT_CFLAGS)
 
 override NASM_WARNINGS := -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG)
 override NASM_FLAT := $(NASM) -f bin $(NASM_WARNINGS)
-override NASM_ELF = $(NASM) -f $(1) $(patsubst -g,-g -F dwarf,$(NASMFLAGS_FOR_TARGET)) $(NASM_WARNINGS)
+# With -g from nasm before 2.16, LLD cannot link the Multiboot 2 kernels.
+override NASM_ELF = $(NASM) -f $(1) $(NASM_WARNINGS)
 
 # The highest paging mode in the protocol's numbering, per architecture.
 override PAGING_TOP_x86_64 := 1
