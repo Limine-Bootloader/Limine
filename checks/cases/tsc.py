@@ -1,7 +1,6 @@
 import os
 import re
 import shlex
-import shutil
 import subprocess
 
 from harness.api import check
@@ -18,18 +17,11 @@ from cases._common import boot_entry, check_report_clean, entry
 SIM = os.path.join(SRCDIR, 'checks', 'sim')
 
 
-def build_cc(t):
-    """The build machine's compiler, as the build recorded it."""
-    try:
-        with open(os.path.join(t.env.builddir, 'tools-build', 'CC_FOR_BUILD')) as f:
-            cc = shlex.split(f.read())
-    except OSError:
-        cc = []
-    if not cc or shutil.which(cc[0]) is None:
-        cc = [os.environ.get('CC_FOR_BUILD') or 'cc']
-    if shutil.which(cc[0]) is None:
-        t.skip('no compiler for the build machine')
-    return cc
+def build_cc():
+    """The command that builds programs for the build machine, as the build's
+    own makefile runs it."""
+    return [word for name in ('CC_FOR_BUILD', 'CFLAGS_FOR_BUILD', 'LDFLAGS_FOR_BUILD')
+            for word in shlex.split(os.environ[name])]
 
 
 def simulate(t):
@@ -40,9 +32,9 @@ def simulate(t):
     with open(t.path('tsc_stall.h'), 'w') as f:
         f.write(cpu[start:cpu.index('\n}', start) + 2] + '\n')
     exe = t.path('tsc')
-    res = subprocess.run(build_cc(t) + ['-std=gnu11', '-O2', '-DBIOS', '-I', os.path.join(SIM, 'stubs'),
-                                        '-I', t.workdir, os.path.join(SIM, 'tsc.c'),
-                                        os.path.join(SRCDIR, 'common', 'sys', 'cpu.s2.c'), '-o', exe],
+    res = subprocess.run(build_cc() + ['-std=gnu11', '-DBIOS', '-I', os.path.join(SIM, 'stubs'),
+                                       '-I', t.workdir, os.path.join(SIM, 'tsc.c'),
+                                       os.path.join(SRCDIR, 'common', 'sys', 'cpu.s2.c'), '-o', exe],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     t.require(res.returncode == 0, 'building the simulation failed:\n' + res.stdout.decode(errors='replace'))
     res = subprocess.run([exe], stdout=subprocess.PIPE, timeout=120)

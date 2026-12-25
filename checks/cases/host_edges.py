@@ -823,8 +823,8 @@ def host_whole_block_devices(t):
     asks it for nothing else, whether the C library's buffer is smaller than
     a block or larger [intent]: checks/sim/blockdev.h stands in for both."""
     exe = t.path('limine-blockdev')
-    res = subprocess.run(build_cc(t) + ['-O2', '-DLIMINE_DATADIR=""', '-I', t.env.bindir, '-include',
-                                        os.path.join(SIM, 'blockdev.h'), t.env.bin('limine.c'), '-o', exe],
+    res = subprocess.run(build_cc() + ['-DLIMINE_DATADIR=""', '-I', t.env.bindir, '-include',
+                                       os.path.join(SIM, 'blockdev.h'), t.env.bin('limine.c'), '-o', exe],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     t.require(res.returncode == 0, 'building the tool failed:\n' + res.stdout.decode(errors='replace'))
     workdir, host_tool, environ = t.workdir, t.env.host_tool, dict(os.environ)
