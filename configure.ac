@@ -220,9 +220,9 @@ AS_IF([test "x$NEED_NASM" = "xyes"], [
 TCH_COMPILER_VERSION([Limine], [5])
 LIMINE_PORTS_FLAGS
 
-AC_ARG_VAR([PYTHON3], [Python 3 command for make check and make lint])
+AC_ARG_VAR([PYTHON], [Python 3 command for make check and make lint])
 AS_IF([test "x$BUILD_TESTS" = "xyes"], [LIMINE_TESTS])
-: "${PYTHON3:=python3}"
+: "${PYTHON:=python3}"
 
 LIMINE_COPYRIGHT=$($GREP Copyright "$SRCDIR/COPYING")
 AC_SUBST([LIMINE_COPYRIGHT])

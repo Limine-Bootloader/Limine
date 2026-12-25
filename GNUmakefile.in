@@ -73,7 +73,7 @@ SED := @SED@
 export SED
 AWK := @AWK@
 export AWK
-PYTHON3 := @PYTHON3@
+PYTHON := @PYTHON@
 
 CC := @CC@
 CC_FOR_BUILD := @CC_FOR_BUILD@
@@ -220,7 +220,7 @@ override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(ca
 # CHECKFLAGS passes options to checks/run-checks, such as "-p bios -t menu".
 .PHONY: check
 check: all
-	PYTHONDONTWRITEBYTECODE=1 MAKE='$(call SHESCAPE,$(MAKE_COMMAND))' $(PYTHON3) '$(call SHESCAPE,$(SRCDIR))/checks/run-checks' --builddir '$(call SHESCAPE,$(BUILDDIR))' $(filter-out -j0,-j$(PARALLELISM)) $(CHECKFLAGS)
+	PYTHONDONTWRITEBYTECODE=1 MAKE='$(call SHESCAPE,$(MAKE_COMMAND))' $(PYTHON) '$(call SHESCAPE,$(SRCDIR))/checks/run-checks' --builddir '$(call SHESCAPE,$(BUILDDIR))' $(filter-out -j0,-j$(PARALLELISM)) $(CHECKFLAGS)
 
 # The programs the checks boot, built for the ports the build enabled with the
 # toolchain that builds Limine. checks/run-checks makes them first.
@@ -256,7 +256,7 @@ edk2-ovmf-bins: edk2-ovmf-bins/$(OVMF_RELEASE)
 
 edk2-ovmf-bins/$(OVMF_RELEASE):
 	curl -fL -o edk2-ovmf-bins.tar.gz https://github.com/osdev0/edk2-ovmf-stable-bins/releases/download/$(OVMF_RELEASE)/edk2-ovmf-bins.tar.gz
-	$(PYTHON3) -c 'import hashlib, sys; sys.exit(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() != "$(OVMF_SHA256)" and "edk2-ovmf-bins.tar.gz: wrong SHA-256 digest")' <edk2-ovmf-bins.tar.gz
+	$(PYTHON) -c 'import hashlib, sys; sys.exit(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() != "$(OVMF_SHA256)" and "edk2-ovmf-bins.tar.gz: wrong SHA-256 digest")' <edk2-ovmf-bins.tar.gz
 	rm -rf edk2-ovmf-bins
 	gunzip < edk2-ovmf-bins.tar.gz | tar -xf -
 	rm -f edk2-ovmf-bins.tar.gz
@@ -281,7 +281,7 @@ lint:
 	style="$$(pwd -P)/style" && cd '$(call SHESCAPE,$(SRCDIR))' && failed=false && \
 		for config in $$(git ls-files 'style_lint.toml' '*/style_lint.toml'); do \
 			echo "$$config:" && \
-			PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$$style" $(PYTHON3) -m style_lint --config "$$config" --changed-since '$(call SHESCAPE,$(LINT_SINCE))' || failed=true; \
+			PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$$style" $(PYTHON) -m style_lint --config "$$config" --changed-since '$(call SHESCAPE,$(LINT_SINCE))' || failed=true; \
 		done && \
 		! $$failed
 
