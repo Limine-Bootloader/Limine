@@ -1,7 +1,6 @@
 import os
 import struct
 import subprocess
-import uuid
 
 from harness import ptable
 from harness.env import which
@@ -69,10 +68,6 @@ class HostFile:
 
     def __repr__(self):
         return f'HostFile({self.path!r})'
-
-
-def file_bytes(value):
-    return _content(value)
 
 
 class Tree:
@@ -276,10 +271,6 @@ class Disk:
             if p.fs is not None:
                 p.fs.write_into(path, p.start_sector * ss, p.sectors * ss, workdir)
         return path
-
-
-def random_guid():
-    return str(uuid.uuid4()).upper()
 
 
 class Iso:

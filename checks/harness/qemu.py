@@ -458,8 +458,3 @@ def shlex_quote(s):
     if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', s):
         return s
     return "'" + s.replace("'", "'\\''") + "'"
-
-
-def copy_vars(src, dest):
-    shutil.copyfile(src, dest)
-    return dest
