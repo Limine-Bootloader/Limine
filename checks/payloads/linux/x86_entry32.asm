@@ -11,7 +11,7 @@ extern _GLOBAL_OFFSET_TABLE_
 ; Where this part sits in the protected-mode payload.
 %define PART_A_OFFSET 0x400
 
-section .entry
+section .entry progbits alloc exec nowrite align=16
 global _start32
 _start32:
     ; Finding out where we run takes a call, so borrow the zero page's 4-byte

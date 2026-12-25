@@ -10,7 +10,7 @@ extern x86_regs
 ; Where this part sits in the protected-mode payload.
 %define PART_B_OFFSET 0x8000
 
-section .entry
+section .entry progbits alloc exec nowrite align=16
 global _start64
 _start64:
     mov [x86_regs + 0 * 8], rax
