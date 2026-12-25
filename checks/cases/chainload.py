@@ -176,6 +176,7 @@ def efi_chainload_no_cmdline(t):
     t.expect_eq(r['name'], 'nocmd', 'probe ran')
     t.expect_eq(r['options'], '(null)', 'no load options')
     t.expect_eq(r.int('options_size'), 0, 'load options size 0')
+    t.expect_eq(r.int('options_is_null'), 1, 'load options pointer is NULL')
 
 
 @check(ports=UEFI_PORTS, tags=['chainload'])
@@ -201,14 +202,17 @@ def efi_chainload_return(t):
     tree.add('/EFI/limine/limine.conf', limine_dir_conf)
     tree.add('/inner.efi', probe(t))
     disk = t.boot_disk(tree)
-    m = t.boot(disk)
+    check_chainload_return(t, t.boot(disk))
+
+
+def check_chainload_return(t, m):
     ch = t.kernel_channel
     m.wait_for(ch, 'K chain.exit_data=', 90)
     m.wait_for(ch, 'E DONE', 30, start=m.stream(ch).text().rfind('K chain.exit_data='))
     text = m.stream(ch).text()
-    from harness.report import Report
     outer = Report(text[text.rfind('K chain.status='):], begin='K chain.status=')
     t.expect_eq(outer['chain.status'], '1234', 'status passed through Limine')
+    t.expect_eq(outer.int('chain.exit_data_size'), 2 * len('returned by inner\0'), 'exit data size')
     t.expect_eq(outer['chain.exit_data'], 'returned by inner', 'exit data passed through Limine')
 
 

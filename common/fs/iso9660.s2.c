@@ -713,6 +713,9 @@ setup_handle:;
     handle->vol = vol;
 #if defined(UEFI)
     handle->efi_part_handle = vol->efi_part_handle;
+    if (handle->efi_part_handle == NULL && vol->partition == 0) {
+        handle->efi_part_handle = vol->efi_handle;
+    }
 #endif
 
     return handle;

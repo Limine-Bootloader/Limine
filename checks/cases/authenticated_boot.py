@@ -6,7 +6,7 @@ from harness.report import fnv1a, unescape
 from harness.ports import UEFI_PORTS
 from harness import authenticode, efivars, secureboot
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
-from cases.chainload import probe, probe_report
+from cases.chainload import check_chainload_return, probe, probe_report
 from cases.secureboot import b2, limine_efi
 from cases.tpm import (ESCAPES, EV_IPL, LOG_FULL_WARNING, UNMEASURED_PROMPT, by_pcr, events,
                        sha256, tcg2_extends, tpm_firmware)
@@ -55,6 +55,24 @@ def efi_config(cmdline='name:authenticated info'):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_enrolled_config(t):
+    config = 'timeout: 0\n' + entry('EFI', protocol='efi', path='boot():/kernel.efi',
+                                    cmdline='name:enrolled info')
+    m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, enrolled=True, tpm=False)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'enrolled', 'enrolled config verified and booted cleanly')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_entry(t):
+    config = 'timeout: 0\n' + entry('EFI', protocol='efi', path='boot():/kernel.efi', cmdline='name:efi info')
+    m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)})
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'efi', 'generic signed EFI entry started')
+    t.expect_eq(report['options'], 'name:efi info', 'EFI entry receives its command line')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_without_tpm(t):
     m = authenticated_boot(t, efi_config('name:notpm info'),
                            {'/kernel.efi': signed_probe(t)}, tpm=False)
@@ -62,6 +80,79 @@ def authenticated_without_tpm(t):
     t.expect_eq(report['name'], 'notpm', 'signed EFI image runs without a TPM')
     t.check('Secure Boot is active without TPM 2.0 measurements.' in
             ESCAPES.sub('', m.stream('serial').text()), 'unmeasured state is reported')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_edit_config_without_resigning(t):
+    limine = limine_efi(t)
+    child = signed_probe(t)
+    for name in ('first', 'second'):
+        config = ('timeout: 0\nserial: yes\n' + entry('EFI', protocol='efi',
+                  path=f'boot():/{name}.efi', cmdline=f'name:{name} info root=UUID={name} rw'))
+        m = authenticated_boot(t, config, {f'/{name}.efi': child}, limine_image=limine)
+        report = probe_report(t, m, timeout=120)
+        t.expect_eq(report['name'], name, 'changed image selection started')
+        t.expect_eq(report['options'], f'name:{name} info root=UUID={name} rw', 'changed options delivered')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_empty_load_options(t):
+    for cmdline in (None, ''):
+        config = efi_config(cmdline)
+        files = {'/kernel.efi': signed_probe(t), '/efiprobe.cmd': 'name:empty info\n'}
+        m = authenticated_boot(t, config, files, tpm=False)
+        report = probe_report(t, m, timeout=120)
+        t.expect_eq(report.int('options_is_null'), 1, 'NULL pointer')
+        t.expect_eq(report.int('options_size'), 0, 'zero bytes')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_redundant_path_separators(t):
+    config = 'timeout: 0\n' + entry('EFI', protocol='efi', path=r'boot()://\EFI//\kernel.efi//',
+                                    cmdline='name:paths info')
+    m = authenticated_boot(t, config, {'/EFI/kernel.efi': signed_probe(t)}, tpm=False)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(unescape(report['file_path']), r'\EFI\kernel.efi', 'canonical loaded image path')
+    device = unescape(report['device_path'])
+    t.expect_eq(unescape(report['loaded_image_device_path']), device + r'/\EFI\kernel.efi',
+                'LoadImage receives the partition and canonical file path')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_return(t):
+    config = efi_config('name:inner exit:1234@returned_by_inner')
+    for enrolled in (False, True):
+        m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=False,
+                               commands='name:outer', enrolled=enrolled)
+        check_chainload_return(t, m)
+        m.stop()
+
+
+@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=TAGS)
+def authenticated_loaded_image_device_and_path(t):
+    for mode in (1, 2):
+        config = efi_config('name:fakeimage info exit:1234@returned_by_inner')
+        m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)},
+                               tpm=False, commands=f'fakeimage:{mode:x}')
+        check_chainload_return(t, m)
+        text = m.stream(t.kernel_channel).text()
+        if mode == 2:
+            t.check('K fakeimage.fixture=1' in text, 'alternate filesystem device installed')
+        t.check(f'K fakeimage.inject={mode} 1' in text, 'firmware file path fixture installed')
+        t.check('K fakeimage.device=1' in text, 'device is restored only when NULL')
+        t.check('K fakeimage.path=1' in text, 'firmware file path preserved')
+        t.check(text.count('K fakeimage.full_free=') == 1, 'full path released exactly once after return')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_options(t):
+    command = 'name:efiopts info efi=nochunk,debug'
+    m = authenticated_boot(t, efi_config(command), {'/kernel.efi': signed_probe(t)})
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['options'], command, 'ordinary EFI stub options pass through')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
@@ -162,6 +253,115 @@ def authenticated_tpm_volume_full(t):
     text = m.stream(t.kernel_channel).text()
     pcrs = [p for p, k, *_ in tcg2_extends(text) if k == EV_IPL]
     t.expect_eq(pcrs, [9], 'one config extend, no retries')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_rejected_image_no_options(t):
+    m = authenticated_boot(t, efi_config('name:unsigned info'), {'/kernel.efi': probe(t)},
+                           tpm=False, commands='faketcg2:0')
+    message, _ = wait_panic(t, m)
+    t.check('LoadImage' in message, f'firmware refused the image: {message}')
+    t.expect_eq([p for p, k, *_ in tcg2_extends(m.stream(t.kernel_channel).text()) if k == EV_IPL],
+                [9], 'config measured, rejected child options never extended')
+
+
+@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=TAGS)
+def authenticated_firmware_errors(t):
+    flag = 1 << (31 if t.port.name == 'uefi-ia32' else 63)
+    for commands, expected in (
+        ('fakeimage:3', f'efi: LoadImage failure (0x{flag | 26:x}); UnloadImage failure (0x{flag | 15:x})'),
+        ('fakeimage:4', f'efi: HandleProtocol failure (0x{flag | 7:x}); UnloadImage failure (0x{flag | 15:x})'),
+        ('faketcg2:0 fakeimage:5', f'tpm: Failed to free event buffer (0x{flag | 2:x})'),
+    ):
+        m = authenticated_boot(t, efi_config(), {'/kernel.efi': signed_probe(t)},
+                               tpm=False, commands=commands)
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, expected, 'firmware failure remains visible')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_uri_dispatch(t):
+    for image, expected in (
+        ('tftp(not-an-ip):/child', 'tftp: Invalid ipv4 address: not-an-ip'),
+        ('boot():/kernel.efi#abc', 'Hash must be 64 BLAKE3, 128 BLAKE2b, or 256 BLAKE3 characters long'),
+    ):
+        config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=image)
+        m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=False)
+        message, screen = wait_panic(t, m)
+        t.expect_eq(message, expected, image)
+        t.check('Press a key' not in screen_text(screen), 'URI error cannot return to the menu')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_rejects_directories(t):
+    config = 'timeout: 0\n' + entry('EFI', protocol='efi', path='boot():/EFI')
+    m = authenticated_boot(t, config, tpm=False)
+    message, _ = wait_panic(t, m)
+    t.expect_eq(message, 'efi: Failed to open image with path `boot():/EFI`. Is the path correct?',
+                'directory refused as image')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_guid_and_fslabel_paths(t):
+    guid = '12345678-1234-4321-8765-abcdef012345'
+    for volume in ('fslabel(LIMINE)', f'guid({guid})'):
+        config = 'timeout: 0\n' + entry('Test', protocol='efi', path=volume + ':/kernel.efi',
+                                       cmdline='name:nonboot info')
+        m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=False, part_guid=guid)
+        report = probe_report(t, m, timeout=120)
+        t.expect_eq(report['name'], 'nonboot', f'{volume} image booted')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_path_dot_normalisation(t):
+    child = signed_probe(t)
+    config = ('timeout: 0\n'
+              + entry('EFI', protocol='efi', path='boot():/EFI/./sub/../kernel.efi',
+                      cmdline='name:norm info'))
+    m = authenticated_boot(t, config, {'/EFI/kernel.efi': child}, tpm=False)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'norm', 'normalised path booted')
+    t.expect_eq(unescape(report['file_path']), r'\EFI\kernel.efi', 'canonical file path')
+    m.stop()
+
+    for bad_path in ('boot():/../kernel.efi', 'boot():/EFI/../../kernel.efi'):
+        config = 'timeout: 0\n' + entry('EFI', protocol='efi', path=bad_path)
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False)
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message,
+                    f'efi: Failed to open image with path `{bad_path}`. Is the path correct?',
+                    f'rejected escaping path {bad_path}')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_boot_entry(t):
+    import struct
+    from harness.efivars import GLOBAL, load_option, utf16z
+    code, _ = tpm_firmware(t, False)
+    option = load_option('Probe Boot Entry', '\\probe.efi', utf16z('name:bootnext'))
+    limine = load_option('Limine', '\\EFI\\BOOT\\' + t.port.efi_name)
+    config = 'timeout: 0\n/Next\n    protocol: efi_boot_entry\n    entry: probe boot ENTRY\n'
+    tree = Tree({
+        '/EFI/BOOT/' + t.port.efi_name: HostFile(limine_efi(t)),
+        '/boot/limine.conf': config,
+        '/probe.efi': signed_probe(t),
+    })
+    enrolled = secureboot.enrolled_vars(t.env, t.port, t.path('vars-base.fd'))
+    variables = efivars.store(enrolled, t.path('vars.fd'), [
+        ('Boot0001', GLOBAL, limine),
+        ('Boot0042', GLOBAL, option),
+        ('BootOrder', GLOBAL, struct.pack('<HH', 0x1, 0x42)),
+    ])
+    m = t.boot(t.boot_disk(tree), code_file=code, vars_file=variables,
+               no_reboot=False, **secureboot.machine_options(t.port))
+    m.wait_for(t.kernel_channel, 'K name=bootnext', 120)
+    m.qmp.cmd('query-status')
+    t.check(any(e['event'] == 'RESET' for e in m.qmp.events),
+            'signed BootNext target ran after reboot under Secure Boot')
 
 
 @check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=TAGS)

@@ -297,6 +297,7 @@ static struct efi_device_path_protocol *file_devpath(const char *path) {
 
 static void cmd_info(void) {
     out("K options_size=%u\n", (uint64_t)loaded->load_options_size);
+    out("K options_is_null=%u\n", (uint64_t)(loaded->load_options == NULL));
     if (loaded->load_options != NULL) {
         uint16_t *o = loaded->load_options;
         out("K options=%w\n", o);
@@ -1042,6 +1043,7 @@ static uint64_t fnv1a(const uint8_t *p, uint64_t len) {
 // unknown bit 0x20 only, 2000 old structure version, 4000 active bank absent
 // from supported bitmap, 8000 TCG 1.2 log available.
 static uint32_t faketcg2_flags;
+static void *fake_tpm_event;
 
 static efi_status EFI_API faketcg2_capability(struct efi_tcg2_protocol *this, struct efi_tcg2_boot_service_capability *cap) {
     (void)this;
@@ -1095,6 +1097,7 @@ static efi_status EFI_API faketcg2_event_log(struct efi_tcg2_protocol *this, efi
 static efi_status EFI_API faketcg2_extend(struct efi_tcg2_protocol *this, uint64_t flags, efi_physical_address data,
                                           uint64_t len, struct efi_tcg2_event *event) {
     (void)this;
+    fake_tpm_event = event;
     out("K tcg2.extend=%u %x %x %x %u %e\n", (uint64_t)event->header.pcr_index, (uint64_t)event->header.event_type,
         (uint64_t)flags, fnv1a((const uint8_t *)(uintptr_t)data, len), (uint64_t)len, (const char *)event->event);
     return (faketcg2_flags & 2) ? EFI_DEVICE_ERROR : (faketcg2_flags & 8) ? EFI_VOLUME_FULL : EFI_SUCCESS;
@@ -1163,8 +1166,31 @@ static void release_low_memory(efi_handle image) {
     }
 }
 
+static efi_free_pool real_image_free_pool;
+static void *fake_full_pool;
+static uint32_t fake_image_mode;
+static efi_image_load real_fake_load_image;
+static efi_image_start real_start_image;
+static efi_image_unload real_unload_image;
+static efi_handle_protocol real_image_handle_protocol;
+static efi_handle fake_image_handle;
+static struct efi_loaded_image_protocol *fake_loaded_image;
+static struct efi_device_path_protocol *fake_image_path;
+static efi_handle fake_image_device;
+static efi_handle fake_alternate_device;
 static uint32_t fake_locate_fail;
 static efi_locate_protocol real_locate_protocol;
+
+EFI_API static efi_status fake_image_free_pool(void *ptr) {
+    if (fake_image_mode == 5 && ptr != NULL && ptr == fake_tpm_event) {
+        fake_tpm_event = NULL;
+        return EFI_INVALID_PARAMETER;
+    }
+    if (ptr != NULL && ptr == fake_full_pool) {
+        out("K fakeimage.full_free=1\n");
+    }
+    return real_image_free_pool(ptr);
+}
 
 EFI_API static efi_status fake_locate_protocol(
     struct efi_guid *guid,
@@ -1177,6 +1203,87 @@ EFI_API static efi_status fake_locate_protocol(
         return EFI_DEVICE_ERROR;
     }
     return real_locate_protocol(guid, registration, iface);
+}
+
+EFI_API static efi_status fake_unload_image(efi_handle handle) {
+    if (fake_image_mode == 6 && handle == fake_image_handle) {
+        out("K fakeimage.unload=1\n");
+    }
+    if (handle == fake_image_handle && (fake_image_mode == 3 || fake_image_mode == 4)) {
+        return EFI_ACCESS_DENIED;
+    }
+    return real_unload_image(handle);
+}
+
+EFI_API static efi_status fake_image_protocol(
+    efi_handle handle,
+    struct efi_guid *guid,
+    void **iface
+) {
+    struct efi_guid image = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    if (fake_image_mode == 4 && handle == fake_image_handle
+     && memcmp(guid, &image, sizeof(struct efi_guid)) == 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    return real_image_handle_protocol(handle, guid, iface);
+}
+
+EFI_API static efi_status fake_load_image(
+    bool policy,
+    efi_handle parent,
+    struct efi_device_path_protocol *path,
+    void *buffer,
+    size_t size,
+    efi_handle *handle
+) {
+    if (buffer != NULL && fake_image_mode != 5) {
+        fake_full_pool = path;
+    }
+    efi_status status = real_fake_load_image(policy, parent, path, buffer, size, handle);
+    if (fake_image_mode == 6) {
+        if (status == EFI_SUCCESS && buffer != NULL) {
+            fake_image_handle = *handle;
+            out("K fakeimage.load=%x\n", fnv1a(buffer, size));
+        }
+        return status;
+    }
+    if (fake_image_mode == 5) {
+        return status;
+    }
+    if (status == EFI_SUCCESS && buffer != NULL
+     && (fake_image_mode == 3 || fake_image_mode == 4)) {
+        fake_image_handle = *handle;
+        return fake_image_mode == 3 ? EFI_SECURITY_VIOLATION : EFI_SUCCESS;
+    }
+    if (status == EFI_SUCCESS && buffer != NULL) {
+        struct efi_guid guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+        status = bs->handle_protocol(*handle, &guid, (void **)&fake_loaded_image);
+        if (status != EFI_SUCCESS || fake_loaded_image == NULL) {
+            return status;
+        }
+        fake_image_handle = *handle;
+        fake_image_path = fake_loaded_image->file_path;
+        fake_image_device = fake_image_mode == 1 ? loaded->device_handle : fake_alternate_device;
+        fake_loaded_image->device_handle = fake_image_mode == 1 ? NULL : fake_image_device;
+        out(
+            "K fakeimage.inject=%u %u\n",
+            (uint64_t)fake_image_mode, (uint64_t)(fake_image_path != NULL)
+        );
+    }
+    return status;
+}
+
+EFI_API static efi_status fake_start_image(efi_handle handle, size_t *size, uint16_t **data) {
+    if (fake_image_mode == 6 && handle == fake_image_handle) {
+        out("K fakeimage.start=1\n");
+    } else if (fake_image_mode != 5 && handle == fake_image_handle) {
+        out(
+            "K fakeimage.device=%u\n",
+            (uint64_t)(fake_loaded_image->device_handle == fake_image_device)
+        );
+        out("K fakeimage.path=%u\n", (uint64_t)(fake_loaded_image->file_path == fake_image_path));
+    }
+    return real_start_image(handle, size, data);
 }
 
 static void cmd_chain(char *arg) {
@@ -1200,6 +1307,43 @@ static void cmd_chain(char *arg) {
     }
     if (nolow) {
         release_low_memory(h);
+    }
+    if (fake_image_mode == 2) {
+        struct efi_guid fs_guid = EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID;
+        struct efi_guid dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+        void *fs = NULL;
+        void *device_path = NULL;
+        efi_status fs_status = bs->handle_protocol(loaded->device_handle, &fs_guid, &fs);
+        efi_status dp_status = bs->handle_protocol(loaded->device_handle, &dp_guid, &device_path);
+        if (fs_status == EFI_SUCCESS && dp_status == EFI_SUCCESS) {
+            fs_status = bs->install_protocol_interface(
+                &fake_alternate_device, &fs_guid, EFI_NATIVE_INTERFACE, fs
+            );
+            if (fs_status == EFI_SUCCESS) {
+                dp_status = bs->install_protocol_interface(
+                    &fake_alternate_device, &dp_guid, EFI_NATIVE_INTERFACE, device_path
+                );
+            }
+        }
+        bool ready = fs_status == EFI_SUCCESS && dp_status == EFI_SUCCESS
+                  && fake_alternate_device != NULL;
+        out("K fakeimage.fixture=%u\n", (uint64_t)ready);
+    }
+    if (fake_image_mode != 0) {
+        real_unload_image = bs->unload_image;
+        real_image_handle_protocol = bs->handle_protocol;
+        bs->unload_image = fake_unload_image;
+        bs->handle_protocol = fake_image_protocol;
+        real_fake_load_image = bs->load_image;
+        real_start_image = bs->start_image;
+        real_image_free_pool = bs->free_pool;
+        bs->free_pool = fake_image_free_pool;
+        bs->load_image = fake_load_image;
+        bs->start_image = fake_start_image;
+        bs->hdr.crc32 = 0;
+        uint32_t crc = 0;
+        bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+        bs->hdr.crc32 = crc;
     }
     if (fake_locate_fail != 0) {
         real_locate_protocol = bs->locate_protocol;
@@ -2738,6 +2882,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
         } else if (sprefix(tok, "nonvhe")) {
             cmd_nonvhe();
 #endif
+        } else if (sprefix(tok, "fakeimage:")) {
+            fake_image_mode = (uint32_t)parse_hex(tok + 10, NULL);
         } else if (sprefix(tok, "locfail:")) {
             fake_locate_fail = (uint32_t)parse_hex(tok + 8, NULL);
         } else if (sprefix(tok, "readtpm")) {
