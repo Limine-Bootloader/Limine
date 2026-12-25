@@ -66,6 +66,38 @@ def budget_per_machine(t):
     t.check(left > 90 * t.port.timeout_scale, f'budget left once a machine started: {left:.0f}s')
 
 
+RUN_ALONE = """
+import os, signal, subprocess, sys
+from harness import qemu, runner
+from harness.api import CheckDef
+from harness.env import Env
+
+def func(t):
+    exec(sys.argv[1])
+
+qemu.QMP_TIMEOUT = 5
+result = runner.run_one(Env(sys.argv[2], sys.argv[3]), CheckDef(func, ['bios'], [], 1, 'alone'), 'bios', None, False)
+print(result.status, result.detail)
+"""
+
+
+def run_alone(t, body):
+    """The status and the detail of a check that does body, Python code, with a
+    budget of 1s, run in a process of its own, as every check is."""
+    return subprocess.run([sys.executable, '-c', RUN_ALONE, body, t.env.builddir, t.workdir],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode()
+
+
+@check(ports=['bios'], tags=['suite'])
+def hung_checks_ended(t):
+    """A check past its budget is ended while it waits for a program that
+    hangs, or for a QEMU that does [intent]."""
+    for what, body in (('a program', "subprocess.run(['sleep', '300'])"),
+                       ('QEMU', "m = t.machine(); os.kill(m.proc.pid, signal.SIGSTOP); m.qmp.cmd('query-status')")):
+        out = run_alone(t, body)
+        t.check(out.startswith('ERROR') and 'check exceeded its 1s budget' in out, f'{what}: {out}')
+
+
 @check(ports=['bios', 'uefi-x86-64'], tags=['suite', 'pxe'])
 def comma_in_paths(t):
     """Machines boot from disks, firmware, and network servers whose paths hold
