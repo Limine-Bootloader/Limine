@@ -97,8 +97,10 @@ static void tpm_log_full(void) {
 
     if (!warned) {
         warned = true;
+        bool saved_quiet = quiet;
         quiet = false;
         print("WARNING: tpm: The event log is full; measurements from here on are not logged.\n");
+        quiet = saved_quiet;
     }
 }
 

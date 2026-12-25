@@ -222,7 +222,8 @@ def tpm_event_log_full(t):
     and only its event went unlogged (TCG EFI Protocol Specification Level 00
     Revision 00.13, Table 12) [spec]. Under a TCG2 protocol the EFI probe
     installs, the boot goes on unasked, with one warning however many extends
-    report it [user]."""
+    report it [user], which is all that quiet: yes leaves of the messages
+    [intent]."""
     kernel = read(kernel_file(t, 'full'))
     mod = b'measured module\n'
     kpath, mpath = 'boot():/boot/kernel.elf', 'boot():/boot/m.bin'
@@ -236,6 +237,13 @@ def tpm_event_log_full(t):
     serial = ESCAPES.sub('', m.stream('serial').text())
     t.expect_eq(serial.count(LOG_FULL_WARNING), 1, 'one warning')
     t.check(UNMEASURED_PROMPT not in serial, 'no prompt to go on unmeasured')
+    m.stop()
+    m = tcg2_boot(t, 8, 'quiet: yes\n' + config, files)
+    t.kernel_report(m)
+    serial = ESCAPES.sub('', m.stream('serial').text())
+    t.require(LOG_FULL_WARNING in serial, 'the warning')
+    after = serial[serial.index(LOG_FULL_WARNING) + len(LOG_FULL_WARNING):]
+    t.check('limine:' not in after, f'quiet: nothing after the warning: {after!r}')
     m.stop()
 
 
