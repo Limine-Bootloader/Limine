@@ -184,13 +184,11 @@ def check_subject(subject, names, errors, warnings):
 def check_ai(lines, errors):
     """No line but the subject credits, names, or links to an AI assistant,
     whether among the trailers or misplaced in the body."""
-    if any(GENERATED.search(line) for line in lines):
-        errors.append('a "Generated with" line credits an AI assistant')
     for line in lines[1:]:
-        if GENERATED.search(line):
-            continue
         trailer = TRAILER.fullmatch(line)
-        if trailer is not None and names_ai(*trailer.groups()):
+        if GENERATED.search(line):
+            errors.append('a "Generated with" line credits an AI assistant')
+        elif trailer is not None and names_ai(*trailer.groups()):
             errors.append(f'`{line}` credits an AI assistant, as no trailer may')
         elif links_ai(line):
             errors.append(f'`{line}` links to an AI assistant')
