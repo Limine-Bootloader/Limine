@@ -29,6 +29,7 @@ FOLLOW = [
     'lib/gterm: Embed the default font\n',
     'lib/mem: Bring back the assembly memory routines\n',
     'stage1/{cd,hdd,pxe}: Load stage 2 above the EBDA\n',
+    'lib/elf, protos/multiboot{1,2}: Reserve targets before staging segments\n',
     'ci: Ship 3RDPARTY.md in the binary release archives\n',
     'test: Use printf instead of the echo -e bashism\n',
     'Revert "lib/pe: Verify the image\'s hash before loading it"\n\n'
@@ -52,6 +53,8 @@ BREAK = [
     ('test(checks/secureboot): cover revoked certificates\n', 'Conventional Commit'),
     ('lib/pe!: Verify the image\'s hash before loading it\n', 'no `!`'),
     ('drivers/gop, checks: Fix the mode list\n', 'drop `checks`'),
+    ('sys/smp,sys/lapic: Enable AMD 8-bit APIC IDs\n', 'not `, `'),
+    ('stage1/{cd,hdd},stage1/pxe: Load stage 2 above the EBDA\n', 'not `, `'),
     ('checks/secureboot: Cover revoked certificates\n', 'area is `checks`'),
     ('lib/pe: verify the image\'s hash before loading it\n', 'uppercase letter'),
     ('lib/pe: Verify the image\'s hash before loading it.\n', 'period'),
