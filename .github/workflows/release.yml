@@ -139,15 +139,13 @@ jobs:
             limine-binary.zip
 
   sign_release:
-    name: Sign and upload release artifacts
+    name: Sign release artifacts
     needs:
       - validate
       - build
     runs-on: ubuntu-latest
     container: archlinux:latest
     environment: release-signing
-    permissions:
-      contents: write
 
     steps:
       - name: Install dependencies
@@ -180,6 +178,7 @@ jobs:
         run: |
           set -eu
           for f in dist/limine-*.tar.* dist/limine-binary.zip; do
+            test -s "$f"
             gpg --batch --default-key "$SIGNING_KEY_FPR" --detach-sign "$f"
           done
 
@@ -205,6 +204,40 @@ jobs:
           ```
           EOF
           sed -i "s/@SIGNING_KEY_FPR@/$SIGNING_KEY_FPR/g" rel_notes.txt
+
+      - name: List what the release needs
+        run: b2sum dist/* rel_notes.txt > b2sums.txt
+
+      # Anyone can download these, so nothing secret may be among them.
+      - name: Upload signed release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed-release-artifacts
+          if-no-files-found: error
+          path: |
+            dist
+            rel_notes.txt
+            b2sums.txt
+
+  # A job of its own, as the release action is not ours, and must not get at the
+  # signing key.
+  publish_release:
+    name: Publish release
+    needs:
+      - validate
+      - sign_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download signed release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: signed-release-artifacts
+
+      - name: Check that nothing is missing
+        run: b2sum -c b2sums.txt
 
       - name: Release
         uses: softprops/action-gh-release@v3
