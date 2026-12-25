@@ -22,6 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.validate.outputs.tag }}
       sha: ${{ steps.validate.outputs.sha }}
+      signing_secret: ${{ steps.validate.outputs.signing_secret }}
 
     steps:
       - name: Checkout code
@@ -46,6 +47,10 @@ jobs:
 
           echo "tag=$TAG_INPUT" >> "$GITHUB_OUTPUT"
           echo "sha=$TAG_SHA" >> "$GITHUB_OUTPUT"
+
+          # A login can hold a `-`, but the name of a secret cannot.
+          SIGNING_SECRET="$(printf '%s' "$GITHUB_ACTOR" | tr - _)_PRIVATE_KEY"
+          echo "signing_secret=$SIGNING_SECRET" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build release artifacts
@@ -163,7 +168,7 @@ jobs:
 
           if [ -z "$SIGNING_PRIVATE_KEY" ]; then
             echo "No signing key registered for $GITHUB_ACTOR" >&2
-            echo "Add a ${GITHUB_ACTOR}_PRIVATE_KEY secret to the release-signing environment" >&2
+            echo "Add a $SIGNING_SECRET secret to the release-signing environment" >&2
             exit 1
           fi
 
@@ -172,7 +177,8 @@ jobs:
           test -n "$SIGNING_KEY_FPR"
           echo "SIGNING_KEY_FPR=$SIGNING_KEY_FPR" >> "$GITHUB_ENV"
         env:
-          SIGNING_PRIVATE_KEY: ${{ secrets[format('{0}_PRIVATE_KEY', github.actor)] }}
+          SIGNING_SECRET: ${{ needs.validate.outputs.signing_secret }}
+          SIGNING_PRIVATE_KEY: ${{ secrets[needs.validate.outputs.signing_secret] }}
 
       - name: Sign release artifacts
         run: |
