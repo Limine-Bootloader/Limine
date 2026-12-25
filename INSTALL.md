@@ -78,8 +78,9 @@ every port the build enabled, as many at a time as `make`'s `-j` option asks
 for, as in `make check -j8`, or one at a time without it. Checks that boot a
 CD or PXE image the build was not configured to make are skipped. The UEFI
 ports boot the firmware from https://github.com/osdev0/edk2-ovmf-stable-bins,
-which `make check` downloads into the `edk2-ovmf-bins` directory unless the
-release that Limine uses is there already.
+which `make check` downloads into the `edk2-ovmf-bins` directory when it is to
+run checks on one of them, unless the release that Limine uses is there already
+or `--ovmfdir` gives other firmware.
 
 A line is printed for each check as it finishes. The results go to the
 `checks-results` directory: a directory for each check and port, with its
