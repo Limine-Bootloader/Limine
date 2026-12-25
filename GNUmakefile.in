@@ -97,7 +97,6 @@ READELF_FOR_TARGET := @READELF_FOR_TARGET@
 export READELF_FOR_TARGET
 NASM := @NASM@
 export NASM
-override CC_FOR_TARGET_IS_CLANG := @TCH_CC_FOR_TARGET_IS_CLANG@
 
 override WERROR_FLAG := @WERROR_FLAG@
 export WERROR_FLAG
@@ -263,7 +262,6 @@ check-payloads:
 	rm -f '$(call SHESCAPE,$(BUILDDIR))/checks-build/src'
 	ln -s '$(call SHESCAPE,$(SRCDIR))' '$(call SHESCAPE,$(BUILDDIR))/checks-build/src'
 	$(MAKE) -C '$(call SHESCAPE,$(BUILDDIR))/checks-build' -f src/checks/payloads/payloads.mk \
-		CC_IS_CLANG='$(CC_FOR_TARGET_IS_CLANG)' \
 		ENABLED_PORTS='$(strip $(if $(BUILD_BIOS),bios) $(if $(BUILD_UEFI_IA32),uefi-ia32) \
 			$(if $(BUILD_UEFI_X86_64),uefi-x86-64) $(if $(BUILD_UEFI_AARCH64),uefi-aarch64) \
 			$(if $(BUILD_UEFI_RISCV64),uefi-riscv64) $(if $(BUILD_UEFI_LOONGARCH64),uefi-loongarch64))'
