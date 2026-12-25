@@ -67,10 +67,6 @@ AS_IF([test "x$FIND_FOUND" != "xyes"],
 AC_ARG_VAR([STRIP], [strip command])
 TCH_GET_PROG([STRIP], [strip], [tool])
 
-AC_ARG_VAR([PYTHON3], [Python 3 command make check runs the checks with])
-TCH_GET_PROG([PYTHON3], [python3], [], [no-err])
-: "${PYTHON3:=python3}"
-
 AC_CHECK_HEADERS([stdio.h stdlib.h stdint.h stddef.h stdbool.h stdarg.h string.h errno.h inttypes.h limits.h time.h],
     [], [AC_MSG_ERROR([required header not found])])
 
@@ -191,6 +187,8 @@ AS_IF([test "x$BUILD_UEFI_CD" != "xno"], [
 ])
 AC_SUBST([BUILD_UEFI_CD])
 
+LIMINE_ENABLE([tests], [TESTS], [enable make check and make lint, which --enable-all leaves out], ["no"])
+AC_SUBST([BUILD_TESTS])
 
 BORROWED_CFLAGS=""
 for cflag in $CFLAGS; do
@@ -221,6 +219,10 @@ AS_IF([test "x$NEED_NASM" = "xyes"], [
 # The oldest versions that the build and its dependencies work with.
 TCH_COMPILER_VERSION([Limine], [5])
 LIMINE_PORTS_FLAGS
+
+AC_ARG_VAR([PYTHON3], [Python 3 command for make check and make lint])
+AS_IF([test "x$BUILD_TESTS" = "xyes"], [LIMINE_TESTS])
+: "${PYTHON3:=python3}"
 
 LIMINE_COPYRIGHT=$($GREP Copyright "$SRCDIR/COPYING")
 AC_SUBST([LIMINE_COPYRIGHT])

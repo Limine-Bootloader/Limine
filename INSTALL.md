@@ -48,18 +48,29 @@ terminal or over SSH, and they need no root privileges.
 
 ### Check prerequisites
 
-Besides what building Limine needs, the checks need:
-- `python3`, or the command `PYTHON3` names when given to `configure` or
-  `make check`;
-- QEMU 9.2 or later, though before 10.0 the TPM checks skip loongarch64:
-  `qemu-system-x86_64` for the BIOS, IA-32 UEFI, and x86-64 UEFI ports, and
-  `qemu-system-aarch64`, `qemu-system-riscv64`, and `qemu-system-loongarch64`
-  for the other UEFI ports;
-- `mtools` and `xorriso`, which make the disk and CD images;
-- `swtpm`, for the TPM checks; `openssl`, for the Secure Boot keys and
-  signatures; and `b3sum`, for the BLAKE3 hash checks;
-- `curl`, `gunzip`, and `tar`, to download and unpack the UEFI firmware;
-- `ps`, to find the `-j` option `make check` was run with;
+The checks need a tree configured with `--enable-tests`, which `--enable-all`
+does not turn on. Besides what building Limine needs, `configure` then looks
+for what every run of the checks needs, and stops where it is missing:
+- Python 3.8 or later, as `python3`, or the command that `PYTHON3` names when
+  given to `configure`;
+- `mtools`, which makes the disk images;
+- QEMU 9.2 or later, for the ports that are enabled: `qemu-system-x86_64` for
+  the BIOS, IA-32 UEFI, and x86-64 UEFI ports, and `qemu-system-aarch64`,
+  `qemu-system-riscv64`, and `qemu-system-loongarch64` for the other UEFI
+  ports. Before 10.0, the TPM checks skip loongarch64.
+
+The checks that need one of these are skipped where it is missing:
+- `xorriso`, which makes the CD images;
+- `swtpm`, for the TPM checks;
+- `openssl`, for the Secure Boot keys and signatures;
+- `b3sum`, for the BLAKE3 hash checks;
+- `git`, for the checks of the scripts that check commits and code style.
+
+`make check` also runs:
+- `curl`, `gunzip`, and `tar`, to download and unpack the UEFI firmware, unless
+  `--ovmfdir` gives it;
+- `ps`, to find the `-j` option it was run with, where GNU make is older than
+  4.2;
 - for coverage reports, `clang`, `llvm-objdump`, `llvm-symbolizer`,
   `llvm-profdata`, and `llvm-cov`.
 

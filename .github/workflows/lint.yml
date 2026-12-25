@@ -27,7 +27,7 @@ jobs:
       - name: Bootstrap and configure
         run: |
           git config --global --add safe.directory "$(pwd -P)"
-          ./bootstrap && ./configure
+          ./bootstrap && ./configure --enable-tests
 
       # A pull request is linted from where it leaves its base, and a push from
       # what the branch held, or where it held nothing that is still there, from
