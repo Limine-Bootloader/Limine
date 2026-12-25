@@ -52,7 +52,7 @@ jobs:
 
     steps:
       - name: Install dependencies
-        run: pacman --noconfirm -Syu && pacman --needed --noconfirm -S base-devel git autoconf automake nasm curl mtools llvm clang lld python b3sum libisoburn sbsigntools swtpm qemu-system-x86 qemu-system-x86-firmware qemu-system-aarch64 qemu-system-riscv qemu-system-riscv-firmware qemu-system-loongarch64
+        run: pacman --noconfirm -Syu && pacman --needed --noconfirm -S base-devel git autoconf automake nasm curl mtools llvm clang lld python b3sum libisoburn swtpm qemu-system-x86 qemu-system-x86-firmware qemu-system-aarch64 qemu-system-riscv qemu-system-riscv-firmware qemu-system-loongarch64
 
       - name: Checkout code
         uses: actions/checkout@v7
