@@ -196,9 +196,7 @@ AC_DEFUN([LIMINE_TESTS], [
         [AC_MSG_RESULT([no])
          AC_MSG_ERROR([$PYTHON is not Python 3.8 or later, which make check needs, set PYTHON to one])])
     AS_IF([test -n "$BUILD_BIOS" || test "x$BUILD_ANY_UEFI" = "xyes"], [
-        AC_CHECK_PROG([MFORMAT_FOUND], [mformat], [yes])
-        AS_IF([test "x$MFORMAT_FOUND" != "xyes"],
-            [AC_MSG_ERROR([mformat not found, install mtools for make check])])
+        LIMINE_MTOOLS([AC_MSG_ERROR([mtools 4.0.18 or later not found, install it for make check])])
     ])
     limine_tests_x86="$BUILD_BIOS$BUILD_UEFI_IA32$BUILD_UEFI_X86_64"
     AS_IF([test -n "$limine_tests_x86"], [LIMINE_TESTS_QEMU([x86_64])])
