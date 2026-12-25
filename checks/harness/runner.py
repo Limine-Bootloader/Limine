@@ -51,7 +51,7 @@ def fetch_firmware(env):
 
 
 def build_payloads(env, jobs):
-    res = make(env, f'-j{jobs}', 'check-payloads', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    res = make(env, f'-j{jobs or ""}', 'check-payloads', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if res.returncode != 0:
         sys.stdout.write(res.stdout.decode(errors='replace'))
         raise SystemExit('building the check payloads failed')
@@ -165,7 +165,8 @@ def main(argv=None):
     ap.add_argument('-p', '--port', action='append', default=[], choices=PORTS, metavar='PORT',
                     help=f'only these ports ({", ".join(PORTS)})')
     ap.add_argument('-t', '--tag', action='append', default=[], help='only checks with this tag')
-    ap.add_argument('-j', '--jobs', type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)))
+    ap.add_argument('-j', '--jobs', type=int, nargs='?', default=1,
+                    help='how many checks to run at a time, all if no number is given (default: 1)')
     ap.add_argument('--builddir', help='Limine build directory (default: the source tree)')
     ap.add_argument('--outdir', help='where results go (default: <builddir>/checks-results)')
     ap.add_argument('--ovmfdir', help='directory with the UEFI firmware images')
@@ -175,6 +176,8 @@ def main(argv=None):
     ap.add_argument('--coverage', action='store_true',
                     help='record executed Limine code and report line coverage')
     args = ap.parse_args(argv)
+    if args.jobs is not None and args.jobs < 1:
+        ap.error('-j takes a positive number')
 
     env = Env(args.builddir, args.outdir, args.ovmfdir)
     try:
@@ -204,7 +207,7 @@ def main(argv=None):
         fetch_firmware(env)
     if not args.no_build:
         print('Building the programs the checks boot', flush=True)
-        build_payloads(env, args.jobs * 2)
+        build_payloads(env, args.jobs)
 
     coverage = None
     if args.coverage:
@@ -230,9 +233,10 @@ def main(argv=None):
     # Details line up with the check's name, after its count, status and time.
     indent = ' ' * len(f'[{total}/{total}] {"PASS":5} {0:6.1f}s  ')
     used = {p for _, p in selected}
+    jobs = args.jobs or total
     print(f'Running {total} check runs on {", ".join(p for p in PORTS if p in used)}, '
-          f'{args.jobs} at a time\n', flush=True)
-    with ProcessPoolExecutor(max_workers=args.jobs, mp_context=multiprocessing.get_context('forkserver')) as pool:
+          f'{jobs} at a time\n', flush=True)
+    with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context('forkserver')) as pool:
         futures = [pool.submit(run_one, env, c, p, coverage, args.keep) for c, p in selected]
         for done, future in enumerate(as_completed(futures), 1):
             r = future.result()
