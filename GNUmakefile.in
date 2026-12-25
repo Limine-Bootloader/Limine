@@ -60,6 +60,7 @@ ifneq ($(BUILD_TESTS),yes)
     endif
 endif
 
+override INSTALL_SH := '$(call SHESCAPE,$(SRCDIR))/build-aux/install-sh'
 INSTALL := @INSTALL@
 INSTALL_PROGRAM := @INSTALL_PROGRAM@
 INSTALL_DATA := @INSTALL_DATA@
