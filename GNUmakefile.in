@@ -41,6 +41,8 @@ override COMMA := ,
 override MKESCAPE = $(subst $(TAB),\$(TAB),$(subst $(SPACE),\ ,$(1)))
 override SHESCAPE = $(subst ','\'',$(1))
 override NASMESCAPE = $(subst ','"'$(COMMA) \"'\"$(COMMA) '"',$(1))
+# Two question marks in a C string can start a trigraph.
+override CESCAPE = $(subst ?,\?,$(subst ",\",$(subst \,\\,$(1))))
 
 override BUILD_BIOS := @BUILD_BIOS@
 override BUILD_UEFI_X86_64 := @BUILD_UEFI_X86_64@
@@ -240,12 +242,13 @@ ifneq ($(BUILD_BIOS),limine-bios)
 override LIMINE_NO_BIOS := -DLIMINE_NO_BIOS
 endif
 
+# host.mk passes CPPFLAGS to a shell again, so quote the data directory twice.
 $(call MKESCAPE,$(BINDIR))/limine: $(call MKESCAPE,$(BUILDDIR))/GNUmakefile $(call MKESCAPE,$(BINDIR))/Makefile $(call MKESCAPE,$(SRCDIR))/host/limine.c $(if $(filter $(BUILD_BIOS),limine-bios),$(call MKESCAPE,$(BINDIR))/limine-bios-hdd.h) $(addprefix $(call MKESCAPE,$(BUILDDIR))/host-build/,CC CFLAGS CPPFLAGS LDFLAGS LIBS)
 	$(SED) 's/%VERSION%/@PACKAGE_VERSION@/g;s/%COPYRIGHT%/@LIMINE_COPYRIGHT@/g' <'$(call SHESCAPE,$(SRCDIR))/host/limine.c' >'$(call SHESCAPE,$(BINDIR))/limine.c'
 	$(MAKE) -C '$(call SHESCAPE,$(BINDIR))' limine \
 		CC="$(CC)" \
 		CFLAGS="$(CFLAGS) -Wall -Wextra $(WERROR_FLAG)" \
-		CPPFLAGS='$(CPPFLAGS) $(LIMINE_NO_BIOS) -DLIMINE_DATADIR=\"$(call SHESCAPE,$(call MKESCAPE,$(datarootdir)))/limine\"' \
+		CPPFLAGS='$(CPPFLAGS) $(LIMINE_NO_BIOS) $(call SHESCAPE,-DLIMINE_DATADIR='"$(call SHESCAPE,$(call CESCAPE,$(datarootdir)))/limine"')' \
 		LDFLAGS="$(LDFLAGS)" \
 		LIBS="$(LIBS)"
 
