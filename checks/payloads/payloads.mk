@@ -201,25 +201,23 @@ efi-probes: $(EFI_PROBES)
 
 # Linux stand-ins: an Image for each non-x86 architecture. The arm64 one comes
 # in two flavours of the header's physical placement flag, the riscv64 one
-# also with a header version Limine refuses.
-override LINUX_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
-    -fno-stack-check -fno-lto -fno-exceptions -fPIE -fvisibility=hidden -nostdinc \
-    -isystem src/freestanding-c-hdrs/include
-override LINUX_CFLAGS_aarch64 := $(CFLAGS_aarch64) -mstrict-align -mgeneral-regs-only
-override LINUX_CFLAGS_riscv64 := $(CFLAGS_riscv64)
-override LINUX_CFLAGS_loongarch64 := $(CFLAGS_loongarch64)
+# also with a header version Limine refuses. They run wherever they are loaded,
+# with the MMU off, so that nothing in them may need relocating, and on AArch64,
+# where memory is then Device memory, no access may be unaligned.
+override LINUX_CFLAGS := -fPIE -fvisibility=hidden $(CPPFLAGS)
+override LINUX_CFLAGS_aarch64 := -mstrict-align
 
 override define linux_stub
 linux/$(1)/$(2)/stub.o: $(PAYLOADS)/linux/stub.c $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(LINUX_CFLAGS) $$(LINUX_CFLAGS_$(1)) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(CFLAGS_$(1)) $$(LINUX_CFLAGS_$(1)) $$(LINUX_CFLAGS) -c $$< -o $$@
 
 linux/$(1)/$(2)/head.o: $(PAYLOADS)/linux/head_$(1).S $(PAYLOADS)/payloads.mk
 	$$(MKDIR_P) $$(@D)
-	$$(CC_FOR_TARGET) $$(LINUX_CFLAGS) $$(LINUX_CFLAGS_$(1)) $(3) -c $$< -o $$@
+	$$(CC_FOR_TARGET) $$(CFLAGS_$(1)) $$(LINUX_CFLAGS_$(1)) $$(LINUX_CFLAGS) $(3) -c $$< -o $$@
 
 linux/$(1)/$(2)/Image.elf: linux/$(1)/$(2)/head.o linux/$(1)/$(2)/stub.o $(PAYLOADS)/linux/stub.ld
-	$$(LD_FOR_TARGET) $$(LDFLAGS_$(1)) -nostdlib -static -z max-page-size=0x1000 --defsym=LOAD_OFFSET=0x200000 \
+	$$(LD_FOR_TARGET) $$(LDFLAGS_$(1)) -static --defsym=LOAD_OFFSET=0x200000 \
 		-T $(PAYLOADS)/linux/stub.ld linux/$(1)/$(2)/head.o linux/$(1)/$(2)/stub.o -o $$@
 
 linux/$(1)/$(2)/Image: linux/$(1)/$(2)/Image.elf
@@ -240,18 +238,16 @@ ifneq ($(filter loongarch64,$(LIMINE_ARCHS)),)
 $(eval $(call linux_stub,loongarch64,default,))
 endif
 
-
 # The x86 bzImage stand-in: position independent 32-bit and 64-bit builds
-# behind the real-mode header.
-override X86_STUB_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector \
-    -fno-stack-check -fno-lto -fno-exceptions -mgeneral-regs-only -nostdinc \
-    -isystem src/freestanding-c-hdrs/include
+# behind the real-mode header, with nothing to relocate them.
+override X86_STUB_CFLAGS := -fPIE $(CPPFLAGS)
+override X86_STUB_LDFLAGS := -pie -z text --defsym=PART_BASE=0
 
 linux/x86/part_a.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry32.asm $(PAYLOADS)/linux/x86_part.ld
 	$(MKDIR_P) $(@D)
-	$(CC_FOR_TARGET) $(X86_STUB_CFLAGS) $(call target,i686) -m32 -march=i686 -fPIE -c $< -o $(@D)/stub32.o
+	$(CC_FOR_TARGET) $(TEST_I686_CFLAGS) $(X86_STUB_CFLAGS) -c $< -o $(@D)/stub32.o
 	$(NASM) -f elf32 -Wall -w-reloc -Werror $(PAYLOADS)/linux/x86_entry32.asm -o $(@D)/entry32.o
-	$(LD_FOR_TARGET) -m elf_i386 -nostdlib -pie -z text --no-dynamic-linker --defsym=PART_BASE=0 \
+	$(LD_FOR_TARGET) $(TEST_I686_LDFLAGS) $(X86_STUB_LDFLAGS) \
 		-T $(PAYLOADS)/linux/x86_part.ld $(@D)/entry32.o $(@D)/stub32.o -o $(@D)/part_a.elf
 	@if $(READELF_FOR_TARGET) -r $(@D)/part_a.elf | $(GREP) -q R_386; then \
 		echo 'the 32-bit stub part needs relocating' >&2; exit 1; fi
@@ -259,9 +255,9 @@ linux/x86/part_a.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry32
 
 linux/x86/part_b.bin: $(PAYLOADS)/linux/x86_stub.c $(PAYLOADS)/linux/x86_entry64.asm $(PAYLOADS)/linux/x86_part.ld
 	$(MKDIR_P) $(@D)
-	$(CC_FOR_TARGET) $(X86_STUB_CFLAGS) $(call target,x86_64) -m64 -march=x86-64 -mno-red-zone -fPIE -c $< -o $(@D)/stub64.o
+	$(CC_FOR_TARGET) $(TEST_X86_64_CFLAGS) $(X86_STUB_CFLAGS) -c $< -o $(@D)/stub64.o
 	$(NASM) -f elf64 -Wall -w-reloc -Werror $(PAYLOADS)/linux/x86_entry64.asm -o $(@D)/entry64.o
-	$(LD_FOR_TARGET) -m elf_x86_64 -nostdlib -pie -z text --no-dynamic-linker --defsym=PART_BASE=0 \
+	$(LD_FOR_TARGET) $(TEST_X86_64_LDFLAGS) $(X86_STUB_LDFLAGS) \
 		-T $(PAYLOADS)/linux/x86_part.ld $(@D)/entry64.o $(@D)/stub64.o -o $(@D)/part_b.elf
 	@if $(READELF_FOR_TARGET) -r $(@D)/part_b.elf | $(GREP) -q R_X86_64; then \
 		echo 'the 64-bit stub part needs relocating' >&2; exit 1; fi

@@ -18,5 +18,6 @@ SECTIONS
         *(.eh_frame*)
         *(.note .note.*)
         *(.comment)
+        *(.interp)
     }
 }
