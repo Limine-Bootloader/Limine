@@ -36,11 +36,9 @@ override SRCDIR := @SRCDIR@
 
 override SPACE := $(subst ,, )
 override TAB := $(subst ,,	)
-override COMMA := ,
 
 override MKESCAPE = $(subst $(TAB),\$(TAB),$(subst $(SPACE),\ ,$(1)))
 override SHESCAPE = $(subst ','\'',$(1))
-override NASMESCAPE = $(subst ','"'$(COMMA) \"'\"$(COMMA) '"',$(1))
 # Two question marks in a C string can start a trigraph.
 override CESCAPE = $(subst ?,\?,$(subst ",\",$(subst \,\\,$(1))))
 
@@ -402,16 +400,18 @@ uninstall:
 	rm -f '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine/BOOTIA32.EFI'
 	rmdir '$(call SHESCAPE,$(DESTDIR)$(datarootdir))/limine' 2>/dev/null || :
 
+# nasm before 2.15 takes only ASCII paths in an incbin, and before 2.16 it can
+# crash on an -o path with two blanks in a row, so run it in BUILDDIR.
 $(call MKESCAPE,$(BUILDDIR))/stage1.stamp: $(STAGE1_FILES) $(call MKESCAPE,$(BUILDDIR))/common-bios/stage2.bin.limlz
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/decompressor-build'
-	cd '$(call SHESCAPE,$(SRCDIR))/stage1' && $(NASM) decompressor.asm -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o '$(call SHESCAPE,$(BUILDDIR))/decompressor-build/decompressor.bin'
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/decompressor.asm' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o decompressor-build/decompressor.bin
 	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cd '$(call SHESCAPE,$(SRCDIR))/stage1/hdd' && $(NASM) bootsect.asm -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -DBUILDDIR="'"'$(call NASMESCAPE,$(BUILDDIR))'"'" -o '$(call SHESCAPE,$(BINDIR))/limine-bios-hdd.bin'
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/hdd/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-hdd.bin
 ifneq ($(BUILD_BIOS_CD),no)
-	cd '$(call SHESCAPE,$(SRCDIR))/stage1/cd'  && $(NASM) bootsect.asm -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -DBUILDDIR="'"'$(call NASMESCAPE,$(BUILDDIR))'"'" -o '$(call SHESCAPE,$(BINDIR))/limine-bios-cd.bin'
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/cd/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-cd.bin
 endif
 ifneq ($(BUILD_BIOS_PXE),no)
-	cd '$(call SHESCAPE,$(SRCDIR))/stage1/pxe' && $(NASM) bootsect.asm -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -DBUILDDIR="'"'$(call NASMESCAPE,$(BUILDDIR))'"'" -o '$(call SHESCAPE,$(BINDIR))/limine-bios-pxe.bin'
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/pxe/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-pxe.bin
 endif
 	cp '$(call SHESCAPE,$(BUILDDIR))/common-bios/limine-bios.sys' '$(call SHESCAPE,$(BINDIR))/'
 	touch '$(call SHESCAPE,$@)'

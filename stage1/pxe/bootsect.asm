@@ -44,17 +44,15 @@ start:
 
 ; Includes
 
-%include '../gdt.asm'
+%include 'stage1/gdt.asm'
 
 ; ********************* Stage 2 *********************
 
 decompressor:
-%strcat DECOMPRESSOR_PATH BUILDDIR, '/decompressor-build/decompressor.bin'
-incbin DECOMPRESSOR_PATH
+incbin 'decompressor-build/decompressor.bin'
 
 align 16
 stage2:
-%strcat STAGE2_PATH BUILDDIR, '/common-bios/stage2.bin.limlz'
-incbin STAGE2_PATH
+incbin 'common-bios/stage2.bin.limlz'
 .size: equ $ - stage2
 .fullsize: equ $ - decompressor
