@@ -196,21 +196,23 @@ limine:
 clean: check-clean tools-clean limine-bios-clean limine-uefi-ia32-clean limine-uefi-x86-64-clean limine-uefi-aarch64-clean limine-uefi-riscv64-clean limine-uefi-loongarch64-clean
 	rm -rf '$(call SHESCAPE,$(BINDIR))' '$(call SHESCAPE,$(BUILDDIR))/host-build' '$(call SHESCAPE,$(BUILDDIR))/stage1.stamp'
 
-# The job count among make arguments, given as a quoted shell word: options
-# end at " -- ", and the first word of MAKEFLAGS may lack its dash.
-override JOBS_IN = $(shell printf ' %s\n' $(1) | $(SED) -n -e 's/ -- .*//' -e 's/^ *j/ -j/' -e 's/.* --jobs[= ]\{1,\}\([0-9][0-9]*\).*/\1/p' -e 's/.* -j *\([0-9][0-9]*\).*/\1/p')
+# The job count among make arguments, given as a quoted shell word, or 0 for a
+# -j without one: options end at " -- ", and the first word of MAKEFLAGS may
+# lack its dash.
+override JOBS_IN = $(shell printf ' %s \n' $(1) | $(SED) -n -e 's/ -- .*/ /' -e 's/^ *j/ -j/' -e 's/ --jobs\([= ]\)/ -j\1/g' -e 's/.* -j[= ]*\([0-9][0-9]*\).*/\1/p' -e 's/.* -j .*/0/p')
 
 # The job count make was given. GNU make 4.2 and later keep it in MAKEFLAGS
 # however it was passed; older ones leave it on their command line, or in the
 # MAKEFLAGS of the environment they started with, which $(shell) still sees.
 override PARALLELISM = $(or $(call JOBS_IN,'$(call SHESCAPE,$(MAKEFLAGS))'),$(call JOBS_IN,"`ps -o args= -p $$PPID`"),$(call JOBS_IN,"$$MAKEFLAGS"),1)
 
-# The QEMU checks, running as many at a time as make has jobs, with Python
-# kept from caching bytecode beside their sources.
+# The QEMU checks, running as many at a time as make has jobs, or as many as
+# checks/run-checks sees fit for a -j without a number, with Python kept from
+# caching bytecode beside their sources.
 # CHECKFLAGS passes options to checks/run-checks, such as "-p bios -t menu".
 .PHONY: check
 check: all
-	PYTHONDONTWRITEBYTECODE=1 MAKE='$(call SHESCAPE,$(MAKE_COMMAND))' $(PYTHON3) '$(call SHESCAPE,$(SRCDIR))/checks/run-checks' --builddir '$(call SHESCAPE,$(BUILDDIR))' -j $(PARALLELISM) $(CHECKFLAGS)
+	PYTHONDONTWRITEBYTECODE=1 MAKE='$(call SHESCAPE,$(MAKE_COMMAND))' $(PYTHON3) '$(call SHESCAPE,$(SRCDIR))/checks/run-checks' --builddir '$(call SHESCAPE,$(BUILDDIR))' $(filter-out -j0,-j$(PARALLELISM)) $(CHECKFLAGS)
 
 # The programs the checks boot, built for the ports the build enabled with the
 # toolchain that builds Limine. checks/run-checks makes them first.
