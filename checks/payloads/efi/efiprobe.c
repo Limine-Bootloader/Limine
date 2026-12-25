@@ -1053,11 +1053,17 @@ static void cmd_pointers(char *arg) {
     out("B POINTERS-READY\n");
     for (uint64_t ms = 0; ms < seconds * 1000; ms += 10) {
         for (size_t i = 0; i < n; i++) {
-            struct efi_simple_pointer_state st;
-            if (p[i]->get_state(p[i], &st) == EFI_SUCCESS) {
-                out("K pointer.%u=%x %x %x %u %u\n", (uint64_t)i, (uint64_t)(int64_t)st.relative_movement_x,
-                    (uint64_t)(int64_t)st.relative_movement_y, (uint64_t)(int64_t)st.relative_movement_z,
-                    (uint64_t)st.left_button, (uint64_t)st.right_button);
+            struct efi_simple_pointer_state state;
+            if (p[i]->get_state(p[i], &state) == EFI_SUCCESS) {
+                out(
+                    "K pointer.%u=%x %x %x %u %u\n",
+                    (uint64_t)i,
+                    (uint64_t)(int64_t)state.relative_movement_x,
+                    (uint64_t)(int64_t)state.relative_movement_y,
+                    (uint64_t)(int64_t)state.relative_movement_z,
+                    (uint64_t)state.left_button,
+                    (uint64_t)state.right_button
+                );
             }
         }
         bs->stall(10000);
@@ -1404,9 +1410,9 @@ static void cmd_fakeiommu(char *arg) {
         memcpy(r + 0x90, &iqa, 8);
     } else {
         uint64_t control = (1 << 0) | (1 << 2) | (1 << 12);
-        uint64_t status = (1 << 3) | (1 << 4);
+        uint64_t unit_status = (1 << 3) | (1 << 4);
         memcpy(r + 0x18, &control, 8);
-        memcpy(r + 0x2020, &status, 8);
+        memcpy(r + 0x2020, &unit_status, 8);
     }
     // The base address field of the unit's structure, the first of the table.
     memcpy(table + 48 + 8, &regs, 8);
