@@ -6,6 +6,7 @@ from harness import screen as screen_mod
 from harness import vt as vt_mod
 from harness.api import SETTLE_INTERVAL, payload_arch
 from harness.media import HostFile, Tree
+from harness.ports import qemu_takes
 from harness.report import fnv1a, unescape
 
 FIRMWARE_TYPE = {'bios': 0, 'uefi-ia32': 1}
@@ -201,6 +202,11 @@ def entry_selected(scr, name):
 SENTINEL = 'Sentinel'
 # Digit keys boot the menu's first 9 entries.
 MENU_DIGITS = 9
+
+
+def skip_without_trace_log(t):
+    if not qemu_takes(t.port.qemu, '-trace', 'file=/dev/null'):
+        t.skip('QEMU was built without its log trace backend')
 
 
 def menu_config(entries):
