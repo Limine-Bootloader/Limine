@@ -210,7 +210,7 @@ override CHANGED_VARSFILES := $(foreach f,$(VARSFILES),$(shell printf '%s\n' '$(
 FORCE:
 $(addprefix $(call MKESCAPE,$(BUILDDIR))/,$(CHANGED_VARSFILES)): FORCE
 $(addprefix $(call MKESCAPE,$(BUILDDIR))/,$(VARSFILES)):
-	@$(MKDIR_P) "$$(dirname '$(call SHESCAPE,$@)')"
+	@$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/$(dir $(subst $(BUILDDIR)/,,$@))'
 	@printf '%s\n' '$(call SHESCAPE,$($(notdir $(subst $(BUILDDIR)/,,$@))))' >'$(call SHESCAPE,$@)'
 
 override LIMINE_NO_BIOS :=
