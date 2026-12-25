@@ -8,14 +8,13 @@ AC_CONFIG_MACRO_DIRS([m4 autoconf-toolchain-helper])
 SRCDIR="$(cd "$srcdir" && pwd -P)"
 BUILDDIR="$(pwd -P)"
 
-# '&' otherwise yields an empty GNUmakefile with configure still exiting 0, and
-# '=' makes make recurse without bound. '*' and '?' work from make 3.82
-# onwards, but macOS still ships 3.81.
+# make or config.status misreads each of these. '*', '?', and '[' are patterns,
+# which can match another directory. A tab hides changes to headers.
 AC_MSG_CHECKING([whether the source and build directory paths are usable])
 TCH_PATH_CHARACTER([the source directory path], ["$SRCDIR"],
-    ['"' "'" ':' '`' '#' '$' '&' ';' '|' '=' newline], [move the source tree])
+    ['"' "'" '`' '\' '#' '$' '&' ':' ';' '|' '=' '*' '?' '@<:@' newline], [move the source tree])
 TCH_PATH_CHARACTER([the build directory path], ["$BUILDDIR"],
-    ["'" '%' ':' '#' '$' '&' ';' '|' '=' '*' '?' newline], [use a different build directory])
+    ["'" '\' '#' '$' '&' ':' ';' '|' '=' '%' '*' '?' '@<:@' tab newline], [use a different build directory])
 AC_MSG_RESULT([yes])
 
 # These may refer to each other. make would misread any other '$', a '#', or a
