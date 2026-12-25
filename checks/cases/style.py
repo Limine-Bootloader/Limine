@@ -46,6 +46,7 @@ FOLLOW = {
                        'int fp;\n',
     'common/frames.asm_riscv64': '        mv      s0, zero // Not fp.\n',
     'common/frames.asm_aarch64': '        mov     fp, xzr\n',
+    'checks/frames_aarch64.S': '    mov fp, xzr\n',
     'common/returns.asm_x86_64': 'bits 64\n'
                                  '    o64 retf ; Not retfq.\n'
                                  '    iretq\n'
@@ -94,6 +95,8 @@ BREAK = {
                     'test/test.h: the include guard is not `#ifndef TEST_H`'),
     'common/frame.asm_uefi_riscv64': ('        mv      fp, zero\n',
                                       'common/frame.asm_uefi_riscv64:1: `fp`'),
+    'checks/frame_riscv64.S': ('_start:\n    mv fp, zero // Clears s0.\n',
+                               'checks/frame_riscv64.S:2: `fp`'),
     'common/frame.c': ('#if defined(__x86_64__)\n#elif defined(__riscv)\n'
                        '#if 1\n#endif\n'
                        'void frame(void) {\n    asm volatile ("mv fp, zero");\n}\n#endif\n',

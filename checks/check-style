@@ -27,7 +27,7 @@ COMMENT_OR_LITERAL = re.compile(
     r'//[^\n]*|/\*.*?(\*/|\Z)|"(\\.|[^"\\\n])*"?|\'(\\.|[^\'\\\n])*\'?', re.S)
 DEFINED_SPACE = re.compile(r'\bdefined\s+\(')
 ENUM = re.compile(r'\benum\b')
-RISCV_ASSEMBLY = re.compile(r'.*\.asm_(uefi_)?riscv64')
+RISCV_ASSEMBLY = re.compile(r'.*(\.asm_(uefi_)?riscv64|riscv64\.S)')
 RISCV_FP = re.compile(r'(?<![\w$.%])fp\b')
 CONDITIONAL = re.compile(r'\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)')
 NASM = re.compile(r'.*\.asm(_(bios_|uefi_)?(ia32|x86_64|x86))?')
