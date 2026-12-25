@@ -75,8 +75,9 @@ make check    # (or gmake where applicable)
 
 This builds Limine and the programs the checks boot, and runs every check on
 every port the build enabled, as many at a time as `make`'s `-j` option asks
-for, as in `make check -j8`, or one at a time without it. Checks that boot a
-CD or PXE image the build was not configured to make are skipped. The UEFI
+for, as in `make check -j8`, or one at a time without it. A `-j` that gives no
+number has half as many run as there are processors, up to 8. Checks that boot
+a CD or PXE image the build was not configured to make are skipped. The UEFI
 ports boot the firmware from https://github.com/osdev0/edk2-ovmf-stable-bins,
 which `make check` downloads into the `edk2-ovmf-bins` directory when it is to
 run checks on one of them, unless the release that Limine uses is there already
