@@ -214,7 +214,8 @@ static void check_state(const char *who, uint64_t *st, int base_rev, bool is_bsp
 static void check_pstate_extras(int base_rev) {
     // Read where implemented; reading an absent one would fault.
     uint64_t mmfr1 = READ_SYSREG(id_aa64mmfr1_el1);
-    uint64_t mmfr2 = READ_SYSREG(id_aa64mmfr2_el1);
+    // ID_AA64MMFR2_EL1, which GNU as 2.29 only knows for later architectures.
+    uint64_t mmfr2 = READ_SYSREG(s3_0_c0_c7_2);
     uint64_t pfr0 = READ_SYSREG(id_aa64pfr0_el1);
     uint64_t pfr1 = READ_SYSREG(id_aa64pfr1_el1);
     if ((mmfr1 >> 20) & 0xf) {
