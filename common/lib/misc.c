@@ -265,7 +265,7 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
     size_t size = 0;
     void *dtb = NULL;
 
-    {
+    if (!misc_firmware_secure_boot || config_authenticated) {
         char *dtb_path = NULL;
         bool soft_panic = false;
         if (config != NULL) {

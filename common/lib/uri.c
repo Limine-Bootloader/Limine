@@ -835,6 +835,11 @@ struct file_handle *uri_open_optional(char *uri, uint32_t type, bool allow_high_
     , void (*memcpy_from_64)(void *dst, uint64_t src, size_t count)
 #endif
 ) {
+#if defined(UEFI)
+    if (misc_firmware_secure_boot && !config_authenticated) {
+        return NULL;
+    }
+#endif
     optional_resource = true;
     struct file_handle *ret = uri_open(uri, type, allow_high_mem
 #if defined(__i386__)

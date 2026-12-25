@@ -122,6 +122,17 @@ def authenticated_setup_mode_legacy(t):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_entry_ignores_global_dtb(t):
+    """global_dtb and dtb_path do not block generic protocol: efi entries under Secure Boot."""
+    config = ('timeout: 0\nglobal_dtb: boot():/missing-global.dtb\n'
+              + entry('EFI', protocol='efi', path='boot():/kernel.efi',
+                      cmdline='name:efidtb info', extra='dtb_path: boot():/missing-entry.dtb'))
+    m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=False)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'efidtb', 'protocol: efi ignores global_dtb and dtb_path')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_secure_boot_disabled(t):
     config = 'timeout: 0\n' + entry('Native', path='boot():/native.elf', cmdline='native')
     m = authenticated_boot(t, config, {'/native.elf': HostFile(kernel_file(t, 'full'))},
@@ -149,6 +160,22 @@ def authenticated_enrolled_config(t):
     m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, enrolled=True, tpm=False)
     report = probe_report(t, m, timeout=120)
     t.expect_eq(report['name'], 'enrolled', 'enrolled config verified and booted cleanly')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_optional_resource_unauthenticated_config(t):
+    from harness import images
+    from harness.screen import Font, builtin_font
+    bg = images.bmp(8, 8, [0xff0000] * 64)
+    font = bytes(b ^ 0xff for b in builtin_font())
+    config = (f'timeout: no\nwallpaper: boot():/bg.bmp#{b2(bg)}\n'
+              f'term_font: boot():/font.bin#{b2(font)}\n'
+              + entry('Linux', protocol='linux', path='boot():/missing'))
+    m = authenticated_boot(t, config, {'/bg.bmp': bg, '/font.bin': font},
+                           enrolled=False, tpm=False)
+    scr = t.wait_text(m, 'ARROWS', font=Font())
+    t.check('PANIC' not in screen_text(scr), 'menu shown in built-in font')
+    t.check(m.screendump().count_colour(0xff0000) == 0, 'hashed wallpaper skipped without enrolled config')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
@@ -276,6 +303,53 @@ def authenticated_loaded_image_device_and_path(t):
         t.check('K fakeimage.device=1' in text, 'device is restored only when NULL')
         t.check('K fakeimage.path=1' in text, 'firmware file path preserved')
         t.check(text.count('K fakeimage.full_free=') == 1, 'full path released exactly once after return')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_rejects_native_protocols(t):
+    for protocol in ('limine', 'multiboot', 'multiboot1', 'multiboot2'):
+        config = 'timeout: 0\n' + entry('Forbidden', protocol=protocol, path='boot():/missing')
+        m = authenticated_boot(t, config, enrolled=False)
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, 'boot: Protocol is unavailable with firmware Secure Boot', protocol)
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_enrolled_protocol_whitelist(t):
+    # BIOS entries are hidden by the UEFI menu before protocol dispatch.
+    config = ('timeout: no\n' + entry('BIOS only', protocol='bios')
+              + entry('Visible', protocol='unknown'))
+    m = authenticated_boot(t, config, enrolled=True, tpm=False)
+    text = screen_text(t.wait_text(m, 'Visible'))
+    t.check('BIOS only' not in text, 'BIOS entry unavailable on UEFI')
+    m.stop()
+
+    forbidden = ['unknown']
+    if not t.port.is_x86:
+        forbidden.extend(['multiboot', 'multiboot1', 'multiboot2'])
+    for protocol in forbidden:
+        config = 'timeout: 0\n' + entry('Forbidden', protocol=protocol, path='boot():/missing')
+        m = authenticated_boot(t, config, enrolled=True, tpm=False)
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, 'boot: Protocol is unavailable with firmware Secure Boot', protocol)
+        m.stop()
+
+
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=TAGS)
+def authenticated_enrolled_multiboot(t):
+    from cases.multiboot import mb1_kernel, mb1_report, mb2_kernel, mb2_report
+    data = b'multiboot module'
+    for protocol, kernel_file_, report_fn in (('multiboot', mb1_kernel, mb1_report),
+                                              ('multiboot1', mb1_kernel, mb1_report),
+                                              ('multiboot2', mb2_kernel, mb2_report)):
+        kernel = read(kernel_file_(t))
+        config = 'timeout: 0\n' + entry('Native', protocol=protocol, path=f'boot():/kernel#{b2(kernel)}',
+                                        modules=[(f'boot():/mod#{b2(data)}', None)])
+        m = authenticated_boot(t, config, {'/kernel': kernel, '/mod': data}, enrolled=True, tpm=False)
+        report = report_fn(t, m)
+        t.expect_eq(int(report['mod'].split()[-1], 16), int(fnv1a(data), 16), f'{protocol} module handed off')
         m.stop()
 
 
@@ -496,6 +570,29 @@ def authenticated_panic_halts_without_tpm(t):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_efi_protocol_aliases_and_restrictions(t):
+    child = signed_probe(t)
+    for proto in ('uefi', 'efi_chainload'):
+        config = 'timeout: 0\n' + entry('Alias', protocol=proto, path='boot():/kernel.efi',
+                                        cmdline=f'name:{proto} info')
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False)
+        report = probe_report(t, m, timeout=120)
+        t.expect_eq(report['name'], proto, f'{proto} alias boots signed image')
+        m.stop()
+
+    for config, expected in (
+        ('timeout: 0\n' + entry('EFI', protocol='efi', path='$boot():/kernel.efi'),
+         'uri: Compressed URIs are unavailable in authenticated boot'),
+        ('timeout: 0\n' + entry('EFI', protocol='efi'),
+         'efi: Image path not specified'),
+    ):
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False)
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, expected, expected)
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_path_dot_normalisation(t):
     child = signed_probe(t)
     config = ('timeout: 0\n'
@@ -665,6 +762,16 @@ def authenticated_linux_initrd(t):
         t.expect_eq([(p, h, n) for p, k, h, n, _ in evs if k == EV_IPL],
                     [(p, int(fnv1a(data), 16), len(data)) for p, data in expected],
                     'raw config, command line, paths, kernel, and unpadded initramfs contents')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_linux_dtb(t):
+    for config in ('global_dtb: boot():/external.dtb\n' + linux_config(),
+                   linux_config(extra='dtb_path: boot():/external.dtb')):
+        m = authenticated_boot(t, config, tpm=False)
+        t.expect_eq(wait_panic(t, m)[0], 'linux: External device trees are unavailable in authenticated boot',
+                    'no external device tree without an enrolled configuration')
         m.stop()
 
 

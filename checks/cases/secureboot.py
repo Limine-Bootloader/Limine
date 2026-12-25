@@ -66,8 +66,12 @@ def kernel_entry(t, hashed=True, extra='', modules=(), cmdline='secure boot'):
 def sb_enforced(t):
     """With Secure Boot active and the config hash enrolled, a config whose
     paths all carry hashes boots."""
-    m = sb_boot(t, 'timeout: 0\n' + kernel_entry(t))
-    t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'secure boot', 'booted')
+    data = b'module contents'
+    config = 'timeout: 0\n' + kernel_entry(t, modules=[(f'boot():/boot/m.bin#{b2(data)}', None)])
+    m = sb_boot(t, config, files={'/boot/m.bin': data})
+    report = t.kernel_report(m)
+    t.expect_eq(unescape(report['cmdline']), 'secure boot', 'native kernel booted')
+    t.expect_eq(report['module.00.hash'], fnv1a(data), 'verified module delivered')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -102,6 +106,30 @@ def sb_hash_mismatch_always_panics(t):
     m = sb_boot(t, config, files={'/boot/m.bin': b'module contents'})
     msg, _ = wait_panic(t, m)
     t.expect_eq(msg, 'BLAKE2b hash for URI `boot():/boot/m.bin` does not match!', 'a mismatch panics regardless')
+
+
+@check(ports=UEFI_PORTS, tags=['secureboot', 'dtb'])
+def sb_enrolled_dtb(t):
+    from cases.dtb import tree as dtb_tree
+    data = dtb_tree(t, 'enrolled')
+    path = 'boot():/test.dtb'
+    files = {'/test.dtb': data}
+    config = f'timeout: 0\nglobal_dtb: {path}#{b2(data)}\n' + kernel_entry(t)
+    m = sb_boot(t, config, files=files)
+    t.expect_eq(t.kernel_report(m)['dtb.marker'], 'enrolled', 'verified global DTB delivered')
+    m.stop()
+
+    config = 'timeout: 0\n' + kernel_entry(t, extra=f'dtb_path: {path}')
+    m = sb_boot(t, config, files=files)
+    message, _ = wait_panic(t, m)
+    t.expect_eq(message, f'Secure Boot is active and URI `{path}` has no associated hash!',
+                'an entry DTB requires a hash')
+    m.stop()
+
+    config = f'timeout: 0\nglobal_dtb: {path}#{b2(b"other")}\n' + kernel_entry(t)
+    m = sb_boot(t, config, files=files)
+    message, _ = wait_panic(t, m)
+    t.expect_eq(message, f'BLAKE2b hash for URI `{path}` does not match!', 'global DTB mismatch')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -158,6 +186,9 @@ def sb_not_enrolled(t):
     m = sb_boot(t, config, enrolled=False)
     text = screen_text(t.wait_text(m, 'ARROWS'))
     t.check('E Edit' not in text, 'editor unavailable')
+    m.press('ret')
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'boot: Protocol is unavailable with firmware Secure Boot', 'native protocol refused')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])

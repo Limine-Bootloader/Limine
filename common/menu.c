@@ -2540,12 +2540,35 @@ noreturn void boot(char *config) {
         panic(!misc_firmware_secure_boot, "Boot protocol not specified for this entry");
     }
 
+#if defined(UEFI)
+    if (misc_firmware_secure_boot) {
+        bool native = strcmp(proto, "limine") == 0;
+#if defined(__x86_64__) || defined(__i386__)
+        native = native || strcmp(proto, "multiboot") == 0 || strcmp(proto, "multiboot1") == 0
+              || strcmp(proto, "multiboot2") == 0;
+#endif
+        bool enrolled_native = config_authenticated && native;
+        if (!enrolled_native && strcmp(proto, "linux") != 0
+         && strcmp(proto, "efi") != 0 && strcmp(proto, "uefi") != 0
+         && strcmp(proto, "efi_chainload") != 0 && strcmp(proto, "efi_boot_entry") != 0) {
+            panic(false, "boot: Protocol is unavailable with firmware Secure Boot");
+        }
+    }
+#endif
+
     if (!strcmp(proto, "limine")) {
 #if defined(__riscv)
         init_riscv(config);
 #endif
         limine_load(config, cmdline);
     } else if (!strcmp(proto, "linux")) {
+#if defined(UEFI)
+        if (misc_firmware_secure_boot && !config_authenticated
+         && (config_get_value(config, 0, "DTB_PATH") != NULL
+          || config_get_value(NULL, 0, "GLOBAL_DTB") != NULL)) {
+            panic(false, "linux: External device trees are unavailable in authenticated boot");
+        }
+#endif
 #if defined(__riscv)
         init_riscv(config);
 #endif
