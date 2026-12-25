@@ -287,8 +287,9 @@ edk2-ovmf-bins: edk2-ovmf-bins/$(OVMF_RELEASE)
 edk2-ovmf-bins.tar.gz:
 	curl -fL -o $@ https://github.com/osdev0/edk2-ovmf-stable-bins/releases/download/$(OVMF_RELEASE)/edk2-ovmf-bins.tar.gz
 
+# sha256sum is called sha256 on the BSDs, and shasum on macOS.
 edk2-ovmf-bins/$(OVMF_RELEASE): edk2-ovmf-bins.tar.gz
-	$(PYTHON) -c 'import hashlib, sys; sys.exit(hashlib.sha256(sys.stdin.buffer.read()).hexdigest() != "$(OVMF_SHA256)" and "edk2-ovmf-bins.tar.gz: wrong SHA-256 digest")' <edk2-ovmf-bins.tar.gz
+	{ sha256sum $< || sha256 $< || shasum -a 256 $<; } 2>/dev/null | $(GREP) -q $(OVMF_SHA256)
 	rm -rf edk2-ovmf-bins
 	gunzip < $< | tar -xf -
 	touch $@
