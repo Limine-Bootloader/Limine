@@ -263,7 +263,7 @@ def main():
     else:
         try:
             shas = git('rev-list', '--no-merges', '--reverse', args.range).decode().split()
-            messages = [(sha[:12], git('log', '-1', '--no-show-signature', '--format=%B', sha))
+            messages = [(sha[:12], git('-c', 'log.showSignature=false', 'log', '-1', '--format=%B', sha))
                         for sha in shas]
         except (OSError, subprocess.CalledProcessError) as e:
             print(f'cannot list the commits in {args.range}: {e}', file=sys.stderr)
