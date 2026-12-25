@@ -1,4 +1,5 @@
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from harness.env import SRCDIR
 from harness.ports import ALL_PORTS
 from cases._common import boot_entry, entry, entry_selected, panics_in_turn
 from cases.menu import boot_menu, tree_menu, wait_menu
+from cases.pxe import pxe_boot
 
 # The suite's own workings.
 
@@ -39,6 +41,21 @@ def budget_per_machine(t):
     t.machine(start=False)
     left = t.deadline - time.monotonic()
     t.check(left > 90 * t.port.timeout_scale, f'budget left once a machine started: {left:.0f}s')
+
+
+@check(ports=['bios', 'uefi-x86-64'], tags=['suite', 'pxe'])
+def comma_in_paths(t):
+    """Machines boot from disks, firmware, and network servers whose paths hold
+    a comma, as those in a results directory can."""
+    t.workdir = t.path('a,b')
+    os.makedirs(t.workdir)
+    machine = {}
+    if t.port.is_uefi:
+        machine['code_file'] = shutil.copy(t.env.ovmf(t.port.code), t.workdir)
+    m = boot_menu(t, tree_menu(), **machine)
+    wait_menu(t, m)
+    m.stop()
+    wait_menu(t, pxe_boot(t, {'/limine.conf': tree_menu()}, **machine))
 
 
 def stalled(m):

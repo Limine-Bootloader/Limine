@@ -6,6 +6,7 @@ import subprocess
 
 from harness.api import check
 from harness.env import SRCDIR
+from harness.ports import quoted
 from harness.report import Report
 from cases._common import boot_entry, check_report_clean, entry
 
@@ -162,7 +163,7 @@ def tsc_pit_port61(t):
     gate before its first count of 11932 (0x2e9c) on [intent]."""
     trace = t.path('writes.log')
     m, _ = boot_entry(t, 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'),
-                      machine_opts=['acpi=off'], extra=['-trace', f'memory_region_ops_write,file={trace}'])
+                      machine_opts=['acpi=off'], extra=['-trace', f'memory_region_ops_write,file={quoted(trace)}'])
     r = t.kernel_report(m)
     check_report_clean(t, r)
     m.stop()

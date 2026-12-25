@@ -5,7 +5,7 @@ import traceback
 
 from harness import media
 from harness.media import Disk, Part, Fat, Iso, HostFile, Tree, ESP_TYPE
-from harness.ports import PORTS, MachineSpec, Drive, build_machine, qemu_version
+from harness.ports import PORTS, MachineSpec, Drive, build_machine, qemu_version, quoted
 from harness.report import Report
 from harness.tpm import SoftwareTpm
 from harness.bootserver import BootServer
@@ -249,7 +249,7 @@ class Context:
         tree.materialise(root)
         server = None
         if tftp_options is None:
-            netdev = f'user,id=net0,tftp={root},bootfile={bootfile}'
+            netdev = f'user,id=net0,tftp={quoted(root)},bootfile={bootfile}'
         else:
             server = BootServer(root, bootfile, tftp_options, bootfile_size, next_server)
             self.servers.append(server)

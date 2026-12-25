@@ -3,6 +3,7 @@ import struct
 
 from harness.api import check
 from harness.media import HostFile
+from harness.ports import quoted
 from cases._common import boot_entry, check_report_clean, entry, kernel_file
 
 # x86 APs the MADT lists only as local x2APICs (ACPI 6.6 5.2.12.12), their
@@ -123,7 +124,8 @@ def x2apic_opt_out(t):
         with open(path, 'wb') as f:
             f.write(dmar(flags))
         m, _ = boot_entry(t, 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'),
-                          kernel_variant='x2apic', smp=2, cpu='qemu64,+x2apic', extra=['-acpitable', f'file={path}'])
+                          kernel_variant='x2apic', smp=2, cpu='qemu64,+x2apic',
+                          extra=['-acpitable', f'file={quoted(path)}'])
         r = t.kernel_report(m, timeout=120)
         check_report_clean(t, r)
         t.expect_eq(r['x86.apic_mode'], mode, f'DMAR flags {flags}: APIC mode')

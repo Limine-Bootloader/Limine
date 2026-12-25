@@ -3,6 +3,7 @@ import struct
 
 from harness.api import check
 from harness.media import HostFile
+from harness.ports import quoted
 from cases._common import boot_entry, check_report_clean, entry, kernel_file
 
 # Remapping units that Limine turns off at hand-off without the Keep IOMMU
@@ -51,7 +52,7 @@ def iommu_unit_not_answering(t):
     from cases.chainload import probe_then_limine
     config = 'timeout: 0\nserial: yes\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x')
     for name, label, table in (('vtd', 'VT-d', dmar(NOT_ANSWERING)), ('amdvi', 'AMD-Vi', ivrs(NOT_ANSWERING))):
-        machine = {'machine': 'q35', 'extra': ['-acpitable', f'file={table_file(t, name + ".bin", table)}']}
+        machine = {'machine': 'q35', 'extra': ['-acpitable', f'file={quoted(table_file(t, name + ".bin", table))}']}
         if t.port.is_uefi:
             m = probe_then_limine(t, f'name:{name} deadiommu:{name}', config,
                                   {'/boot/kernel.elf': HostFile(kernel_file(t, 'nokeepiommu'))}, **machine)
@@ -86,7 +87,7 @@ def iommu_unit_not_stopping(t):
     for name, table in (('vtd', dmar(0)), ('amdvi', ivrs(0))):
         path = table_file(t, f'{name}.bin', table)
         m = probe_then_limine(t, f'name:{name} fakeiommu:{name}', config, files, machine='q35',
-                              extra=['-acpitable', f'file={path}'])
+                              extra=['-acpitable', f'file={quoted(path)}'])
         r = t.kernel_report(m)
         check_report_clean(t, r)
         t.check(re.search(r'K fakeiommu=[0-9a-f]+\r?\n', m.stream('debugcon').text()),
