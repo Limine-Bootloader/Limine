@@ -89,7 +89,7 @@ in the TCG log is the NUL-terminated description identifying what was
 measured: `cmdline: <cmdline>` for command lines, `path: <kernel_path>` for
 the kernel image, `module_path: <module_path>` for modules and initrds,
 `dtb_path: <dtb_path>` for a DTB loaded from a file, `efi_dtb` for the
-firmware-provided DTB, and `limine_cfg` for the `limine.conf` blob.
+firmware-provided DTB, and `limine_cfg` for the configuration.
 
 The captured TCG event log is published to the operating system via the
 `LINUX_EFI_TPM_EVENT_LOG` configuration table (for the Linux protocol), or
@@ -120,11 +120,11 @@ For PCR 8:
 
 For PCR 9:
 
-* `limine_cfg`: the on-disk `limine.conf` file bytes verbatim (no trailing
-  newline added, no NUL appended).
+* `limine_cfg`: the configuration bytes verbatim (no trailing newline added,
+  no NUL appended).
 * `path: <kernel_path>`: the full file bytes of the kernel image as opened
   by Limine (post-decompression for `$`-prefixed paths, after BLAKE2B hash
-  verification when Secure Boot is active).
+  verification where a hash is supplied).
 * `module_path: <module_path>`: the full file bytes of the module/initrd as
   loaded.
 * `dtb_path: <dtb_path>`/`efi_dtb`: the device tree blob bytes as loaded,
