@@ -277,11 +277,11 @@ Editor control options:
 * `if_fw_type` - Hide the entry if the firmware does not match. Valid values
   are: `BIOS`, `UEFI`
 * `if_arch` - Hide the entry if the current CPU architecture is not in the
-  space separated list of permitted architectures
-    * see the `ARCH` macro in [Built-in macros](#built-in-macros) for a list of possible architectures
+  space separated list of permitted architectures. See `ARCH` in
+  [Built-in expansions](#built-in-expansions) for the possible values.
 * `if_loader_arch` - Hide the entry if the Limine binary's own architecture is
-  not in the space separated list of permitted architectures
-    * see the `LOADER_ARCH` macro in [Built-in macros](#built-in-macros) for details
+  not in the space separated list of permitted architectures. See `LOADER_ARCH`
+  in [Built-in expansions](#built-in-expansions) for details.
 
 > **NOTE:** `uefi` and `efi_chainload` are aliases of the `efi` protocol
 > option. `bios_chainload` is an alias of the `bios` protocol option.
@@ -462,37 +462,24 @@ such resources, the hash covers the whole file as stored on disk (its
 compressed bytes, including anything after the gzip data), not the decompressed
 data. The hash is checked before the data is decompressed.
 
-## Macros
+## Built-in expansions
 
-Macros are strings that can be arbitrarily assigned to represent other strings.
-For example:
+Limine expands the names below wherever they appear as `${...}` in the config
+file. For example, this picks a kernel by the architecture of the machine:
 ```
-${MY_MACRO}=Some text
-```
-
-Now, whenever `${MY_MACRO}` is used in the config file (except for an
-assignment as above), it will be replaced by the text `Some text`. For example:
-```
-cmdline: something before ${MY_MACRO} something after
+path: boot():/boot/kernel-${ARCH}.elf
 ```
 
-Macros must always be placed inside `${...}` where `...` is the arbitrary macro
-name. A macro that is not defined expands to an empty string, without any
-warning, so a misspelt `${ROOTDEV}` turns `root=${ROOTDEV} quiet` into
-`root= quiet`.
+Any other `${...}` is left as it is.
 
-### Built-in macros
-
-Limine automatically defines these macros:
-
-* `ARCH` - This built-in macro expands to the architecture of the machine.
-  Possible values are: `x86-64`, `ia-32`, `aarch64`, `riscv64`, `loongarch64`.
-  In the case of IA-32, BIOS or UEFI, the macro will always expand to `x86-64`
-  if the 64-bit extensions are available, else `ia-32`.
-* `FW_TYPE` - This built-in macro expands to `UEFI` if booted using UEFI
-  firmware, or `BIOS` if booted using legacy x86 BIOS.
-* `LOADER_ARCH` - This built-in macro expands to the architecture of the Limine
-  binary itself. Possible values are the same as `ARCH`: `x86-64`, `ia-32`,
-  `aarch64`, `riscv64`, `loongarch64`. Unlike `ARCH`, this is determined at
-  compile time and does not probe CPU capabilities; the IA-32 binary always
-  expands to `ia-32` even on a CPU with 64-bit extensions.
+* `ARCH` - Expands to the architecture of the machine. Possible values are:
+  `x86-64`, `ia-32`, `aarch64`, `riscv64`, `loongarch64`. In the case of IA-32,
+  BIOS or UEFI, it will always expand to `x86-64` if the 64-bit extensions are
+  available, else `ia-32`.
+* `FW_TYPE` - Expands to `UEFI` if booted using UEFI firmware, or `BIOS` if
+  booted using legacy x86 BIOS.
+* `LOADER_ARCH` - Expands to the architecture of the Limine binary itself.
+  Possible values are the same as `ARCH`: `x86-64`, `ia-32`, `aarch64`,
+  `riscv64`, `loongarch64`. Unlike `ARCH`, this is determined at compile time
+  and does not probe CPU capabilities; the IA-32 binary always expands to
+  `ia-32` even on a CPU with 64-bit extensions.

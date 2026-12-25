@@ -235,33 +235,31 @@ def config_long_values_after_return(t):
 
 
 @check(ports=ALL_PORTS, tags=['config'])
-def config_macros(t):
-    """User macros, undefined ones expanding to nothing, and the built-in
-    ARCH, FW_TYPE and LOADER_ARCH."""
-    config = ('${GREETING}=hello macro\n'
-              + kernel_config('${GREETING}|${UNDEFINED}|${ARCH}|${FW_TYPE}|${LOADER_ARCH}'))
-    cmdline, _ = boot_config(t, config)
+def config_expansions(t):
+    """${ARCH}, ${FW_TYPE}, and ${LOADER_ARCH} expand wherever they are, and
+    any other ${...} is left as it is, as is one with no closing brace or that
+    looks like an assignment [intent]."""
+    arch, loader_arch = ARCH[t.port.name], LOADER_ARCH[t.port.name]
     fw = 'UEFI' if t.port.is_uefi else 'BIOS'
-    t.expect_eq(cmdline, f'hello macro||{ARCH[t.port.name]}|{fw}|{LOADER_ARCH[t.port.name]}', 'expanded')
+    rest = '${OTHER}|${arch}|$ARCH|${ARCH'
+    config = ('${OTHER}=other\n'
+              + kernel_config('${ARCH}|${FW_TYPE}|${LOADER_ARCH}|' + '${ARCH}' * 500 + '|' + rest,
+                              path='boot():/boot/${ARCH}.elf'))
+    cmdline, _ = boot_config(t, config, files={f'/boot/{arch}.elf': HostFile(kernel_file(t, 'full'))})
+    t.expect_eq(cmdline, f'{arch}|{fw}|{loader_arch}|{arch * 500}|{rest}', 'expanded')
 
 
 @check(ports=ALL_PORTS, tags=['config', 'hostile'])
 def config_malformed(t):
     """[intent] Configs Limine refuses: an entry two levels below the one
-    before it, or below none, directories more than 64 deep, a macro
-    reference with no closing brace, a macro name or value past its buffer,
-    and an enrolled config hash that is not hexadecimal. A macro may stand
-    for a key."""
+    before it, or below none, directories more than 64 deep, and an enrolled
+    config hash that is not hexadecimal."""
     leaf = '    protocol: limine\n    path: boot():/boot/kernel.elf\n'
     deep = ''.join('/' * d + f'D{d}\n' for d in range(1, 67)) + '/' * 67 + 'Leaf\n' + leaf
     cases = [
         ('timeout: 0\n/A\n///B\n' + leaf, 'config: Malformed config file. Parentless child.'),
         ('timeout: 0\n//Orphan\n' + leaf + '/A\n' + leaf, 'config: Malformed config file. Parentless child.'),
         ('timeout: 0\n' + deep, 'config: Menu nesting too deep (max 64)'),
-        ('${UNCLOSED\n' + kernel_config('x'), 'config: Malformed macro usage'),
-        (kernel_config('${OPEN'), 'config: Malformed macro usage'),
-        ('${' + 'N' * 1024 + '}=x\n' + kernel_config('x'), 'config: Macro name too long (max 1023)'),
-        ('${V}=' + 'v' * 2048 + '\n' + kernel_config('x'), 'config: Macro value too long (max 2047)'),
     ]
     for config, want in cases:
         tree = with_kernel(t)
@@ -270,10 +268,6 @@ def config_malformed(t):
         msg, _ = wait_panic(t, m)
         t.expect_eq(msg, want, config[:24])
         m.stop()
-    cmdline, m = boot_config(t, '${KEY}=timeout\n${KEY}: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
-                                                                       cmdline='keyed'))
-    t.expect_eq(cmdline, 'keyed', 'a macro standing for the timeout key')
-    m.stop()
     name = t.port.efi_name if t.port.is_uefi else 'limine-bios.sys'
     with open(t.env.bin(name), 'rb') as f:
         image = f.read()

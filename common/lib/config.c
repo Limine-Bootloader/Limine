@@ -341,104 +341,47 @@ static struct menu_entry *create_menu_tree(void) {
 
 struct menu_entry *menu_tree = NULL;
 
-struct macro {
-    char name[1024];
-    char value[2048];
-    struct macro *next;
+struct expansion {
+    const char *reference;
+    const char *value;
 };
 
-static struct macro *macros = NULL;
+// Returns the size of the config with its built-in expansions made, and stores
+// the result in out unless out is NULL.
+static size_t expand_builtins(char *out) {
+    struct expansion expansions[] = {
+        { "${ARCH}", current_arch() },
+        { "${FW_TYPE}", current_firmware() },
+        { "${LOADER_ARCH}", loader_arch() }
+    };
+    size_t size = 0;
 
-// Returns the size of the config with its macro references expanded, and
-// stores the expansion in out unless out is NULL.
-static size_t expand_macros(char *out, size_t config_size) {
-    size_t i, in;
-    for (i = 0, in = 0; i < config_size;) {
-        if ((config_size - i >= 3 && memcmp(config_addr + i, "\n${", 3) == 0)
-         || (config_size - i >= 2 && i == 0 && memcmp(config_addr, "${", 2) == 0)) {
-            size_t orig_i = i;
-            i += i ? 3 : 2;
-            while (i < config_size && config_addr[i] != '}') {
-                i++;
-            }
-            if (i >= config_size) {
-                bad_config = true;
-                panic(true, "config: Malformed macro usage");
-            }
-            i++;
-            if (i >= config_size || config_addr[i++] != '=') {
-                i = orig_i;
-                goto next;
-            }
-            // The config ends in a NUL, which stops this before its end.
-            while (config_addr[i] != '\n' && config_addr[i] != 0) {
-                i++;
-            }
-            continue;
-        }
+    for (const char *p = config_addr; *p != '\0'; ) {
+        const char *text = p;
+        size_t text_len = 1;
+        size_t source_len = 1;
 
-next:
-        if (config_size - i >= 2 && memcmp(config_addr + i, "${", 2) == 0) {
-            char macro_name[1024];
-            i += 2;
-            size_t j;
-            // The config ends in a NUL, which stops this before its end.
-            for (j = 0; j < sizeof(macro_name) - 1 && config_addr[i] != '}' && config_addr[i] != '\n' && config_addr[i] != 0; j++, i++) {
-                macro_name[j] = config_addr[i];
+        for (size_t i = 0; *p == '$' && i < SIZEOF_ARRAY(expansions); i++) {
+            size_t reference_len = strlen(expansions[i].reference);
+            if (strncmp(p, expansions[i].reference, reference_len) == 0) {
+                text = expansions[i].value;
+                text_len = strlen(text);
+                source_len = reference_len;
+                break;
             }
-            if (config_addr[i] != '}') {
-                bad_config = true;
-                panic(true, "config: Malformed macro usage");
-            }
-            i++;
-            macro_name[j] = 0;
-            char *macro_value = "";
-            struct macro *macro = macros;
-            for (;;) {
-                if (macro == NULL) {
-                    break;
-                }
-                if (strcmp(macro->name, macro_name) == 0) {
-                    macro_value = macro->value;
-                    break;
-                }
-                macro = macro->next;
-            }
-            size_t value_len = strlen(macro_value);
-            if (out != NULL) {
-                memcpy(out + in, macro_value, value_len);
-            }
-            in = CHECKED_ADD(in, value_len, goto too_large);
-            continue;
         }
 
         if (out != NULL) {
-            out[in] = config_addr[i];
+            memcpy(out + size, text, text_len);
         }
-        in = CHECKED_ADD(in, 1, goto too_large);
-        i++;
+        size += text_len;
+        p += source_len;
     }
 
-    return in;
-
-too_large:
-    bad_config = true;
-    panic(true, "config: Config file too large for macro expansion");
-}
-
-static bool has_macro_references(const char *config, size_t config_size) {
-    const char *p = config;
-    size_t rem = config_size;
-    while ((p = memchr(p, '$', rem)) != NULL) {
-        rem = config_size - (p - config);
-        if (rem >= 2 && p[1] == '{') {
-            return true;
-        }
-        p++;
-        rem--;
+    if (out != NULL) {
+        out[size] = '\0';
     }
-
-    return false;
+    return size + 1;
 }
 
 static const char *enrolled_checksum(void) {
@@ -479,8 +422,6 @@ int init_config(size_t config_size) {
     config_addr[config_size - 2] = '\n';
     config_addr[config_size - 1] = '\0';
 
-    size_t config_alloc_size = config_size;
-
     size_t write = 0;
     bool at_line_start = true;
     for (size_t read = 0; read < config_size - 1; read++) {
@@ -509,91 +450,13 @@ int init_config(size_t config_size) {
     while (write > 0 && (config_addr[write - 1] == ' ' || config_addr[write - 1] == '\t')) {
         write--;
     }
-    config_addr[write++] = '\0';
-    config_size = write;
+    config_addr[write] = '\0';
 
-    if (has_macro_references(config_addr, config_size)) {
-        // Load macros
-        struct macro *arch_macro = ext_mem_alloc(sizeof(struct macro));
-        strcpy(arch_macro->name, "ARCH");
-        strcpy(arch_macro->value, current_arch());
-        arch_macro->next = macros;
-        macros = arch_macro;
-
-        struct macro *fw_type_macro = ext_mem_alloc(sizeof(struct macro));
-        strcpy(fw_type_macro->name, "FW_TYPE");
-        strcpy(fw_type_macro->value, current_firmware());
-        fw_type_macro->next = macros;
-        macros = fw_type_macro;
-
-        struct macro *loader_arch_macro = ext_mem_alloc(sizeof(struct macro));
-        strcpy(loader_arch_macro->name, "LOADER_ARCH");
-        strcpy(loader_arch_macro->value, loader_arch());
-        loader_arch_macro->next = macros;
-        macros = loader_arch_macro;
-
-        for (size_t i = 0; i < config_size;) {
-            if ((config_size - i >= 3 && memcmp(config_addr + i, "\n${", 3) == 0)
-             || (config_size - i >= 2 && i == 0 && memcmp(config_addr, "${", 2) == 0)) {
-                struct macro *macro = ext_mem_alloc(sizeof(struct macro));
-
-                i += i ? 3 : 2;
-                size_t j;
-                for (j = 0; config_addr[i] != '}' && config_addr[i] != '\n' && config_addr[i] != 0; j++, i++) {
-                    if (j >= sizeof(macro->name) - 1) {
-                        bad_config = true;
-                        panic(true, "config: Macro name too long (max %U)", (uint64_t)(sizeof(macro->name) - 1));
-                    }
-                    macro->name[j] = config_addr[i];
-                }
-
-                if (config_addr[i] == '\n' || config_addr[i] == 0 || config_addr[i+1] != '=') {
-                    pmm_free(macro, sizeof(struct macro));
-                    continue;
-                }
-                i += 2;
-
-                macro->name[j] = 0;
-
-                for (j = 0; config_addr[i] != '\n' && config_addr[i] != 0; j++, i++) {
-                    if (j >= sizeof(macro->value) - 1) {
-                        bad_config = true;
-                        panic(true, "config: Macro value too long (max %U)", (uint64_t)(sizeof(macro->value) - 1));
-                    }
-                    macro->value[j] = config_addr[i];
-                }
-                macro->value[j] = 0;
-
-                macro->next = macros;
-                macros = macro;
-
-                continue;
-            }
-
-            i++;
-        }
-
-        // Expand macros
-        size_t new_config_size = expand_macros(NULL, config_size);
-        char *new_config = ext_mem_alloc(new_config_size);
-        expand_macros(new_config, config_size);
-
-        pmm_free(config_addr, config_alloc_size);
-
-        config_addr = new_config;
-        config_size = new_config_size;
-
-        // Free macros
-        struct macro *macro = macros;
-        for (;;) {
-            if (macro == NULL) {
-                break;
-            }
-            struct macro *next = macro->next;
-            pmm_free(macro, sizeof(struct macro));
-            macro = next;
-        }
-        macros = NULL;
+    if (memchr(config_addr, '$', write) != NULL) {
+        char *expanded = ext_mem_alloc(expand_builtins(NULL));
+        expand_builtins(expanded);
+        pmm_free(config_addr, config_size);
+        config_addr = expanded;
     }
 
     config_ready = true;
