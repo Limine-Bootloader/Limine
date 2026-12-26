@@ -50,12 +50,12 @@ def efi_probe_reads_tpm(t):
 
 
 @check(ports=UEFI_PORTS, tags=['chainload'])
-def efi_chainload(t):
+def efi_chainload(t, **machine):
     """An EFI image runs with the cmdline as its load options, the partition
     as its device, and its path from that device's root."""
     config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/EFI/probe/probe.efi',
                                     cmdline='name:first info')
-    m, disk = boot_config(t, config, {'/EFI/probe/probe.efi': probe(t)})
+    m, disk = boot_config(t, config, {'/EFI/probe/probe.efi': probe(t)}, **machine)
     r = probe_report(t, m)
     t.expect_eq(r['options'], 'name:first info', 'load options carry the cmdline')
     t.expect_eq(r.int('options_size'), (len('name:first info') + 1) * 2, 'load options size (UTF-16, terminated)')

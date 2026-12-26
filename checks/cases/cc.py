@@ -4,9 +4,9 @@ from harness.api import check
 from harness.media import HostFile
 from harness.report import Report
 from cases._common import boot_entry, entry, kernel_file, read, wait_panic
-from cases.chainload import probe, probe_report, probe_then_limine
+from cases.chainload import efi_chainload, probe, probe_report, probe_then_limine
 from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
-                         guid_bzimage, hexint, versioned_bzimage, x86_report)
+                         guid_bzimage, hexint, linux_handoff, versioned_bzimage, x86_report)
 from cases.multiboot import boot_mb1, mb1_kernel, mb2_kernel
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
@@ -603,3 +603,11 @@ def cc_limine_framebuffer_of_vbs(t):
     t.expect_eq([re.sub(r' region \d+', '', failure) for failure in r.failures],
                 [f'hhdm.mapped: framebuffer page {base:x} mapped=1 phys={base | 1 << 47:x} w=1',
                  'hhdm.mappings: see above'], 'what is not mapped at its own address')
+
+
+@check(ports=['uefi-aarch64'], tags=['cc', 'chainload', 'linux'],
+       each={'boot': ('chainload', 'linux')})
+def cc_realm(t, boot):
+    """An EFI image and a Linux kernel get all in a Realm that they do outside of
+    one."""
+    {'chainload': efi_chainload, 'linux': linux_handoff}[boot](t, cc='realm')
