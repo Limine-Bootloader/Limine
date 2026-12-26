@@ -29,9 +29,8 @@ AC_DEFUN([LIMINE_AARCH64_CHECKS], [
         [TCH_DRIVER_HAS_COMPILE_FLAG([$1], [-mabi=lp64])])
 ])
 
-# LIMINE_RISCV64_CHECKS(VAR, code model flag)
-# The code model flag is given in each of its spellings, that of the ISA first,
-# as Clang had names of its own before.
+# LIMINE_RISCV64_CHECKS(VAR, spellings of the code model flag)
+# Clang had names of its own for the code models before it took the ISA's.
 AC_DEFUN([LIMINE_RISCV64_CHECKS], [
     # GNU as 2.29 knows satp by its old name, and fails on some alignments.
     TCH_MIN_DRIVER_GNU_AS([$1], [2.30])

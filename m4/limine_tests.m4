@@ -1,6 +1,5 @@
 # LIMINE_TESTS_QEMU(architecture)
-# Checks that the QEMU of an architecture is there, and no older than the
-# checks work with.
+# Checks that QEMU for the architecture is there and recent enough.
 AC_DEFUN([LIMINE_TESTS_QEMU], [
     AC_MSG_CHECKING([for the version of qemu-system-$1])
     limine_qemu="$(qemu-system-$1 --version 2>/dev/null |
@@ -13,8 +12,7 @@ AC_DEFUN([LIMINE_TESTS_QEMU], [
 ])
 
 # LIMINE_TESTS_LINT
-# Sets LINT_LACKS to what make lint needs and does not find, which make check
-# does without.
+# Sets LINT_LACKS instead of failing, as make check does not need these tools.
 AC_DEFUN([LIMINE_TESTS_LINT], [
     AC_MSG_CHECKING([for what make lint lacks])
     LINT_LACKS=""
@@ -36,9 +34,7 @@ AC_DEFUN([LIMINE_TESTS_LINT], [
 # LIMINE_TESTS_ARCH(VAR, whether it is needed, what is built, architecture,
 #                   Clang triple, architecture macro, architecture flags,
 #                   C flags, linker flags, checks)
-# Sets <VAR>_CFLAGS and <VAR>_LDFLAGS for the programs of an architecture, as
-# TCH_FLAGS does, unless the second argument is empty, and runs the checks with
-# them.
+# Does what TCH_FLAGS does, but only if the second argument is not empty.
 AC_DEFUN([LIMINE_TESTS_ARCH], [
     $1_CFLAGS=""
     $1_LDFLAGS=""
@@ -48,16 +44,13 @@ AC_DEFUN([LIMINE_TESTS_ARCH], [
 # LIMINE_TESTS_LINKER(VAR, [minimum LLD version])
 AC_DEFUN([LIMINE_TESTS_LINKER], [
     TCH_LINKER([$1], [$2])
-    # Some linkers produce a PIE by default, which only the programs whose flags
-    # ask for one, after these, are to be.
+    # Some linkers make a PIE by default. Programs that are one add -pie later.
     TCH_LINKER_HAS_FLAG([$1], [-no-pie])
 ])
 
 # LIMINE_TESTS_KERNEL_LAYOUTS(VAR, [C flags of shared objects])
-# Checks that relocatable kernels and shared objects link, as TCH_TEST_LINK
-# does for static ones, and sets <VAR>_RELR_LDFLAGS to what has the linker pack
-# relative relocations, or to nothing where it cannot, for the kernel that has
-# them to be left out.
+# Checks that relocatable kernels and shared objects link. <VAR>_RELR_LDFLAGS
+# is empty if the linker cannot pack relative relocations.
 AC_DEFUN([LIMINE_TESTS_KERNEL_LAYOUTS], [
     limine_layout_CFLAGS="$$1_CFLAGS -fPIE"
     limine_layout_LDFLAGS="$$1_LDFLAGS"
@@ -83,10 +76,8 @@ AC_DEFUN([LIMINE_TESTS_EFI], [
 ])
 
 # LIMINE_TESTS_FLAGS
-# Sets the C and linker flags of the programs that make check boots, for each
-# architecture that the enabled ports boot them on, checking the target
-# toolchain with them. checks/payloads/payloads.mk adds what each program needs
-# for being what it is, such as where it is linked.
+# Sets the flags that the programs of each architecture share. payloads.mk adds
+# those of each program.
 AC_DEFUN([LIMINE_TESTS_FLAGS], [
 # Flags given for Limine must not change the programs that test it.
 TEST_CFLAGS="-g -O2 -pipe"
@@ -97,9 +88,7 @@ TCH_TOOLCHAIN([CC_FOR_TARGET], [TEST_CFLAGS], [LD_FOR_TARGET], [TEST_LDFLAGS],
     [use Clang, or a cross compiler for $tch_arch with TOOLCHAIN_FOR_TARGET],
     [OBJCOPY_FOR_TARGET OBJDUMP_FOR_TARGET READELF_FOR_TARGET], [ELF])
 
-# Those of the bootloader, but for two of its warnings, the stack protector,
-# whose runtime the programs do not have, the frame pointer, which nothing here
-# follows, and a section for each function, as the linker is to drop none.
+# The programs have no runtime for the stack protector.
 limine_tests_cflags="m4_normalize([
     -Wall -Wextra $WERROR_FLAG -std=gnu11 -ffreestanding -fno-builtin
     -fno-exceptions -fno-asynchronous-unwind-tables -fno-unwind-tables
@@ -133,8 +122,7 @@ LIMINE_TESTS_ARCH([TEST_AARCH64], [$BUILD_UEFI_AARCH64], [the aarch64 programs o
     [$limine_tests_ldflags -m aarch64elf --fix-cortex-a53-843419], [
     LIMINE_TESTS_LINKER([TEST_AARCH64])
     LIMINE_AARCH64_CHECKS([TEST_AARCH64])
-    # The kernels count processors atomically, which compilers that know the
-    # flag otherwise call functions of their runtime library for.
+    # Without this, compilers may call their runtime library for atomics.
     TCH_DRIVER_HAS_COMPILE_FLAG([TEST_AARCH64], [-mno-outline-atomics])
     TCH_TEST_LINK([TEST_AARCH64], [script])
     LIMINE_TESTS_KERNEL_LAYOUTS([TEST_AARCH64])
@@ -145,8 +133,7 @@ LIMINE_TESTS_ARCH([TEST_RISCV64], [$BUILD_UEFI_RISCV64], [the riscv64 programs o
     [$limine_tests_cflags -mabi=lp64],
     [$limine_tests_ldflags -m elf64lriscv], [
     LIMINE_TESTS_LINKER([TEST_RISCV64], [10])
-    # The kernels ask where they are linked, which LLD takes for 0 where it
-    # relaxes the absolute addresses of the other code model.
+    # With medlow, LLD 23 does not link the address of __ehdr_start.
     LIMINE_RISCV64_CHECKS([TEST_RISCV64], [-mcmodel=medany -mcmodel=medium])
     TCH_TEST_LINK([TEST_RISCV64], [script], [-Wa,-mno-relax -mno-relax])
     LIMINE_TESTS_KERNEL_LAYOUTS([TEST_RISCV64])
@@ -159,8 +146,8 @@ LIMINE_TESTS_ARCH([TEST_LOONGARCH64], [$BUILD_UEFI_LOONGARCH64], [the loongarch6
     LIMINE_TESTS_LINKER([TEST_LOONGARCH64])
     LIMINE_LOONGARCH64_CHECKS([TEST_LOONGARCH64])
     TCH_TEST_LINK([TEST_LOONGARCH64], [script], [-Wa,-mno-relax -mno-relax])
-    # A shared object finds its global symbols in the dynamic symbol table,
-    # through the GOT, which the flags so far have code avoid.
+    # A shared object reaches its global symbols through the GOT, so take back
+    # the direct access that the flags so far ask for.
     AS_CASE([" $TEST_LOONGARCH64_CFLAGS "],
         [*" -fdirect-access-external-data "*],
         [TEST_LOONGARCH64_GOT_CFLAGS="-fno-direct-access-external-data"],
@@ -184,9 +171,8 @@ LIMINE_TESTS_EFI([UEFI_LOONGARCH64], [the loongarch64 EFI program of make check]
 ])
 
 # LIMINE_TESTS
-# Looks for what make check needs on every run for the ports that are enabled,
-# and for what make lint needs. What single checks need is left to these, which
-# are skipped without it.
+# Fails only without what every run of make check needs. A check that needs
+# more is skipped without it.
 AC_DEFUN([LIMINE_TESTS], [
     AS_IF([test -z "$PYTHON"], [AC_CHECK_PROGS([PYTHON], [python3 python], [python3])])
     PYTHON="$(tch_rel2abs "$PYTHON")"
