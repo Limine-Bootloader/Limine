@@ -578,6 +578,13 @@ static void check_lapic(int base_rev) {
     fact("x86.lapic", "svr %x tpr %x timer %x thermal %x perf %x lint0 %x lint1 %x error %x "
          "esr %x ext %x", snap[0], snap[1], snap[2], snap[3], snap[4], snap[5], snap[6], snap[7],
          snap[SNAPSHOT_ESR], snap[SNAPSHOT_EXT]);
+    uint32_t in_service = 0, requested = 0;
+    for (size_t i = 0; i < 8; i++) {
+        in_service |= lapic_read(0x100 + (uint32_t)i * 0x10);
+        requested |= lapic_read(0x200 + (uint32_t)i * 0x10);
+    }
+    check(in_service == 0, "x86.lapic_in_service", "an interrupt is in service");
+    fact("x86.lapic_requested", "%d", requested != 0);
     if (base_rev < 5) {
         return;
     }

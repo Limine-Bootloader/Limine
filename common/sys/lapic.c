@@ -401,8 +401,6 @@ bool x2apic_check(void) {
     return true;
 }
 
-static bool x2apic_mode = false;
-
 bool x2apic_enable(void) {
     // On already, it either passed x2apic_check() or could not be turned
     // off, and is the mode to use either way.
@@ -413,8 +411,6 @@ bool x2apic_enable(void) {
 
         wrmsr(0x1b, rdmsr(0x1b) | (1 << 10));
     }
-
-    x2apic_mode = true;
 
     return true;
 }
@@ -464,8 +460,6 @@ bool x2apic_disable(void) {
     msr |= (1ULL << 11);
     wrmsr(0x1b, msr);
 
-    x2apic_mode = false;
-
     // The SVR goes before the LVT entries, which stay masked while the APIC is
     // software disabled (Intel SDM 325462-093, 13.4.7.2), as it is by now.
     lapic_write(LAPIC_REG_TPR, saved_tpr);
@@ -486,10 +480,10 @@ bool x2apic_disable(void) {
 }
 
 void lapic_eoi(void) {
-    if (!x2apic_mode) {
-        lapic_write(0xb0, 0);
+    if (lapic_in_x2apic_mode()) {
+        x2apic_write(LAPIC_REG_EOI, 0);
     } else {
-        x2apic_write(0xb0, 0);
+        lapic_write(LAPIC_REG_EOI, 0);
     }
 }
 

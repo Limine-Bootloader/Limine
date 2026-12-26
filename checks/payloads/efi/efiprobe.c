@@ -2981,6 +2981,45 @@ static void cmd_ebsignore(void) {
     (void)replace_exit_boot_services(ignored_exit_boot_services);
 }
 
+static efi_exit_boot_services pending_real_exit_boot_services;
+static uint8_t pending_vector;
+
+EFI_API static efi_status pending_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = pending_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    uint64_t apic_base = read_msr(0x1b);
+    bool x2apic = (apic_base & (1 << 10)) != 0;
+    volatile uint32_t *xapic = (volatile uint32_t *)(uintptr_t)(apic_base & 0xfffff000);
+    // This is a fixed self-IPI (Intel SDM 325462-093 Vol. 3A, 13.6.1).
+    uint32_t command = 1 << 18 | 1 << 14 | pending_vector;
+    uint32_t request = 0x200 + pending_vector / 32 * 0x10;
+
+    asm volatile ("cli" ::: "memory");
+    if (x2apic) {
+        asm volatile ("wrmsr" :: [msr] "c"(0x830), [low] "a"(command), [high] "d"(0) : "memory");
+    } else {
+        xapic[0x300 / 4] = command;
+    }
+    bool pending = false;
+    for (size_t i = 0; i < 1000000 && !pending; i++) {
+        uint32_t requests = x2apic ? (uint32_t)read_msr(0x800 + request / 16) : xapic[request / 4];
+        pending = (requests >> pending_vector % 32 & 1) != 0;
+    }
+
+    puts_late(pending ? "K ebspending=1\n" : "K ebspending=0\n");
+    return EFI_SUCCESS;
+}
+
+// ebspending:VECTOR has ExitBootServices() leave an interrupt pending in the
+// local APIC, and report whether it is.
+static void cmd_ebspending(const char *arg) {
+    pending_vector = (uint8_t)parse_hex(arg, NULL);
+    pending_real_exit_boot_services = replace_exit_boot_services(pending_exit_boot_services);
+}
+
 static void write_msr(uint32_t msr, uint64_t value) {
     asm volatile (
         "wrmsr"
@@ -4788,6 +4827,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_farfacs(tok + 8);
         } else if (sprefix(tok, "ebsiommu")) {
             cmd_ebsiommu(tok + 8);
+        } else if (sprefix(tok, "ebspending:")) {
+            cmd_ebspending(tok + 11);
         } else if (sprefix(tok, "snpaccept:")) {
             cmd_snpaccept(tok + 10);
         } else if (sprefix(tok, "tdaccept:")) {
