@@ -412,6 +412,30 @@ AMDVI_RUNNING = (1 << 3) | (1 << 4) | (1 << 7) | (1 << 8)
 VTD_ON = (1 << 31) | (1 << 26)
 
 
+@check(ports=['uefi-x86-64'], tags=['limine-protocol', 'smp'], each={'mode': ('xapic', 'x2apic')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'limine-protocol', 'smp'], each={'mode': ('x2apic-locked',)})
+def pending_interrupt_acknowledged(t, mode):
+    """An interrupt that is pending when boot services are left is acknowledged
+    before a kernel is entered [intent], be the local APIC in xAPIC mode, in
+    x2APIC mode as the kernel supports it, or in x2APIC mode as the processor
+    has no other. The last is a guest whose processor hides that from Limine,
+    as only QEMU for guests has such a processor."""
+    from cases.chainload import probe_then_limine
+    config = 'timeout: 0\n' + entry('Test', path='boot():/kernel.elf')
+    variant, machine = {
+        'xapic': ('nomp', {'cpu': 'qemu64,+x2apic'}),
+        'x2apic': ('x2apic', {'cpu': 'qemu64,+x2apic'}),
+        'x2apic-locked': ('nomp', {'cpu': 'SapphireRapids,hypervisor=off,x2apic-locked=on',
+                                   'cc': 'paravisor-snp'})
+    }[mode]
+    m = probe_then_limine(t, 'ebspending:40', config, {'/kernel.elf': HostFile(kernel_file(t, variant))}, **machine)
+    r = t.kernel_report(m)
+    t.require('K ebspending=1' in m.stream('debugcon').text(), 'an interrupt was pending')
+    t.expect_eq(r['x86.apic_mode'], mode.removesuffix('-locked'), 'APIC mode')
+    t.expect_eq(r.int('x86.lapic_requested'), 0, 'interrupts still pending')
+    t.check('x86.lapic_in_service' in r.passes, 'no interrupt in service')
+
+
 @check(ports=['uefi-ia32', 'uefi-x86-64'], tags=['limine-protocol', 'iommu'])
 def iommu_off_at_entry(t):
     """An IOMMU the firmware left on, here the EFI probe that starts Limine,
