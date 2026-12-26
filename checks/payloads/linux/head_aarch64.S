@@ -4,8 +4,8 @@
 .section .head, "ax"
 .globl _start
 _start:
+    ccmp x18, #0, #0xd, pl // MZ
     b entry
-    .long 0
     .quad 0
     .quad _image_size
     .quad IMAGE_FLAGS
@@ -14,6 +14,11 @@ _start:
     .quad 0
     .long 0x644d5241
     .long 0
+
+// Leave room for the PE header. Only the native entry reports a boot.
+.space 512 - 64
+    mov x0, xzr
+    ret
 
 entry:
     adrp x9, stub_regs

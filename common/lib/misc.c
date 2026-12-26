@@ -1,6 +1,10 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <string.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 #include <lib/libc.h>
 #include <lib/misc.h>
 #include <lib/print.h>
@@ -120,14 +124,52 @@ void *spinup_tramp_low(void *hi) {
 
 bool editor_enabled = true;
 bool help_hidden = false;
-// Whether the firmware has Secure Boot enabled, and whether Limine enforces it
-// too.
+// Firmware policy applies even without an enrolled config checksum.
 bool misc_firmware_secure_boot = false;
+// Hashes on native resources also require an enrolled checksum.
 bool secure_boot_active = false;
 
 uint64_t usec_at_bootloader_entry;
 
 #if defined(UEFI)
+void misc_init_secure_boot(void) {
+    struct efi_guid global_variable = EFI_GLOBAL_VARIABLE;
+    uint32_t expected_attrs = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+    uint32_t sb_attrs = 0;
+    uint32_t sm_attrs = 0;
+    uint8_t secure_boot = 0;
+    uint8_t setup_mode = 0;
+    size_t sb_size = sizeof(uint8_t);
+    size_t sm_size = sizeof(uint8_t);
+    efi_status sb_status = gRT->get_variable(
+        L"SecureBoot", &global_variable, &sb_attrs, &sb_size, &secure_boot
+    );
+    bool sb_read = sb_status == EFI_SUCCESS && sb_size == sizeof(uint8_t);
+    if (sb_status == EFI_NOT_FOUND || (sb_read && secure_boot == 0)) {
+        return;
+    }
+
+    efi_status sm_status = gRT->get_variable(
+        L"SetupMode", &global_variable, &sm_attrs, &sm_size, &setup_mode
+    );
+    bool sm_valid = sm_status == EFI_SUCCESS && sm_size == sizeof(uint8_t)
+                 && (sm_attrs & expected_attrs) == expected_attrs && setup_mode <= 1;
+
+    // Some firmware leaves SecureBoot set in Setup Mode.
+    if (sm_valid && setup_mode == 1) {
+        return;
+    }
+
+    // Some firmware reports SecureBoot without exposing SetupMode.
+    if (!sb_read || secure_boot != 1 || (sb_attrs & expected_attrs) != expected_attrs
+     || (sm_status != EFI_NOT_FOUND && !sm_valid)) {
+        panic(false, "uefi: Cannot determine the firmware Secure Boot state");
+    }
+
+    misc_firmware_secure_boot = true;
+    editor_enabled = false;
+}
+
 bool is_efi_serial_present(void) {
     efi_status status;
     struct efi_serial_io_protocol *serial_io = NULL;
@@ -223,7 +265,7 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
     size_t size = 0;
     void *dtb = NULL;
 
-    {
+    if (!misc_firmware_secure_boot || config_authenticated) {
         char *dtb_path = NULL;
         bool soft_panic = false;
         if (config != NULL) {
@@ -282,8 +324,16 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
         struct efi_guid dtb_guid = EFI_DTB_TABLE_GUID;
         for (size_t i = 0; i < gST->number_of_table_entries; i++) {
             struct efi_configuration_table *cur_table = &gST->configuration_table[i];
-            if (memcmp(&cur_table->vendor_guid, &dtb_guid, sizeof(struct efi_guid)))
+            if (memcmp(&cur_table->vendor_guid, &dtb_guid, sizeof(struct efi_guid)) != 0) {
                 continue;
+            }
+            if (cur_table->vendor_table == NULL
+             || fdt_check_header(cur_table->vendor_table) != 0) {
+                if (required) {
+                    panic(true, "dtb: Invalid firmware device tree blob");
+                }
+                break;
+            }
             size = fdt_totalsize(cur_table->vendor_table);
             if (measure) {
                 tpm_measure(TPM_PCR_LOADED_IMAGES, TPM_EV_IPL,

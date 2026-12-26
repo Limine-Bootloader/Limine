@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdnoreturn.h>
@@ -8,6 +9,7 @@
 #include <lib/misc.h>
 #include <lib/acpi.h>
 #include <drivers/disk.h>
+#include <fs/file.h>
 #include <lib/term.h>
 #include <lib/fb.h>
 #include <lib/uri.h>
@@ -362,64 +364,58 @@ load:
 
 #elif defined(UEFI)
 
-static struct efi_device_path_protocol *build_relative_efi_file_path(struct file_handle *image) {
-    // The file path stored in EFI_LOADED_IMAGE_PROTOCOL::FilePath is
-    // expected to be relative to the EFI_LOADED_IMAGE_PROTOCOL::DeviceHandle.
-    // For this reason the EFI_DEVICE_PATH_PROTOCOL of the efi_part_handle
-    // is not used as a prefix. This likely also means that the returned
-    // path cannot be given to gBS->LoadImage() directly.
-
-    size_t original_path_chars = strlen(image->path);
+static struct efi_device_path_protocol *build_relative_efi_file_path(
+    const struct file_handle *image
+) {
+    // EFI_LOADED_IMAGE_PROTOCOL::FilePath is relative to DeviceHandle.
+    if (image->path == NULL) {
+        panic(true, "efi: Invalid image path");
+    }
+    size_t original_path_chars = strnlen(image->path, image->path_len);
+    if (original_path_chars == image->path_len) {
+        panic(true, "efi: Invalid image path");
+    }
 
     // UTF-16 never takes more code units than UTF-8 takes bytes; one more is
     // for the backslash rooting the path, as firmware roots those of the
     // images it loads.
-    size_t efi_file_path_alloc_len = (original_path_chars + 2) * sizeof(uint16_t);
+    size_t units = CHECKED_ADD(original_path_chars, 2, panic(true, "efi: Image path too long"));
+    size_t efi_file_path_alloc_len = CHECKED_MUL(
+        units, sizeof(uint16_t), panic(true, "efi: Image path too long")
+    );
     uint16_t *efi_file_path = ext_mem_alloc(efi_file_path_alloc_len);
 
-    size_t efi_file_path_chars;
-    utf8_to_utf16(efi_file_path + 1, original_path_chars + 1, image->path, original_path_chars, &efi_file_path_chars);
-
     efi_file_path[0] = '\\';
-    bool leading_slash = true;
-    size_t j = 1;
-    for (size_t i = 1; i <= efi_file_path_chars; i++) {
-        if (efi_file_path[i] == '/' && leading_slash) {
-            continue;
-        }
-        leading_slash = false;
-        efi_file_path[j++] = efi_file_path[i] == '/' ? '\\' : efi_file_path[i];
+    size_t chars = uri_efi_path(efi_file_path + 1, image->path, original_path_chars);
+    if (chars == 0) {
+        pmm_free(efi_file_path, efi_file_path_alloc_len);
+        panic(true, "efi: Invalid image path");
     }
-    efi_file_path[j] = 0;
-
-
-    size_t efi_file_path_len = ((j + 1) * sizeof(uint16_t));
-    size_t path_item_len     = sizeof(struct efi_device_path_protocol) + efi_file_path_len;
-    size_t end_item_len      = sizeof(struct efi_device_path_protocol);
-    size_t alloc_len         = path_item_len + end_item_len;
-
-    if (path_item_len > 0xffff) {
+    size_t max_chars = (UINT16_MAX - sizeof(struct efi_device_path_protocol)) / sizeof(uint16_t);
+    if (chars > max_chars - 2) {
+        pmm_free(efi_file_path, efi_file_path_alloc_len);
         panic(true, "efi: Image path too long for device path node");
     }
+    size_t efi_file_path_len = (chars + 2) * sizeof(uint16_t);
+    size_t path_item_len = sizeof(struct efi_device_path_protocol) + efi_file_path_len;
+    size_t end_item_len = sizeof(struct efi_device_path_protocol);
+    size_t alloc_len = path_item_len + end_item_len;
 
-    struct efi_device_path_protocol *device_path;
+    struct efi_device_path_protocol *device_path = NULL;
     efi_status status = gBS->allocate_pool(EFI_LOADER_DATA, alloc_len, (void **)&device_path);
-    if (status) {
+    if (status != EFI_SUCCESS || device_path == NULL) {
+        pmm_free(efi_file_path, efi_file_path_alloc_len);
         panic(true, "efi: AllocatePool() failure (%X)", (uint64_t)status);
     }
 
     struct efi_filepath_device_path *path_item = (struct efi_filepath_device_path *)device_path;
     path_item->header.type = EFI_MEDIA_DEVICE_PATH;
     path_item->header.sub_type = EFI_MEDIA_FILEPATH_DP;
-    path_item->header.length[0] = path_item_len;
-    path_item->header.length[1] = path_item_len >> 8;
+    efi_set_device_path_node_length(path_item, path_item_len);
     memcpy(&path_item->path_name, efi_file_path, efi_file_path_len);
 
     struct efi_device_path_protocol *end_item = (void *)device_path + path_item_len;
-    end_item->type = EFI_END_DEVICE_PATH_TYPE;
-    end_item->sub_type = EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE;
-    end_item->length[0] = end_item_len;
-    end_item->length[1] = end_item_len >> 8;
+    efi_set_device_path_end_node(end_item);
 
     pmm_free(efi_file_path, efi_file_path_alloc_len);
     return device_path;
@@ -436,19 +432,26 @@ static struct efi_device_path_protocol *build_full_efi_file_path(
     struct efi_guid dp_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
     struct efi_device_path_protocol *part_path = NULL;
     efi_status status = gBS->handle_protocol(part_handle, &dp_guid, (void **)&part_path);
-    if (status != 0) {
+    if (status != EFI_SUCCESS || part_path == NULL) {
         return NULL;
     }
 
     size_t part_len = 0;
     for (;;) {
         struct efi_device_path_protocol *n = (void *)part_path + part_len;
+        uint16_t len = efi_device_path_node_length(n);
+        if (len > UINT16_MAX - part_len) {
+            return NULL;
+        }
         if (n->type == EFI_END_DEVICE_PATH_TYPE
          && n->sub_type == EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE) {
+            if (part_len == 0 || len != EFI_END_DEVICE_PATH_LENGTH) {
+                return NULL;
+            }
             break;
         }
-        uint16_t len = efi_device_path_node_length(n);
-        if (len < sizeof(struct efi_device_path_protocol)) {
+        if (len < sizeof(struct efi_device_path_protocol)
+         || n->type == EFI_END_DEVICE_PATH_TYPE) {
             return NULL;
         }
         part_len += len;
@@ -457,15 +460,48 @@ static struct efi_device_path_protocol *build_full_efi_file_path(
     size_t file_len = efi_device_path_node_length(file_path)
                     + sizeof(struct efi_device_path_protocol);
 
-    struct efi_device_path_protocol *full_path;
+    if (file_len > SIZE_MAX - part_len) {
+        return NULL;
+    }
+    struct efi_device_path_protocol *full_path = NULL;
     status = gBS->allocate_pool(EFI_LOADER_DATA, part_len + file_len, (void **)&full_path);
-    if (status != 0) {
+    if (status != EFI_SUCCESS || full_path == NULL) {
         panic(true, "efi: AllocatePool() failure (%X)", (uint64_t)status);
     }
 
     memcpy(full_path, part_path, part_len);
     memcpy((void *)full_path + part_len, file_path, file_len);
     return full_path;
+}
+
+static void release_image_source(void *ptr, size_t size) {
+    size_t pages = DIV_ROUNDUP(size, 4096, panic(false, "efi: Image size overflow"));
+    efi_status status = gBS->free_pages((uintptr_t)ptr, pages);
+    if (status != EFI_SUCCESS) {
+        panic(false, "efi: Failed to free the image source (%X)", (uint64_t)status);
+    }
+}
+
+static void release_efi_pool(void *ptr) {
+    if (ptr == NULL) {
+        return;
+    }
+    efi_status status = gBS->free_pool(ptr);
+    if (status != EFI_SUCCESS) {
+        panic(false, "efi: Failed to free image data (%X)", (uint64_t)status);
+    }
+}
+
+struct efi_device_path_protocol *chainload_efi_file_path(const struct file_handle *image) {
+    struct efi_device_path_protocol *relative = build_relative_efi_file_path(image);
+    struct efi_device_path_protocol *full = build_full_efi_file_path(
+        image->efi_part_handle, relative
+    );
+    release_efi_pool(relative);
+    if (full == NULL) {
+        panic(false, "efi: Image requires a full device path in authenticated boot");
+    }
+    return full;
 }
 
 noreturn void chainload(char *config, char *cmdline) {
@@ -477,43 +513,48 @@ noreturn void chainload(char *config, char *cmdline) {
         panic(true, "efi: Image path not specified");
     }
 
-    // The firmware's LoadImage will verify the Secure Boot signature of the
-    // chainloaded EFI application, so Limine does not need to enforce its
-    // own hash check here.
-    bool saved_secure_boot_active = secure_boot_active;
-    secure_boot_active = false;
-
-    struct file_handle *image;
-    if ((image = uri_open(image_path, MEMMAP_RESERVED, false
-#if defined(__i386__)
-        , NULL, NULL
-#endif
-    )) == NULL)
-        panic(true, "efi: Failed to open image with path `%s`. Is the path correct?", image_path);
-
-    secure_boot_active = saved_secure_boot_active;
+    struct file_handle *image = uri_open_uefi(image_path, MEMMAP_RESERVED);
+    if (image == NULL) {
+        panic(true, "efi: Failed to open image with path `%#`. Is the path correct?", image_path);
+    }
 
     efi_status status;
 
     efi_handle efi_part_handle = image->efi_part_handle;
 
     void *ptr = image->fd;
-    size_t image_size = image->size;
+    if (!image->is_memfile || ptr == NULL || image->size == 0 || image->size > SIZE_MAX
+     || image->size - 1 > UINTPTR_MAX - (uintptr_t)ptr) {
+        panic(false, "efi: Invalid image size");
+    }
+    size_t image_size = (size_t)image->size;
 
-    memmap_alloc_range_in(untouched_memmap, &untouched_memmap_entries,
-                          (uintptr_t)ptr, ALIGN_UP(image_size, 4096, panic(true, "chainload: Alignment overflow")),
-                          MEMMAP_RESERVED, MEMMAP_USABLE, true, false, true);
-
-    struct efi_device_path_protocol *efi_file_path = build_relative_efi_file_path(image);
-
+    struct efi_device_path_protocol *efi_file_path = NULL;
+    struct efi_device_path_protocol *efi_full_path = NULL;
+    if (misc_firmware_secure_boot) {
+        efi_full_path = chainload_efi_file_path(image);
+    } else {
+        efi_file_path = build_relative_efi_file_path(image);
+    }
     fclose(image);
+
+    size_t aligned_image_size = ALIGN_UP(
+        image_size, 4096, panic(false, "chainload: Alignment overflow")
+    );
+    memmap_alloc_range_in(
+        untouched_memmap, &untouched_memmap_entries, (uintptr_t)ptr, aligned_image_size,
+        MEMMAP_RESERVED, MEMMAP_USABLE, true, false,
+        true
+    );
+
     term_notready();
 
     size_t req_width = 0, req_height = 0, req_bpp = 0;
 
     char *resolution = config_get_value(config, 0, "RESOLUTION");
-    if (resolution != NULL)
+    if (resolution != NULL) {
         parse_resolution(&req_width, &req_height, &req_bpp, resolution);
+    }
 
     struct fb_info *fbinfo;
     size_t fb_count;
@@ -525,16 +566,24 @@ noreturn void chainload(char *config, char *cmdline) {
     size_t new_cmdline_size = 0;
     if (cmdline_len > 0) {
         // UTF-16 never takes more code units than UTF-8 takes bytes.
-        size_t cmdline_utf16_alloc_len = CHECKED_MUL(cmdline_len + 1, sizeof(uint16_t), panic(true, "efi: Allocation size overflow"));
+        size_t cmdline_chars = CHECKED_ADD(
+            cmdline_len, 1, panic(false, "efi: Command line size overflow")
+        );
+        size_t cmdline_utf16_alloc_len = CHECKED_MUL(
+            cmdline_chars, sizeof(uint16_t), panic(false, "efi: Allocation size overflow")
+        );
         uint16_t *cmdline_utf16 = ext_mem_alloc(cmdline_utf16_alloc_len);
 
         size_t cmdline_utf16_chars;
         utf8_to_utf16(cmdline_utf16, cmdline_len + 1, cmdline, cmdline_len, &cmdline_utf16_chars);
 
         new_cmdline_size = (cmdline_utf16_chars + 1) * sizeof(uint16_t);
+        if (new_cmdline_size > UINT32_MAX) {
+            panic(false, "efi: Command line is too large");
+        }
         status = gBS->allocate_pool(EFI_LOADER_DATA, new_cmdline_size, (void **)&new_cmdline);
-        if (status) {
-            panic(true, "efi: Allocation failure");
+        if (status != EFI_SUCCESS || new_cmdline == NULL) {
+            panic(false, "efi: Allocation failure");
         }
         memcpy(new_cmdline, cmdline_utf16, new_cmdline_size);
 
@@ -543,41 +592,71 @@ noreturn void chainload(char *config, char *cmdline) {
 
     pmm_release_uefi_mem();
 
-    struct efi_memmap_device_path memdev_path[2];
+    efi_handle new_handle = NULL;
 
-    memdev_path[0].header.type = EFI_HARDWARE_DEVICE_PATH;
-    memdev_path[0].header.sub_type = EFI_HW_MEMMAP_DP;
-    memdev_path[0].header.length[0] = sizeof(struct efi_memmap_device_path);
-    memdev_path[0].header.length[1] = sizeof(struct efi_memmap_device_path) >> 8;
-
-    memdev_path[0].memory_type       = EFI_LOADER_CODE;
-    memdev_path[0].starting_address  = (uintptr_t)ptr;
-    memdev_path[0].ending_address    = (uintptr_t)ptr + image_size;
-
-    memdev_path[1].header.type = EFI_END_DEVICE_PATH_TYPE;
-    memdev_path[1].header.sub_type = EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE;
-    memdev_path[1].header.length[0] = sizeof(struct efi_device_path_protocol);
-    memdev_path[1].header.length[1] = sizeof(struct efi_device_path_protocol) >> 8;
-
-    struct efi_device_path_protocol *memmap_path = (struct efi_device_path_protocol *)memdev_path;
-
-    efi_handle new_handle = 0;
-
-    // Firmware picks the policy it verifies an image by from its device path,
-    // and one for a file on a disk can be stricter than one for memory, so
-    // the full path is tried only when the memory-mapped one fails, as on the
-    // ThinkPad T430's firmware. A refusal on Secure Boot grounds stands.
-    status = gBS->load_image(0, efi_image_handle, memmap_path, ptr, image_size, &new_handle);
-    if (status != EFI_SUCCESS && status != EFI_SECURITY_VIOLATION && status != EFI_ACCESS_DENIED) {
-        struct efi_device_path_protocol *full_path = build_full_efi_file_path(
-            efi_part_handle, efi_file_path
+    if (misc_firmware_secure_boot) {
+        status = gBS->load_image(
+            false, efi_image_handle, efi_full_path, ptr, image_size, &new_handle
         );
-        if (full_path != NULL) {
-            status = gBS->load_image(0, efi_image_handle, full_path, ptr, image_size, &new_handle);
+        if (status != EFI_SUCCESS && new_handle != NULL) {
+            efi_status unload_status = gBS->unload_image(new_handle);
+            if (unload_status != EFI_SUCCESS) {
+                panic(
+                    false, "efi: LoadImage failure (%X); UnloadImage failure (%X)",
+                    (uint64_t)status, (uint64_t)unload_status
+                );
+            }
+            new_handle = NULL;
+        }
+        release_image_source(ptr, image_size);
+        if (status != EFI_SUCCESS || new_handle == NULL) {
+            release_efi_pool(efi_full_path);
+            release_efi_pool(new_cmdline);
+        }
+    } else {
+        struct efi_memmap_device_path memdev_path[2];
+
+        memdev_path[0].header.type = EFI_HARDWARE_DEVICE_PATH;
+        memdev_path[0].header.sub_type = EFI_HW_MEMMAP_DP;
+        memdev_path[0].header.length[0] = sizeof(struct efi_memmap_device_path);
+        memdev_path[0].header.length[1] = sizeof(struct efi_memmap_device_path) >> 8;
+
+        memdev_path[0].memory_type = EFI_LOADER_CODE;
+        memdev_path[0].starting_address = (uintptr_t)ptr;
+        memdev_path[0].ending_address = CHECKED_ADD(
+            (uintptr_t)ptr, image_size - 1, panic(false, "efi: Image range overflow")
+        );
+
+        memdev_path[1].header.type = EFI_END_DEVICE_PATH_TYPE;
+        memdev_path[1].header.sub_type = EFI_END_ENTIRE_DEVICE_PATH_SUBTYPE;
+        memdev_path[1].header.length[0] = sizeof(struct efi_device_path_protocol);
+        memdev_path[1].header.length[1] = sizeof(struct efi_device_path_protocol) >> 8;
+
+        struct efi_device_path_protocol *memmap_path = &memdev_path[0].header;
+
+        // Firmware picks the policy it verifies an image by from its device
+        // path, and one for a file on a disk can be stricter than one for
+        // memory, so the full path is tried only when the memory-mapped one
+        // fails, as on the ThinkPad T430's firmware. A refusal on Secure Boot
+        // grounds stands.
+        status = gBS->load_image(
+            false, efi_image_handle, memmap_path, ptr, image_size, &new_handle
+        );
+        if (status != EFI_SUCCESS && status != EFI_SECURITY_VIOLATION
+         && status != EFI_ACCESS_DENIED) {
+            efi_full_path = build_full_efi_file_path(efi_part_handle, efi_file_path);
+            if (efi_full_path != NULL) {
+                status = gBS->load_image(
+                    false, efi_image_handle, efi_full_path, ptr, image_size, &new_handle
+                );
+            }
         }
     }
     if (status != EFI_SUCCESS) {
         panic(false, "efi: LoadImage failure (%X)", (uint64_t)status);
+    }
+    if (new_handle == NULL) {
+        panic(false, "efi: LoadImage returned NULL handle");
     }
 
     struct efi_guid loaded_img_prot_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -585,32 +664,59 @@ noreturn void chainload(char *config, char *cmdline) {
     struct efi_loaded_image_protocol *new_handle_loaded_image = NULL;
     status = gBS->handle_protocol(new_handle, &loaded_img_prot_guid,
                                  (void **)&new_handle_loaded_image);
-    if (status) {
+    if (status != EFI_SUCCESS || new_handle_loaded_image == NULL) {
+        if (misc_firmware_secure_boot) {
+            efi_status unload_status = gBS->unload_image(new_handle);
+            if (unload_status != EFI_SUCCESS) {
+                if (status == EFI_SUCCESS) {
+                    panic(
+                        false, "efi: HandleProtocol returned NULL image; UnloadImage failure (%X)",
+                        (uint64_t)unload_status
+                    );
+                }
+                panic(
+                    false, "efi: HandleProtocol failure (%X); UnloadImage failure (%X)",
+                    (uint64_t)status, (uint64_t)unload_status
+                );
+            }
+            release_efi_pool(efi_full_path);
+            release_efi_pool(new_cmdline);
+        }
+        if (status == EFI_SUCCESS) {
+            panic(false, "efi: HandleProtocol returned NULL image");
+        }
         panic(false, "efi: HandleProtocol failure (%X)", (uint64_t)status);
     }
 
-    if (efi_part_handle != 0) {
+    if (!misc_firmware_secure_boot) {
+        if (efi_part_handle != NULL) {
+            new_handle_loaded_image->device_handle = efi_part_handle;
+        }
+        new_handle_loaded_image->file_path = efi_file_path;
+    } else if (new_handle_loaded_image->device_handle == NULL && efi_part_handle != NULL) {
         new_handle_loaded_image->device_handle = efi_part_handle;
     }
 
-    new_handle_loaded_image->file_path = efi_file_path;
-
-    if (cmdline_len > 0) {
-        new_handle_loaded_image->load_options_size = new_cmdline_size;
-        new_handle_loaded_image->load_options = new_cmdline;
-    } else {
-        new_handle_loaded_image->load_options_size = 0;
-        new_handle_loaded_image->load_options = NULL;
-    }
+    new_handle_loaded_image->load_options_size = new_cmdline_size;
+    new_handle_loaded_image->load_options = new_cmdline;
 
     bli_on_boot();
 
+    bool application = new_handle_loaded_image->image_code_type == EFI_LOADER_CODE;
     size_t exit_data_size = 0;
     uint16_t *exit_data = NULL;
     efi_status exit_status = gBS->start_image(new_handle, &exit_data_size, &exit_data);
 
+    if (misc_firmware_secure_boot) {
+        release_efi_pool(efi_full_path);
+        // A successful driver stays resident (UEFI 2.11 section 7.4.3).
+        if (application || EFI_ERROR(exit_status)) {
+            release_efi_pool(new_cmdline);
+        }
+    }
+
     status = gBS->exit(efi_image_handle, exit_status, exit_data_size, exit_data);
-    if (status) {
+    if (status != EFI_SUCCESS) {
         panic(false, "efi: Exit failure (%X)", (uint64_t)status);
     }
 

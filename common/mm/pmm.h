@@ -75,6 +75,7 @@ void pmm_free(void *ptr, uint64_t length);
 void *pmm_realloc(void *old_ptr, uint64_t old_size, uint64_t new_size);
 
 #if defined(UEFI)
+void pmm_release_uefi_image_space(uint64_t needed);
 void pmm_release_uefi_mem(void);
 void pmm_leave_firmware_allocations(void);
 #endif

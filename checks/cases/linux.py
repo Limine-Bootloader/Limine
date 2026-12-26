@@ -9,7 +9,7 @@ from harness import efivars
 from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from harness.report import Report, fnv1a, unescape
-from cases._common import descriptor, entry, wait_panic, wait_done_or_panic
+from cases._common import descriptor, entry, read, wait_panic, wait_done_or_panic
 
 NON_X86 = ['uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64']
 STUB_ARCH = {'uefi-aarch64': 'aarch64', 'uefi-riscv64': 'riscv64', 'uefi-loongarch64': 'loongarch64'}
@@ -556,8 +556,7 @@ def linux_modules_over_half_of_memory(t):
 @check(ports=ALL_PORTS, tags=['linux'])
 def linux_module_hashes(t):
     """The hash of every module is checked, a compressed one's against what is
-    on the disk, and a mismatch panics, or asks with hash_mismatch_panic: no,
-    where Y boots with the module as it is."""
+    on the disk, and a mismatch panics."""
     contents = [b'the first', b'', b'the third\n' * 5000, b'the fourth']
     packed = gzip.compress(contents[2], mtime=0)
     files = {'/a': contents[0], '/empty': b'', '/c.gz': packed, '/d': contents[3]}
@@ -573,11 +572,30 @@ def linux_module_hashes(t):
     message = 'BLAKE2b hash for URI `boot():/d` does not match!'
     m = boot_modules(t, files, wrong)
     t.expect_eq(wait_panic(t, m)[0], message, 'one wrong')
-    m.stop()
-    m = boot_modules(t, files, wrong, globals_='hash_mismatch_panic: no\n')
-    t.wait_text(m, 'Press Y to continue')
+
+
+@check(ports=UEFI_PORTS, tags=['linux', 'tpm'])
+def linux_module_hash_mismatch_measured(t):
+    """Once measurements have begun a mismatch must halt without a retry."""
+    from cases.tpm import tcg2_boot, tcg2_extends
+    kernel = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
+    first = b'the first'
+    modules = [(f'boot():/a#{blake2b(first).hexdigest()}', None),
+               (f'boot():/b#{blake2b(b"other").hexdigest()}', None)]
+    config = ('timeout: 0\nserial: yes\nmeasured_boot: yes\nhash_mismatch_panic: no\n'
+              + entry('Linux', protocol='linux', path='boot():/Image', cmdline='x', modules=modules))
+    m = tcg2_boot(t, 0, config, {'/Image': kernel, '/a': first, '/b': b'the second'})
+    t.wait_serial_text(m, 'System halted.', timeout=60)
+    text = t.serial_plain(m)
+    t.check('PANIC: BLAKE2b hash for URI `boot():/b` does not match!' in text, 'second hash mismatch')
+    t.check('Press Y' not in text and 'Press a key' not in text, 'no prompt to ignore the mismatch')
     m.press('y')
-    t.expect_eq(initrd_report(t, m), expected, 'one wrong, and Y pressed: the initrd')
+    t.wait_serial_text(m, 'System halted.')
+    output = m.stream(t.kernel_channel).text()
+    t.check('B LINUX' not in output, 'no kernel entry')
+    t.expect_eq([e[2] for e in tcg2_extends(output) if e[0] == 9],
+                [int(fnv1a(data), 16) for data in (config.encode(), kernel, first)],
+                'exactly one config, kernel, and first module measured')
 
 
 @check(ports=['bios'], tags=['linux', 'hostile'])

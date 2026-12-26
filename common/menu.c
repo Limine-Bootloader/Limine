@@ -1553,7 +1553,7 @@ static const char *uefi_shell_filename(void) {
 
 static bool uefi_shell_available(void) {
     // Only what the verified config describes may boot under enforcement.
-    if (secure_boot_active) {
+    if (misc_firmware_secure_boot) {
         return false;
     }
 
@@ -1728,6 +1728,11 @@ noreturn void _menu(bool first_run) {
             if (init_config_disk(boot_volume)) {
 #endif
             volume_iterate_parts(boot_volume,
+#if defined(UEFI)
+                if (_PART == boot_volume) {
+                    continue;
+                }
+#endif
                 if (!init_config_disk(_PART)) {
                     boot_volume = _PART;
                     break;
@@ -1738,6 +1743,15 @@ noreturn void _menu(bool first_run) {
 #endif
         }
     }
+
+#if defined(UEFI)
+    if (misc_firmware_secure_boot) {
+        if (!config_ready) {
+            panic(false, "config: Configuration file not found in authenticated boot");
+        }
+        editor_enabled = false;
+    }
+#endif
 
 #if defined(__riscv)
     init_riscv(NULL);
@@ -1794,23 +1808,15 @@ noreturn void _menu(bool first_run) {
     serial_initialise();
 #endif
 
-    char *hash_mismatch_panic_str = config_get_value(NULL, 0, "HASH_MISMATCH_PANIC");
-    hash_mismatch_panic = hash_mismatch_panic_str == NULL || strcasecmp(hash_mismatch_panic_str, "no") != 0;
-
-    if (secure_boot_active) {
-        hash_mismatch_panic = true;
-        editor_enabled = false;
-    }
-
 #if defined(UEFI)
-    char *measured_boot_str = config_get_value(NULL, 0, "MEASURED_BOOT");
-    measured_boot = measured_boot_str != NULL && strcmp(measured_boot_str, "yes") == 0;
-    if (secure_boot_active) {
-        measured_boot = true;
-    }
-    // Cannot do measured boot without a TPM/CC interface.
-    if (!tpm_present()) {
-        measured_boot = false;
+    if (misc_firmware_secure_boot) {
+        measured_boot = tpm_present();
+        if (first_run) {
+            tpm_warn_capabilities();
+        }
+    } else {
+        char *setting = config_get_value(NULL, 0, "MEASURED_BOOT");
+        measured_boot = tpm_present() && setting != NULL && strcmp(setting, "yes") == 0;
     }
 
     // Measure the on-disk config bytes now that measured_boot is final.
@@ -1823,7 +1829,7 @@ noreturn void _menu(bool first_run) {
 #endif
 
     char *editor_enabled_str = config_get_value(NULL, 0, "EDITOR_ENABLED");
-    if (editor_enabled_str != NULL && !secure_boot_active) {
+    if (editor_enabled_str != NULL && !misc_firmware_secure_boot) {
         editor_enabled = strcmp(editor_enabled_str, "yes") == 0;
     }
 
@@ -1852,14 +1858,18 @@ noreturn void _menu(bool first_run) {
     }
     format_fg_rgb_escape(interface_help_colour_bright, help_bright_rgb);
 
+#if defined(UEFI)
     bool custom_branding = false;
+#endif
     {
         char *tmp = config_get_value(NULL, 0, "INTERFACE_BRANDING");
         if (tmp != NULL) {
             size_t len = strlen(tmp) + 1;
             menu_branding = ext_mem_alloc(len);
             memcpy(menu_branding, tmp, len);
+#if defined(UEFI)
             custom_branding = true;
+#endif
         }
     }
     if (menu_branding == NULL) {
@@ -1898,13 +1908,15 @@ noreturn void _menu(bool first_run) {
 #endif
     }
 
-    if (secure_boot_active && !custom_branding) {
+#if defined(UEFI)
+    if (misc_firmware_secure_boot && !custom_branding) {
         const char *suffix = ", Secure Boot)";
         size_t suffix_len = strlen(suffix) + 1;
         size_t old_len = strlen(menu_branding);
         menu_branding = pmm_realloc(menu_branding, old_len + 1, old_len + suffix_len);
         memcpy(menu_branding + old_len - 1, suffix, suffix_len);
     }
+#endif
 
     {
         char *tmp = config_get_value(NULL, 0, "INTERFACE_BRANDING_COLOUR");
@@ -2525,8 +2537,24 @@ noreturn void boot(char *config) {
 
     char *proto = config_get_value(config, 0, "PROTOCOL");
     if (proto == NULL) {
-        panic(true, "Boot protocol not specified for this entry");
+        panic(!misc_firmware_secure_boot, "Boot protocol not specified for this entry");
     }
+
+#if defined(UEFI)
+    if (misc_firmware_secure_boot) {
+        bool native = strcmp(proto, "limine") == 0;
+#if defined(__x86_64__) || defined(__i386__)
+        native = native || strcmp(proto, "multiboot") == 0 || strcmp(proto, "multiboot1") == 0
+              || strcmp(proto, "multiboot2") == 0;
+#endif
+        bool enrolled_native = config_authenticated && native;
+        if (!enrolled_native && strcmp(proto, "linux") != 0
+         && strcmp(proto, "efi") != 0 && strcmp(proto, "uefi") != 0
+         && strcmp(proto, "efi_chainload") != 0 && strcmp(proto, "efi_boot_entry") != 0) {
+            panic(false, "boot: Protocol is unavailable with firmware Secure Boot");
+        }
+    }
+#endif
 
     if (!strcmp(proto, "limine")) {
 #if defined(__riscv)
@@ -2534,6 +2562,13 @@ noreturn void boot(char *config) {
 #endif
         limine_load(config, cmdline);
     } else if (!strcmp(proto, "linux")) {
+#if defined(UEFI)
+        if (misc_firmware_secure_boot && !config_authenticated
+         && (config_get_value(config, 0, "DTB_PATH") != NULL
+          || config_get_value(NULL, 0, "GLOBAL_DTB") != NULL)) {
+            panic(false, "linux: External device trees are unavailable in authenticated boot");
+        }
+#endif
 #if defined(__riscv)
         init_riscv(config);
 #endif

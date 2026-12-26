@@ -84,6 +84,9 @@ struct linux_efi_tpm_event_log {
     uint8_t log[];
 } __attribute__((packed));
 
+struct file_handle;
+
+void linux_verify_kernel(const struct file_handle *kernel_file);
 void linux_install_efi_tpm_event_log(void);
 uint8_t linux_secure_boot_mode(void);
 

@@ -1,6 +1,5 @@
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <stdnoreturn.h>
 #include <lib/term.h>
 #include <lib/real.h>
@@ -65,25 +64,8 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
 
     disk_create_index();
 
-    // Detect UEFI Secure Boot
-    {
-        struct efi_guid global_variable = EFI_GLOBAL_VARIABLE;
-        uint8_t secure_boot = 0;
-        size_t sb_size = sizeof(secure_boot);
-        efi_status sb_status = gRT->get_variable(L"SecureBoot", &global_variable, NULL, &sb_size, &secure_boot);
-        if (sb_status == EFI_SUCCESS && secure_boot == 1) {
-            uint8_t setup_mode = 0;
-            size_t sm_size = sizeof(setup_mode);
-            efi_status sm_status = gRT->get_variable(L"SetupMode", &global_variable, NULL, &sm_size, &setup_mode);
-            if (sm_status != EFI_SUCCESS || setup_mode == 0) {
-                misc_firmware_secure_boot = true;
-                // Only an enrolled config checksum has Limine enforce it
-                // (USAGE.md).
-                secure_boot_active = config_checksum_enrolled();
-            }
-        }
-    }
-
+    misc_init_secure_boot();
+    secure_boot_active = misc_firmware_secure_boot && config_checksum_enrolled();
     tpm_init();
 
     boot_volume = NULL;
@@ -92,6 +74,9 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
     for (size_t j = 0; j < 25; j++) {
         if (current_handle == NULL) {
 could_not_match:
+            if (misc_firmware_secure_boot) {
+                panic(false, "uefi: Cannot match boot device handle in authenticated boot");
+            }
             print("WARNING: Could not meaningfully match the boot device handle with a volume.\n");
             print("         Using the first volume containing a Limine configuration!\n");
             print("\n");

@@ -277,6 +277,10 @@ noreturn void linux_load(char *config, char *cmdline) {
     )) == NULL)
         panic(true, "linux: Failed to open kernel with path `%#`. Is the path correct?", kernel_path);
 
+#if defined(UEFI)
+    linux_verify_kernel(kernel_file);
+#endif
+
     // Minimum size check: need at least 0x206 bytes for signature at 0x202
     if (kernel_file->size < 0x206) {
         panic(true, "linux: Kernel file too small");
@@ -530,6 +534,10 @@ noreturn void linux_load(char *config, char *cmdline) {
     modules_mem_base = ALIGN_DOWN(modules_mem_base, 0x100000);
 
     for (;;) {
+        if (size_of_all_modules == 0) {
+            modules_mem_base = 0;
+            break;
+        }
         if (modules_mem_base < 0x100000) {
 #if defined(UEFI) && defined(__x86_64__)
             if (xlf_64bit_entry) {
@@ -563,14 +571,18 @@ noreturn void linux_load(char *config, char *cmdline) {
         size_t padded_size = ALIGN_UP(module_size, 4,
             panic(true, "linux: Total module size overflow"));
 
-        uri_read(modules[i], module_path, (void *)_modules_mem_base);
-        memset((void *)(_modules_mem_base + module_size), 0,
-               padded_size - module_size);
+        // An empty module still needs a valid address for its hash and
+        // measurement, even when the initrd ends at 4GiB on IA-32.
+        uint8_t empty = 0;
+        void *data = module_size == 0 ? &empty : (void *)_modules_mem_base;
+        uri_read(modules[i], module_path, data);
+        memset(data + module_size, 0, padded_size - module_size);
 
 #if defined(UEFI)
         tpm_measure_path(TPM_PCR_BOOT_AUTH, TPM_EV_IPL, "module_path: ", module_path);
-        tpm_measure(TPM_PCR_LOADED_IMAGES, TPM_EV_IPL,
-                    (void *)_modules_mem_base, module_size, "module_path: ", module_path);
+        tpm_measure(
+            TPM_PCR_LOADED_IMAGES, TPM_EV_IPL, data, module_size, "module_path: ", module_path
+        );
 #endif
 
         _modules_mem_base += padded_size;

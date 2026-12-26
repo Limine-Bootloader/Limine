@@ -2,6 +2,8 @@
 #define LIB__URI_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <fs/file.h>
 
 bool uri_resolve(char *uri, char **resource, char **root, char **path, char **hash);
@@ -23,10 +25,16 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
 #endif
 );
 
-// Same as uri_open, for a resource the boot can do without: a problem that
-// would return to the menu, or a failure to decompress, is printed instead and
-// NULL is returned, and so is a hash mismatch, whatever hash_mismatch_panic
-// says.
+#if defined(UEFI)
+// Write a relative UTF-16 path into a buffer of at least len + 1 units.
+size_t uri_efi_path(uint16_t *dest, const char *path, size_t len);
+
+// LoadImage authorises the EFI application. Check a hash if supplied, and
+// require one before decompressing under Secure Boot.
+struct file_handle *uri_open_uefi(char *uri, uint32_t type);
+#endif
+
+// An optional resource can be skipped on error, including a hash mismatch.
 struct file_handle *uri_open_optional(char *uri, uint32_t type, bool allow_high_mem
 #if defined(__i386__)
     , void (*memcpy_to_64)(uint64_t dst, void *src, size_t count)

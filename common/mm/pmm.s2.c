@@ -491,7 +491,57 @@ static void pmm_claim_uefi_pages(efi_physical_address base, size_t page_count) {
 #define CLAIMED_UP_FRONT_TOP ((uint64_t)0)
 #endif
 
-static bool claim_on_demand = false;
+no_unwind static bool claim_on_demand = false;
+
+void pmm_release_uefi_image_space(uint64_t needed) {
+    // LoadImage() needs contiguous pages. Only give back memory we claimed up
+    // front and have not put to use since.
+    needed = ALIGN_UP(needed, PAGE_SIZE, return);
+    uint64_t base = 0;
+    uint64_t length = 0;
+    for (size_t i = 0; i < untouched_memmap_entries; i++) {
+        const struct memmap_entry *owned = &untouched_memmap[i];
+        if (owned->type != MEMMAP_USABLE || owned->length <= length) {
+            continue;
+        }
+        uint64_t top = CHECKED_ADD(owned->base, owned->length, continue);
+        if (top > CLAIMED_UP_FRONT_TOP) {
+            continue;
+        }
+
+        for (size_t j = 0; j < memmap_entries; j++) {
+            if (memmap[j].type != MEMMAP_USABLE || memmap[j].length <= length) {
+                continue;
+            }
+            uint64_t start = MAX(owned->base, memmap[j].base);
+            uint64_t end = MIN(top, CHECKED_ADD(memmap[j].base, memmap[j].length, continue));
+            if (start >= end) {
+                continue;
+            }
+            uint64_t size = end - start;
+            if (align_entry(&start, &size) && size > length) {
+                base = start;
+                length = size;
+            }
+        }
+    }
+
+    if (length > needed) {
+        base += length - needed;
+        length = needed;
+    }
+    if (length == 0 || gBS->free_pages(base, length / PAGE_SIZE) != EFI_SUCCESS) {
+        return;
+    }
+
+    // The firmware may keep pages after UnloadImage(). Claim them as needed,
+    // even on IA-32.
+    memmap_alloc_range_in(
+        untouched_memmap, &untouched_memmap_entries, base, length, MEMMAP_EFI_RECLAIMABLE,
+        MEMMAP_USABLE, true, false, false
+    );
+    claim_on_demand = true;
+}
 
 static bool pmm_first_unclaimed(
     uint64_t base,

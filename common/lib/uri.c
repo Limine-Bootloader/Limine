@@ -1,20 +1,25 @@
-#include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 #include <lib/uri.h>
+#include <compress/gzip.h>
+#include <crypt/hash.h>
+#include <drivers/disk.h>
+#include <fs/file.h>
+#include <lib/config.h>
+#include <lib/guid.h>
+#include <lib/libc.h>
 #include <lib/misc.h>
 #include <lib/part.h>
-#include <drivers/disk.h>
-#include <lib/libc.h>
-#include <lib/config.h>
-#include <fs/file.h>
-#include <mm/pmm.h>
 #include <lib/print.h>
-#include <lib/term.h>
+#if defined(UEFI)
+#   include <lib/utf.h>
+#endif
+#include <mm/pmm.h>
 #include <pxe/tftp.h>
-#include <menu.h>
-#include <lib/getchar.h>
-#include <crypt/hash.h>
-#include <compress/gzip.h>
 
 static bool optional_resource = false;
 static bool leave_unread = false;
@@ -274,10 +279,67 @@ static struct file_handle *uri_boot_dispatch(char *s_part, char *path) {
     return fopen(volume, path);
 }
 
+#if defined(UEFI)
+// Resolve the same path for the file read and for LoadImage.
+static bool normalise_path(char *path) {
+    size_t i = 0, out = 0;
+    while (path[i] != 0) {
+        while (path[i] == '/' || path[i] == '\\') {
+            i++;
+        }
+        size_t start = i;
+        while (path[i] != 0 && path[i] != '/' && path[i] != '\\') {
+            i++;
+        }
+        size_t len = i - start;
+        if (len == 0 || (len == 1 && path[start] == '.')) {
+            continue;
+        }
+        if (len == 2 && path[start] == '.' && path[start + 1] == '.') {
+            if (out == 0) {
+                return false;
+            }
+            while (out > 0 && path[out - 1] != '/') {
+                out--;
+            }
+            if (out > 0) {
+                out--;
+            }
+            continue;
+        }
+        if (out > 0) {
+            path[out++] = '/';
+        }
+        memmove(path + out, path + start, len);
+        out += len;
+    }
+    path[out] = 0;
+    return out != 0;
+}
+
+size_t uri_efi_path(uint16_t *dest, const char *path, size_t len) {
+    while (len > 0 && *path == '/') {
+        path++;
+        len--;
+    }
+    size_t chars;
+    utf8_to_utf16(dest, len + 1, path, len, &chars);
+    for (size_t i = 0; i < chars; i++) {
+        if (dest[i] == '/') {
+            dest[i] = '\\';
+        }
+    }
+    return chars;
+}
+#endif
+
 // Release a range of memory previously reserved with memmap_alloc_range.
 // Works for both low and high addresses, unlike pmm_free which truncates
 // on 32-bit builds.
 static void uri_release_range(uint64_t addr, uint64_t count) {
+    if (count == 0) {
+        count = 4096;
+    }
     count = ALIGN_UP(count, 4096, panic(false, "uri: alignment overflow"));
     memmap_alloc_range(addr, count, MEMMAP_USABLE, 0, false, false, true);
 }
@@ -329,29 +391,15 @@ static void uri_high_close(struct file_handle *fh) {
 }
 #endif
 
-// Returns whether to use the resource anyway.
-static bool uri_hash_mismatch(const struct hash_reference *hash_ref, const char *uri) {
-    if (hash_mismatch_panic || optional_resource) {
-        URI_ERROR("%s hash for URI `%#` does not match!",
-                  hash_type_name(hash_ref->type), uri);
-        return false;
-    }
-
-    print("WARNING: %s hash for URI `%#` does not match!\n"
-          "         Press Y to continue, press any other key to return to menu...",
-          hash_type_name(hash_ref->type), uri);
-
-    char ch = getchar();
-    if (ch != 'Y' && ch != 'y') {
-        // menu()'s rewind forgets the framebuffer setup without undoing it.
-        term_notready();
-        menu(false);
-    }
-    print("\n");
-    return true;
+static void uri_hash_mismatch(const struct hash_reference *hash_ref, const char *uri) {
+    URI_ERROR("%s hash for URI `%#` does not match!", hash_type_name(hash_ref->type), uri);
 }
 
-struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
+static struct file_handle *uri_open_internal(
+    char *uri,
+    uint32_t type,
+    bool allow_high_mem,
+    bool require_hash
 #if defined(__i386__)
     , void (*memcpy_to_64)(uint64_t dst, void *src, size_t count)
     , void (*memcpy_from_64)(void *dst, uint64_t src, size_t count)
@@ -363,8 +411,6 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
     }
 #endif
 
-    struct file_handle *raw;
-
     char *resource = NULL, *root = NULL, *path = NULL, *hash = NULL;
     if (!uri_resolve(uri, &resource, &root, &path, &hash)) {
         return NULL;
@@ -372,9 +418,24 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
 
     bool gz_compressed = *resource == '$';
     if (gz_compressed) {
+        if (misc_firmware_secure_boot) {
+            if (!config_authenticated) {
+                URI_ERROR("uri: Compressed URIs are unavailable in authenticated boot");
+                return NULL;
+            }
+            // LoadImage can only check the result, after the decoder ran.
+            require_hash = true;
+        }
         resource++;
     }
 
+#if defined(UEFI)
+    if (misc_firmware_secure_boot && !normalise_path(path)) {
+        return NULL;
+    }
+#endif
+
+    struct file_handle *raw;
     if (!strcmp(resource, "hdd")) {
         raw = uri_hdd_dispatch(root, path);
     } else if (!strcmp(resource, "odd")) {
@@ -398,7 +459,7 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
         return NULL;
     }
 
-    if (secure_boot_active && hash == NULL) {
+    if (require_hash && hash == NULL) {
         URI_ERROR("Secure Boot is active and URI `%#` has no associated hash!", uri);
         fclose(raw);
         return NULL;
@@ -471,7 +532,8 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
 
             pmm_free(pool, 0x100000);
 
-            if (!hash_check(hashed, &hash_ref) && !uri_hash_mismatch(&hash_ref, uri)) {
+            if (!hash_check(hashed, &hash_ref)) {
+                uri_hash_mismatch(&hash_ref, uri);
                 fclose(hashed);
                 uri_release_range(compressed_addr, compressed_size);
                 pmm_free(raw_path_copy, raw_path_len);
@@ -499,8 +561,8 @@ struct file_handle *uri_open(char *uri, uint32_t type, bool allow_high_mem
             uint8_t digest[HASH_MAX_BYTES];
             hash_buffer(hash_ref.type, digest, hash_ref.digest_size,
                         compressed_low, compressed_size);
-            if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0
-             && !uri_hash_mismatch(&hash_ref, uri)) {
+            if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0) {
+                uri_hash_mismatch(&hash_ref, uri);
                 uri_release_range(compressed_addr, compressed_size);
                 pmm_free(raw_path_copy, raw_path_len);
                 return NULL;
@@ -681,7 +743,9 @@ grew:;
         // hand the OS up to 64 MiB of slack typed as `type`. Keep at least
         // one page so the returned handle has a valid address.
         uint64_t kept = ALIGN_UP(buf_len, 4096, panic(true, "uri: alignment overflow"));
-        if (kept == 0) kept = 4096;
+        if (kept == 0) {
+            kept = 4096;
+        }
         if (kept < buf_cap) {
             uri_release_range(buf_addr + kept, buf_cap - kept);
             buf_cap = kept;
@@ -704,8 +768,8 @@ grew:;
     }
 
     // Finalise the hash check now that every byte has flowed through the filter.
-    if (hash_fh != NULL && !hash_check(hash_fh, &hash_ref)
-     && !uri_hash_mismatch(&hash_ref, uri)) {
+    if (hash_fh != NULL && !hash_check(hash_fh, &hash_ref)) {
+        uri_hash_mismatch(&hash_ref, uri);
         fclose(top);
         uri_release_range(buf_addr, buf_len);
         pmm_free(raw_path_copy, raw_path_len);
@@ -737,12 +801,45 @@ grew:;
     return out;
 }
 
+struct file_handle *uri_open(
+    char *uri,
+    uint32_t type,
+    bool allow_high_mem
+#if defined(__i386__)
+    , void (*memcpy_to_64)(uint64_t dst, void *src, size_t count)
+    , void (*memcpy_from_64)(void *dst, uint64_t src, size_t count)
+#endif
+) {
+#if defined(__i386__)
+    return uri_open_internal(
+        uri, type, allow_high_mem, secure_boot_active, memcpy_to_64, memcpy_from_64
+    );
+#else
+    return uri_open_internal(uri, type, allow_high_mem, secure_boot_active);
+#endif
+}
+
+#if defined(UEFI)
+struct file_handle *uri_open_uefi(char *uri, uint32_t type) {
+#if defined(__i386__)
+    return uri_open_internal(uri, type, false, false, NULL, NULL);
+#else
+    return uri_open_internal(uri, type, true, false);
+#endif
+}
+#endif
+
 struct file_handle *uri_open_optional(char *uri, uint32_t type, bool allow_high_mem
 #if defined(__i386__)
     , void (*memcpy_to_64)(uint64_t dst, void *src, size_t count)
     , void (*memcpy_from_64)(void *dst, uint64_t src, size_t count)
 #endif
 ) {
+#if defined(UEFI)
+    if (misc_firmware_secure_boot && !config_authenticated) {
+        return NULL;
+    }
+#endif
     optional_resource = true;
     struct file_handle *ret = uri_open(uri, type, allow_high_mem
 #if defined(__i386__)
@@ -770,7 +867,9 @@ void uri_read(struct file_handle *fh, char *uri, void *buf) {
         panic(false, "uri: `%#` was not opened", uri);
     }
 
-    fread(fh, buf, 0, fh->size);
+    if (fh->size > SIZE_MAX || fread(fh, buf, 0, fh->size) != fh->size) {
+        panic(true, "uri: failed to read resource `%#`", uri);
+    }
 
     // The hash of a compressed resource is not that of what it decodes to, and
     // was checked before that.
@@ -783,7 +882,6 @@ void uri_read(struct file_handle *fh, char *uri, void *buf) {
     uint8_t digest[HASH_MAX_BYTES];
     hash_buffer(hash_ref.type, digest, hash_ref.digest_size, buf, fh->size);
     if (memcmp(digest, hash_ref.digest, hash_ref.digest_size) != 0) {
-        // Only returns where the user has it used anyway.
         uri_hash_mismatch(&hash_ref, uri);
     }
 }

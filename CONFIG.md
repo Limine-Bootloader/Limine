@@ -20,10 +20,12 @@ candidates in subsequent partitions or directories are ignored.
 It is thus imperative that the intended config file is placed in a location
 that will not be shadowed by another candidate config file.
 
-On EFI, should Limine fail to determine which volume it was booted from, it
-reports the condition as a bug and waits for a keypress. It then scans every
-volume it can see, for `/EFI/limine/limine.conf` and `/EFI/BOOT/limine.conf`
-before the four names above.
+Under UEFI Secure Boot, Limine halts if it cannot identify its boot device or
+find a configuration. It uses its own filesystem drivers, including ISO 9660,
+and supports PXE. Without Secure Boot, an unmatched EFI boot device prompts
+for a keypress, then Limine scans visible volumes for
+`/EFI/limine/limine.conf` and `/EFI/BOOT/limine.conf` before the four names
+above.
 
 ### Config via SMBIOS
 
@@ -147,15 +149,10 @@ Miscellaneous:
 * `terse` - If set to `yes`, suppress informational loading messages (such as
   "Loading kernel" and "Loading module") when booting any entry. The menu and
   any error or panic messages remain unaffected. Defaults to `no`.
-* `hash_mismatch_panic` - If set to `no`, do not panic if there is a hash
-  mismatch for a file. A warning is printed and Limine then waits for a
-  keypress: `Y` continues the boot, any other key returns to the menu. Forced
-  to `yes` when Secure Boot is active and a config hash is enrolled. A
-  wallpaper or font whose hash does not match is skipped either way.
-* `measured_boot` - If set to `yes`, opt in to measured boot. Forced to `yes`
-  when Secure Boot is active and a config hash is enrolled, and forced back to
-  `no` if the firmware does not expose a TPM 2.0 measurement interface. See
-  [USAGE.md](USAGE.md#measured-boot).
+* `measured_boot` - If set to `yes`, measure the boot when the firmware
+  exposes a TPM through TCG2. UEFI Secure Boot enables measurements even
+  when this option is absent or set to `no`. See
+  [Measured Boot](USAGE.md#measured-boot).
 * `firmware_logo` - If set to `yes`, restore the OEM firmware boot logo upon
   handoff to the OS, instead of leaving a blank screen, by clearing the
   "displayed" status bit in the ACPI BGRT table so the OS redraws the logo
@@ -257,7 +254,7 @@ Editor control options:
 
 * `editor_enabled` - If set to `no`, the editor will not be accessible.
   Defaults to `yes` unless a config hash is enrolled. Unconditionally
-  disabled when Secure Boot is active and a config hash is enrolled.
+  disabled when UEFI Secure Boot is active.
 * `editor_highlighting` - If set to `no`, syntax highlighting in the editor
   will be disabled. Defaults to `yes`.
 * `editor_validation` - If set to `no`, the editor will not alert you about
@@ -449,12 +446,20 @@ referenced file, by appending a pound character (`#`) followed by the hash.
 E.g.: `boot():/somemodule.tar#ca6914d2...446b470a`.
 Limine distinguishes hashes by length: 64 hexadecimal characters is standard
 BLAKE3, 128 is BLAKE2b, and 256 is extended-output BLAKE3.
-When Secure Boot is active and a config hash is enrolled, all file paths
-**must** have a hash appended or Limine will panic (except for wallpapers and
-fonts, which are silently skipped instead, falling back to defaults, and for
-images chainloaded with the `efi` protocol, whose signature the firmware
-verifies instead). Without an enrolled hash Limine treats Secure Boot as
-inactive; see [USAGE.md](USAGE.md#secure-boot).
+A hash mismatch causes a panic. Limine skips optional wallpapers and fonts
+whose hashes do not match.
+
+Under UEFI Secure Boot with an enrolled config checksum, include hashes on
+all native kernel, module, initramfs, and device tree paths. Limine skips
+wallpapers and fonts without a hash. The firmware verifies EFI applications
+even when the path has a hash.
+
+Without enrollment, Secure Boot permits `linux` with a firmware-verified
+kernel, `efi` (including its aliases), and `efi_boot_entry`. For Linux,
+`module_path` still supplies external initramfs files, which the kernel
+signature does not cover. Limine refuses `dtb_path` and `global_dtb` for
+Linux, ignores custom wallpapers and fonts, and refuses `$` decompression.
+See [Secure Boot](USAGE.md#secure-boot).
 
 A gzip-compressed resource is indicated by inserting a dollar character (`$`)
 before the resource string. This allows for transparent decompression. For

@@ -426,16 +426,18 @@ void init_riscv(const char *config) {
 
     riscv_forget_harts();
 
+    bool allow_external_dtb = !misc_firmware_secure_boot || config_authenticated;
+
     // Only an entry's own dtb_path is recoverable: _menu() would panic again
     // over what the firmware gives.
     bool entry_dtb = false;
     bool prioritise_dtb = false;
-    if (config != NULL) {
+    if (allow_external_dtb && config != NULL) {
         entry_dtb = config_get_value(config, 0, "dtb_path") != NULL;
         prioritise_dtb = entry_dtb || config_get_value(NULL, 0, "global_dtb") != NULL;
     }
 
-    if (config == NULL && init_riscv_global_dtb()) {
+    if (allow_external_dtb && config == NULL && init_riscv_global_dtb()) {
         goto found;
     }
 

@@ -22,6 +22,7 @@ extern size_t efi_mmap_size, efi_desc_size, efi_mmap_key;
 extern uint32_t efi_desc_ver;
 
 extern bool efi_boot_services_exited;
+void misc_init_secure_boot(void);
 bool efi_leave_boot_services(void);
 
 // Room for the map efi_leave_boot_services() rebuilds out of a firmware map of
@@ -43,7 +44,8 @@ extern bool stage3_loaded;
 extern uintptr_t __stack_chk_guard;
 void reseed_stack_guard(void);
 
-extern bool quiet, terse, serial, editor_enabled, help_hidden, hash_mismatch_panic, secure_boot_active, measured_boot, firmware_logo;
+extern bool quiet, terse, serial, editor_enabled, help_hidden;
+extern bool secure_boot_active, measured_boot, firmware_logo;
 extern bool misc_firmware_secure_boot;
 
 // What is drawn rather than where it goes: a COM_OUTPUT build sets this on

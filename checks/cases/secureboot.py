@@ -5,16 +5,13 @@ import subprocess
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
-from harness.report import unescape
+from harness.report import fnv1a, unescape
 from harness import images, secureboot
 from harness.screen import Font, builtin_font
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
-from cases.linux import bzimage, hexint, stub, stub_report, x86_report
+from cases.linux import bzimage, hexint, initrd_image, stub, stub_report, x86_report
 
-# UEFI Secure Boot: what USAGE.md ("Secure Boot") says Limine enforces once
-# Secure Boot is active and a config hash is enrolled, and that without an
-# enrolled hash it treats Secure Boot as inactive. [intent] marks what only
-# Limine's code says.
+# [intent] marks what only Limine's code says.
 
 
 def b2(data):
@@ -69,8 +66,12 @@ def kernel_entry(t, hashed=True, extra='', modules=(), cmdline='secure boot'):
 def sb_enforced(t):
     """With Secure Boot active and the config hash enrolled, a config whose
     paths all carry hashes boots."""
-    m = sb_boot(t, 'timeout: 0\n' + kernel_entry(t))
-    t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'secure boot', 'booted')
+    data = b'module contents'
+    config = 'timeout: 0\n' + kernel_entry(t, modules=[(f'boot():/boot/m.bin#{b2(data)}', None)])
+    m = sb_boot(t, config, files={'/boot/m.bin': data})
+    report = t.kernel_report(m)
+    t.expect_eq(unescape(report['cmdline']), 'secure boot', 'native kernel booted')
+    t.expect_eq(report['module.00.hash'], fnv1a(data), 'verified module delivered')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -99,12 +100,36 @@ def sb_config_mismatch(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
 def sb_hash_mismatch_always_panics(t):
-    """hash_mismatch_panic is forced to yes."""
+    """A legacy config cannot turn a hash mismatch into a prompt."""
     config = 'timeout: 0\nhash_mismatch_panic: no\n' + kernel_entry(
         t, modules=[(f'boot():/boot/m.bin#{b2(b"something else")}', None)])
     m = sb_boot(t, config, files={'/boot/m.bin': b'module contents'})
     msg, _ = wait_panic(t, m)
     t.expect_eq(msg, 'BLAKE2b hash for URI `boot():/boot/m.bin` does not match!', 'a mismatch panics regardless')
+
+
+@check(ports=UEFI_PORTS, tags=['secureboot', 'dtb'])
+def sb_enrolled_dtb(t):
+    from cases.dtb import tree as dtb_tree
+    data = dtb_tree(t, 'enrolled')
+    path = 'boot():/test.dtb'
+    files = {'/test.dtb': data}
+    config = f'timeout: 0\nglobal_dtb: {path}#{b2(data)}\n' + kernel_entry(t)
+    m = sb_boot(t, config, files=files)
+    t.expect_eq(t.kernel_report(m)['dtb.marker'], 'enrolled', 'verified global DTB delivered')
+    m.stop()
+
+    config = 'timeout: 0\n' + kernel_entry(t, extra=f'dtb_path: {path}')
+    m = sb_boot(t, config, files=files)
+    message, _ = wait_panic(t, m)
+    t.expect_eq(message, f'Secure Boot is active and URI `{path}` has no associated hash!',
+                'an entry DTB requires a hash')
+    m.stop()
+
+    config = f'timeout: 0\nglobal_dtb: {path}#{b2(b"other")}\n' + kernel_entry(t)
+    m = sb_boot(t, config, files=files)
+    message, _ = wait_panic(t, m)
+    t.expect_eq(message, f'BLAKE2b hash for URI `{path}` does not match!', 'global DTB mismatch')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -156,16 +181,14 @@ def sb_efi_chainload(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
 def sb_not_enrolled(t):
-    """With no config hash enrolled Secure Boot counts as inactive: paths need
-    no hash and the editor is there."""
+    """Secure Boot restricts native loading even without an enrolled config hash."""
     config = 'timeout: no\n' + kernel_entry(t, hashed=False)
     m = sb_boot(t, config, enrolled=False)
-    scr = t.wait_text(m, 'ARROWS')
-    text = screen_text(scr)
-    t.check('E Edit' in text, 'editor available')
-    t.check(', Secure Boot)' not in text, '[intent] branding without Secure Boot')
+    text = screen_text(t.wait_text(m, 'ARROWS'))
+    t.check('E Edit' not in text, 'editor unavailable')
     m.press('ret')
-    t.expect_eq(unescape(t.kernel_report(m)['cmdline']), 'secure boot', 'a kernel without a hash boots')
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'boot: Protocol is unavailable with firmware Secure Boot', 'native protocol refused')
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot'])
@@ -183,9 +206,7 @@ def sb_setup_mode(t):
 
 @check(ports=UEFI_PORTS, tags=['secureboot', 'menu'])
 def sb_without_config(t):
-    """With no config found the menu is as locked down as with one: with a
-    config hash enrolled, no editor and no UEFI Shell key, and without, the
-    blank entry editor and the UEFI Shell key are there."""
+    """Secure Boot stops before offering a menu if the config is absent."""
     code, _ = need_firmware(t)
     for enrolled in (True, False):
         tree = Tree()
@@ -193,39 +214,60 @@ def sb_without_config(t):
         tree.add('/' + t.port.shell_name, b'not a real shell, never loaded')
         vars_path = secureboot.enrolled_vars(t.env, t.port, t.path(f'sbvars{enrolled}.fd'))
         m = t.boot(t.boot_disk(tree), code_file=code, vars_file=vars_path, **secureboot.machine_options(t.port))
-        text = screen_text(t.wait_text(m, 'config file not found'))
-        for label in ('Blank Entry', 'UEFI Shell'):
-            t.expect_eq(label in text, not enrolled, f'enrolled: {enrolled}, {label} offered')
+        t.expect_eq(wait_panic(t, m)[0], 'config: Configuration file not found in authenticated boot',
+                    f'a config checksum: {enrolled}')
         m.stop()
 
 
-# On LoongArch the protocol has no place to tell it.
-@check(ports=[p for p in UEFI_PORTS if p != 'uefi-loongarch64'], tags=['secureboot', 'linux'])
+@check(ports=UEFI_PORTS, tags=['secureboot', 'linux'])
 def sb_linux(t):
-    """The kernel is told that Secure Boot is enabled where Limine enforces
-    it, disabled where the firmware has it off, here in Setup Mode, and
-    nothing, 0, where the firmware alone enforces it [user]."""
+    """The unsigned kernel boots only with the config enrolled or Secure Boot off."""
     image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
-    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x')
-    for keys, enrolled, want in ((True, True, 3), (True, False, 0), (False, True, 2), (False, False, 2)):
-        m = sb_boot(t, config, enrolled=enrolled, keys=keys, files={'/Image': image})
-        if t.port.is_x86:
-            mode = hexint(x86_report(t, m), 'bp.secure_boot')
-        else:
-            mode = hexint(stub_report(t, m), 'chosen.linux,uefi-secure-boot')
-        t.expect_eq(mode, want, f'the keys enrolled: {keys}, a config checksum: {enrolled}')
+    modules = [('/i', b'first'), ('/j', b'second initrd')]
+    uris = [(f'boot():{path}#{b2(data)}', None) for path, data in modules]
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}',
+                                   cmdline='x', modules=uris)
+    files = {'/Image': image, **dict(modules)}
+    m = sb_boot(t, config, enrolled=False, files=files)
+    message, _ = wait_panic(t, m)
+    t.check(message.startswith('efi: LoadImage failure'), f'unsigned Linux image refused: {message}')
+    m.stop()
+
+    for keys, enrolled, want in ((True, True, 3), (False, True, 2), (False, False, 2)):
+        m = sb_boot(t, config, enrolled=enrolled, keys=keys, files=files)
+        report = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+        name = 'ramdisk.hash' if t.port.is_x86 else 'initrd.hash'
+        t.expect_eq(hexint(report, name), int(fnv1a(initrd_image(modules)), 16), 'native initrd contents')
+        # LoongArch has no Secure Boot field in the handoff.
+        if t.port.arch != 'loongarch64':
+            field = 'bp.secure_boot' if t.port.is_x86 else 'chosen.linux,uefi-secure-boot'
+            t.expect_eq(hexint(report, field), want, f'keys: {keys}, enrolled: {enrolled}')
         m.stop()
 
 
 @check(ports=UEFI_PORTS, tags=['secureboot', 'linux'])
 def sb_linux_modules(t):
-    """Enforcing Secure Boot, Limine takes no Linux module without a hash, or
-    with a wrong one."""
+    """An authenticated config requires a matching hash for every Linux module."""
     image = read((bzimage(t) if t.port.is_x86 else stub(t)).path)
     for uri, message in (('boot():/i', 'Secure Boot is active and URI `boot():/i` has no associated hash!'),
                          (f'boot():/i#{b2(b"other")}', 'BLAKE2b hash for URI `boot():/i` does not match!')):
-        config = 'timeout: 0\nhash_mismatch_panic: no\n' + entry(
+        config = 'timeout: 0\n' + entry(
             'Linux', protocol='linux', path=f'boot():/Image#{b2(image)}', cmdline='x', modules=[(uri, None)])
         m = sb_boot(t, config, files={'/Image': image, '/i': b'a module'})
         t.expect_eq(wait_panic(t, m)[0], message, message)
         m.stop()
+
+
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=['secureboot', 'linux', 'tpm'])
+def sb_linux_empty_initrd(t):
+    """An empty module is hashed and measured but takes no space in the handoff."""
+    from cases.tpm import tpm_firmware
+    tpm_firmware(t)
+    image = bytearray(read(bzimage(t).path))
+    image[0x22c:0x230] = b'\xff' * 4  # initrd_addr_max
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path=f'boot():/Image#{b2(image)}',
+                                   modules=[(f'boot():/empty#{b2(b"")}', None)])
+    m = sb_boot(t, config, files={'/Image': bytes(image), '/empty': b''}, tpm=t.software_tpm())
+    report = x86_report(t, m)
+    t.expect_eq((hexint(report, 'bp.ramdisk_image'), hexint(report, 'bp.ramdisk_size')), (0, 0),
+                'no ramdisk for an empty module')

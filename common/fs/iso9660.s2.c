@@ -596,7 +596,8 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
         next_sector = entry->extent.little + entry->extended_attribute_length;
         next_size = entry->extent_size.little;
 
-        if (*path != '\0' && !(entry->flags & ISO9660_FLAG_DIRECTORY)) {
+        bool is_directory = (entry->flags & ISO9660_FLAG_DIRECTORY) != 0;
+        if (is_directory != (*path != 0)) {
             if (!first) {
                 pmm_free(current, current_size);
             }
@@ -712,6 +713,9 @@ setup_handle:;
     handle->vol = vol;
 #if defined(UEFI)
     handle->efi_part_handle = vol->efi_part_handle;
+    if (handle->efi_part_handle == NULL && vol->partition == 0) {
+        handle->efi_part_handle = vol->efi_handle;
+    }
 #endif
 
     return handle;

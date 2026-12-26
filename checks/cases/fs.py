@@ -3,12 +3,13 @@ import hashlib
 import subprocess
 
 from harness.api import check
-from harness import media
+from harness import images, media
 from harness.env import optional
 from harness.media import Disk, Fat, HostFile, Iso, Part, Tree, BASIC_DATA_TYPE, ESP_TYPE
 from harness.ports import ALL_PORTS, Drive
 from harness.report import fnv1a, unescape
-from cases._common import check_file, check_report_clean, entry, kernel_file, wait_panic
+from harness.screen import Font, builtin_font
+from cases._common import check_file, check_report_clean, entry, kernel_file, screen_text, wait_panic
 
 # Filesystems, partitions, paths and the decorations a path can carry. The
 # expectations come from README.md (what is supported) and CONFIG.md (Paths,
@@ -267,6 +268,24 @@ def iso_boot(t, tree, **iso_kwargs):
 
 
 @check(ports=ALL_PORTS, tags=['fs'])
+def fs_directory_as_file(t):
+    """Neither a FAT directory nor an ISO 9660 one is a module."""
+    config = modules_config([('boot():/boot', None)])
+    for optical in (False, True):
+        tree = kernel_tree(t)
+        if optical:
+            tree.add('/boot/limine.conf', config)
+            m = iso_boot(t, tree)
+        else:
+            t.limine_files(config, tree)
+            m = t.boot(t.boot_disk(tree))
+        message, _ = wait_panic(t, m)
+        t.expect_eq(message, 'limine: Failed to open module with path `boot():/boot`. Is the path correct?',
+                    'ISO 9660 directory' if optical else 'FAT directory')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['fs'])
 def fs_iso9660_rock_ridge(t):
     """Rock Ridge names keep their case and length and match as written."""
     data = b'rock ridge module\n' * 40
@@ -380,8 +399,7 @@ def fs_hashes(t):
 
 @check(ports=ALL_PORTS, tags=['fs'])
 def fs_hash_mismatch(t):
-    """A hash that does not match panics unless hash_mismatch_panic is no; a
-    hash of no supported length is refused."""
+    """A hash that does not match panics, as does one of no supported length."""
     data = b'the real contents\n'
     wrong2 = blake2b(b'other contents')
     wrong3 = blake3(b'other contents')
@@ -400,32 +418,38 @@ def fs_hash_mismatch(t):
 
 
 @check(ports=ALL_PORTS, tags=['fs'])
-def fs_hash_mismatch_no_panic(t):
-    """With hash_mismatch_panic: no a mismatch asks; Y boots on, anything else
-    returns to the menu. So for a gzip file, whose hash is of its compressed
-    bytes."""
+def fs_hash_mismatch_legacy_setting(t):
+    """The old hash_mismatch_panic: no cannot let a bad file through."""
     data = b'the real contents\n' * 50
-    other = blake2b(b'other contents')
-    files = {'/boot/m.bin': data, '/boot/m.gz': gzip.compress(data, mtime=0)}
-    for uri in (f'boot():/boot/m.bin#{other}', f'$boot():/boot/m.gz#{other}'):
-        for key, booted in (('y', True), ('n', False)):
-            tree = kernel_tree(t)
-            for path, contents in files.items():
-                tree.add(path, contents)
-            t.limine_files(modules_config([(uri, 'kept')], globals_='timeout: 0\nhash_mismatch_panic: no\n'),
-                           tree)
-            m = t.boot(t.boot_disk(tree))
-            t.wait_text(m, 'does not match!')
-            t.wait_text(m, 'Press Y to continue')
-            m.press(key)
-            if booted:
-                r = boot_report(t, m)
-                t.expect_eq(r['module.00.hash'], fnv1a(data), f'{uri[:20]}: Y: booted with the file as it is')
-            else:
-                t.wait_text(m, 'ARROWS')
-                t.check('B LIMINE-TEST' not in m.stream(t.kernel_channel).text(),
-                        f'{uri[:20]}: another key: back to the menu')
-            m.stop()
+    for uri, contents in (('boot():/m', data), ('$boot():/m', gzip.compress(data, mtime=0))):
+        tree = kernel_tree(t)
+        tree.add('/m', contents)
+        mods = [(f'{uri}#{blake2b(b"other")}', None)]
+        t.limine_files(modules_config(mods, globals_='timeout: 0\nhash_mismatch_panic: no\n'), tree)
+        m = t.boot(t.boot_disk(tree))
+        message, scr = wait_panic(t, m)
+        t.expect_eq(message, f'BLAKE2b hash for URI `{uri}` does not match!', uri)
+        t.check('Press Y to continue' not in screen_text(scr), 'no prompt to ignore the hash')
+        m.press('y')
+        t.wait_text(m, 'ARROWS')
+        t.check('B LIMINE-TEST' not in m.stream(t.kernel_channel).text(), 'back to the menu')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['fs'])
+def fs_optional_hash_mismatch(t):
+    """A bad wallpaper or font hash leaves the built-in appearance intact."""
+    tree = kernel_tree(t)
+    tree.add('/bg.bmp', images.bmp(8, 8, [0xff0000] * 64))
+    tree.add('/font.gz', gzip.compress(bytes(b ^ 0xff for b in builtin_font()), mtime=0))
+    wrong = blake2b(b'other contents')
+    options = f'timeout: no\nwallpaper: boot():/bg.bmp#{wrong}\nterm_font: $boot():/font.gz#{wrong}\n'
+    t.limine_files(modules_config([], globals_=options), tree)
+    m = t.boot(t.boot_disk(tree))
+    t.wait_text(m, 'ARROWS', font=Font())
+    t.expect_eq(m.screendump().count_colour(0xff0000), 0, 'no wallpaper drawn')
+    m.press('ret')
+    t.expect_eq(unescape(boot_report(t, m)['cmdline']), 'fs test', 'kernel still boots')
 
 
 @check(ports=ALL_PORTS, tags=['fs'])

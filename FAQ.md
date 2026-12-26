@@ -29,12 +29,13 @@ The EFI executable can then get signed with a key added to the firmware's
 keychain. This prevents modifications to the config file (and in turn the
 checksums contained there) from going unnoticed.
 
-Additionally, when UEFI Secure Boot is active **and** a config checksum has
-been enrolled, Limine enforces that all loaded files have hashes in their
-paths (except for images chainloaded with the `efi` protocol, whose signature
-the firmware verifies instead), and disables the config editor. Enrolling a
-checksum is the explicit opt-in to this hardening; without one, Secure Boot
-enforcement is not applied. See [USAGE.md](USAGE.md) for details.
+UEFI Secure Boot applies in both User Mode and Deployed Mode. When active, it
+disables the Limine editor. An enrolled checksum lets Limine trust the hashes
+in the config, including those of an unsigned Linux kernel and its initramfs.
+Without one, Limine asks the firmware to verify the kernel. The config,
+command line, and external initramfs can still be changed. To protect them,
+enrol the config checksum and include file hashes. See [Secure
+Boot](USAGE.md#secure-boot).
 
 ### I do not want to have a separate FAT boot partition! What can I do?
 

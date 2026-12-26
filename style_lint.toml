@@ -59,6 +59,20 @@ rule = "asmfile.extension"
 reason = "The extension tells the architecture that the file is for, and the makefiles go by it."
 
 [[exception]]
+file = "common/lib/misc.h"
+rule = "name.file-prefix"
+match = "extern bool quiet, terse, serial, editor_enabled, help_hidden;"
+count = 5
+reason = "These shared flags predate the rule."
+
+[[exception]]
+file = "common/lib/misc.h"
+rule = "name.file-prefix"
+match = "extern bool secure_boot_active, measured_boot, firmware_logo;"
+count = 3
+reason = "These shared flags predate the rule."
+
+[[exception]]
 file = "common/lib/config.c"
 rule = "name.file-prefix"
 match = "init_config"

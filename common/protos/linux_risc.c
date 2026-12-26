@@ -737,6 +737,7 @@ noreturn void linux_load(char *config, char *cmdline) {
         panic(true, "linux: failed to open kernel `%s`. Is the path correct?", kernel_path);
     }
 
+    linux_verify_kernel(kernel_file);
     p.kernel_size = kernel_file->size;
 
     if (p.kernel_size < sizeof(struct linux_header)) {

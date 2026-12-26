@@ -28,7 +28,6 @@ bool verbose = false;
 bool quiet = false;
 bool terse = false;
 bool serial = false;
-bool hash_mismatch_panic = false;
 bool measured_boot = false;
 bool firmware_logo = false;
 
