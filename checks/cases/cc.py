@@ -1,11 +1,13 @@
 import re
 
 from harness.api import check
+from harness.media import HostFile
 from harness.report import Report
 from cases._common import boot_entry, entry, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
 from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
                          guid_bzimage, hexint, versioned_bzimage, x86_report)
+from cases.multiboot import boot_mb1, mb1_kernel, mb2_kernel
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
 # Limine in confidential computing guests.
@@ -557,6 +559,24 @@ def cc_ghcb_elsewhere(t, kind, address='plain'):
     t.require('K hostghcb=1' in m.stream('debugcon').text(), 'Limine wrote to the page that the MSR named')
     e820, _ = memory_maps(x86_report(t, m))
     t.expect_eq([e for e in e820 if base <= e[1] < base + size], [(2, base, size)], 'the memory in the e820 map')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'multiboot1', 'multiboot2'],
+       each={'protocol': ('multiboot1', 'multiboot2'), 'kind': (*CC_KINDS, *PARAVISOR_KINDS)})
+def cc_multiboot(t, protocol, kind):
+    """Multiboot is refused in every kind of guest, and a key then leads back to
+    the menu."""
+    kernel = {'multiboot1': mb1_kernel, 'multiboot2': mb2_kernel}[protocol](t)
+    m = boot_mb1(t, HostFile(kernel), protocol=protocol, cc=kind)
+    check_refusal(t, m, f'{protocol}: Not supported in confidential computing guests ({CC_NAMES[kind]})')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'multiboot2'])
+def cc_multiboot_of_vbs(t):
+    """A VM that Hyper-V isolates by itself is not refused."""
+    config = 'timeout: 0\n' + entry('Test', protocol='multiboot2', path='boot():/kernel')
+    m = probe_then_limine(t, hyperv_leaves(1), config, {'/kernel': HostFile(mb2_kernel(t))})
+    m.wait_for('debugcon', 'B MB2-TEST', 60)
 
 
 @check(ports=['uefi-x86-64'], tags=['cc', 'limine-protocol'],

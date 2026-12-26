@@ -17,6 +17,7 @@
 #include <lib/term.h>
 #include <lib/elsewhere.h>
 #include <sys/pic.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <sys/idt.h>
 #include <sys/iommu.h>
@@ -55,6 +56,13 @@ static void *mb1_info_alloc(void **mb1_info_raw, size_t size) {
 
 noreturn void multiboot1_load(char *config, char *cmdline) {
     struct file_handle *kernel_file;
+
+#if defined(UEFI) && defined(__x86_64__)
+    const char *guest = cc_guest_name();
+    if (guest != NULL) {
+        panic(true, "multiboot1: Not supported in confidential computing guests (%s)", guest);
+    }
+#endif
 
 #if defined(UEFI)
     if (cmdline != NULL) {

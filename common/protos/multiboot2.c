@@ -17,6 +17,7 @@
 #include <lib/term.h>
 #include <lib/elsewhere.h>
 #include <sys/pic.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <sys/idt.h>
 #include <sys/iommu.h>
@@ -95,6 +96,13 @@ static bool overlaps_loader_memory(uint64_t base, uint64_t top) {
 
 noreturn void multiboot2_load(char *config, char* cmdline) {
     struct file_handle *kernel_file;
+
+#if defined(UEFI) && defined(__x86_64__)
+    const char *guest = cc_guest_name();
+    if (guest != NULL) {
+        panic(true, "multiboot2: Not supported in confidential computing guests (%s)", guest);
+    }
+#endif
 
 #if defined(UEFI)
     if (cmdline != NULL) {
