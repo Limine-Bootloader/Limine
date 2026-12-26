@@ -51,6 +51,92 @@ static char *menu_branding = NULL;
 
 int current_keyboard_layout = KEYBOARD_LAYOUT_UNKNOWN;
 
+// Horizontal and vertical anchoring both reduce to start, center, or end.
+#define MENU_PLACEMENT_START 0
+#define MENU_PLACEMENT_CENTER 1
+#define MENU_PLACEMENT_END 2
+
+static int menu_anchor_h = MENU_PLACEMENT_CENTER;
+static int menu_anchor_v = MENU_PLACEMENT_CENTER;
+static int menu_align = MENU_PLACEMENT_START;
+static int64_t menu_offset_x = 0;
+static int64_t menu_offset_y = 0;
+
+static int64_t parse_signed_dec(const char *str) {
+    bool neg = false;
+
+    if (*str == '-' || *str == '+') {
+        neg = *str == '-';
+        str++;
+    }
+
+    int64_t val = 0;
+
+    while (isdigit((unsigned char)*str)) {
+        if (val <= (INT64_MAX - 9) / 10) {
+            val = val * 10 + (*str - '0');
+        }
+        str++;
+    }
+
+    return neg ? -val : val;
+}
+
+// The offsets nudge every anchored row, so that the branding, help, comment,
+// and countdown rows travel with the menu instead of drifting away from it.
+static size_t anchored_text_x(size_t width, size_t leading) {
+    // A line as wide as the screen starts at its left edge, and a wider one
+    // loses its tail to the wrap; neither can afford a margin.
+    if (width >= terms[0]->cols) {
+        return 0;
+    }
+
+    size_t max_x = terms[0]->cols - width;
+    size_t x;
+
+    switch (menu_anchor_h) {
+        case MENU_PLACEMENT_START: {
+            x = 0;
+            break;
+        }
+        case MENU_PLACEMENT_END: {
+            x = max_x;
+            break;
+        }
+        default: {
+            // Center the text after the entry marker. The whole row
+            // still determines how far it can move in either direction.
+            x = max_x > leading ? (max_x - leading) / 2 : 1;
+            break;
+        }
+    }
+
+    // Bound the nudge before adding it to avoid signed overflow.
+    int64_t limit = (int64_t)max_x;
+    int64_t delta = menu_offset_x;
+
+    if (delta > limit) {
+        delta = limit;
+    } else if (delta < -limit) {
+        delta = -limit;
+    }
+
+    int64_t off = (int64_t)x + delta;
+
+    if (off < 0) {
+        off = 0;
+    }
+    if (off > limit) {
+        off = limit;
+    }
+
+    return (size_t)off;
+}
+
+static size_t anchored_x(size_t width) {
+    return anchored_text_x(width, 0);
+}
+
 static void keyboard_layout_init(void) {
     char *layout = config_get_value(NULL, 0, "keyboard_layout");
     if (layout != NULL && strcasecmp(layout, "dvorak") == 0) {
@@ -229,7 +315,7 @@ static void print_secondary_help(size_t row, bool firmware_setup, bool uefi_shel
         }
     }
 
-    set_cursor_pos_helper((terms[0]->cols > len) ? (terms[0]->cols - len) / 2 : 0, row);
+    set_cursor_pos_helper(anchored_x(len), row);
 
     bool need_separator = false;
     if (firmware_setup) {
@@ -243,65 +329,460 @@ static void print_secondary_help(size_t row, bool firmware_setup, bool uefi_shel
     }
 }
 
-// The cells s takes on the terminal: none for an escape sequence or a control
-// character, and one per character however many bytes UTF-8 gives it. *keep
-// gets the length of the leading part that takes the most cells up to max,
-// ending right after its last character.
-static size_t display_width(const char *s, size_t max, size_t *keep) {
-    const uint8_t *p = (const uint8_t *)s;
-    size_t width = 0;
-    size_t i = 0;
+struct cell_interval {
+    uint32_t first;
+    uint32_t last;
+};
 
-    *keep = 0;
-    while (p[i] != '\0') {
-        uint8_t c = p[i++];
+// Unicode 17.0.0 East_Asian_Width W and F, the codepoints the terminal draws
+// two cells wide: a replacement glyph and a space. Taken from the same table
+// Flanterm uses, so a label is measured the width it is drawn.
+static const struct cell_interval wide_cells[] = {
+    { 0x1100, 0x115F }, { 0x231A, 0x231B }, { 0x2329, 0x232A },
+    { 0x23E9, 0x23EC }, { 0x23F0, 0x23F0 }, { 0x23F3, 0x23F3 },
+    { 0x25FD, 0x25FE }, { 0x2614, 0x2615 }, { 0x2630, 0x2637 },
+    { 0x2648, 0x2653 }, { 0x267F, 0x267F }, { 0x268A, 0x268F },
+    { 0x2693, 0x2693 }, { 0x26A1, 0x26A1 }, { 0x26AA, 0x26AB },
+    { 0x26BD, 0x26BE }, { 0x26C4, 0x26C5 }, { 0x26CE, 0x26CE },
+    { 0x26D4, 0x26D4 }, { 0x26EA, 0x26EA }, { 0x26F2, 0x26F3 },
+    { 0x26F5, 0x26F5 }, { 0x26FA, 0x26FA }, { 0x26FD, 0x26FD },
+    { 0x2705, 0x2705 }, { 0x270A, 0x270B }, { 0x2728, 0x2728 },
+    { 0x274C, 0x274C }, { 0x274E, 0x274E }, { 0x2753, 0x2755 },
+    { 0x2757, 0x2757 }, { 0x2795, 0x2797 }, { 0x27B0, 0x27B0 },
+    { 0x27BF, 0x27BF }, { 0x2B1B, 0x2B1C }, { 0x2B50, 0x2B50 },
+    { 0x2B55, 0x2B55 }, { 0x2E80, 0x2E99 }, { 0x2E9B, 0x2EF3 },
+    { 0x2F00, 0x2FD5 }, { 0x2FF0, 0x303E }, { 0x3041, 0x3096 },
+    { 0x3099, 0x30FF }, { 0x3105, 0x312F }, { 0x3131, 0x318E },
+    { 0x3190, 0x31E5 }, { 0x31EF, 0x321E }, { 0x3220, 0x3247 },
+    { 0x3250, 0xA48C }, { 0xA490, 0xA4C6 }, { 0xA960, 0xA97C },
+    { 0xAC00, 0xD7A3 }, { 0xF900, 0xFAFF }, { 0xFE10, 0xFE19 },
+    { 0xFE30, 0xFE52 }, { 0xFE54, 0xFE66 }, { 0xFE68, 0xFE6B },
+    { 0xFF01, 0xFF60 }, { 0xFFE0, 0xFFE6 },
+    { 0x16FE0, 0x16FE4 }, { 0x16FF0, 0x16FF6 },
+    { 0x17000, 0x18CD5 }, { 0x18CFF, 0x18D1E }, { 0x18D80, 0x18DF2 },
+    { 0x1AFF0, 0x1AFF3 }, { 0x1AFF5, 0x1AFFB },
+    { 0x1AFFD, 0x1AFFE }, { 0x1B000, 0x1B122 }, { 0x1B132, 0x1B132 },
+    { 0x1B150, 0x1B152 }, { 0x1B155, 0x1B155 }, { 0x1B164, 0x1B167 },
+    { 0x1B170, 0x1B2FB }, { 0x1D300, 0x1D356 }, { 0x1D360, 0x1D376 },
+    { 0x1F004, 0x1F004 }, { 0x1F0CF, 0x1F0CF }, { 0x1F18E, 0x1F18E },
+    { 0x1F191, 0x1F19A }, { 0x1F200, 0x1F202 }, { 0x1F210, 0x1F23B },
+    { 0x1F240, 0x1F248 }, { 0x1F250, 0x1F251 }, { 0x1F260, 0x1F265 },
+    { 0x1F300, 0x1F320 }, { 0x1F32D, 0x1F335 }, { 0x1F337, 0x1F37C },
+    { 0x1F37E, 0x1F393 }, { 0x1F3A0, 0x1F3CA }, { 0x1F3CF, 0x1F3D3 },
+    { 0x1F3E0, 0x1F3F0 }, { 0x1F3F4, 0x1F3F4 }, { 0x1F3F8, 0x1F43E },
+    { 0x1F440, 0x1F440 }, { 0x1F442, 0x1F4FC }, { 0x1F4FF, 0x1F53D },
+    { 0x1F54B, 0x1F54E }, { 0x1F550, 0x1F567 }, { 0x1F57A, 0x1F57A },
+    { 0x1F595, 0x1F596 }, { 0x1F5A4, 0x1F5A4 }, { 0x1F5FB, 0x1F64F },
+    { 0x1F680, 0x1F6C5 }, { 0x1F6CC, 0x1F6CC }, { 0x1F6D0, 0x1F6D2 },
+    { 0x1F6D5, 0x1F6D8 }, { 0x1F6DC, 0x1F6DF }, { 0x1F6EB, 0x1F6EC },
+    { 0x1F6F4, 0x1F6FC }, { 0x1F7E0, 0x1F7EB }, { 0x1F7F0, 0x1F7F0 },
+    { 0x1F90C, 0x1F93A }, { 0x1F93C, 0x1F945 }, { 0x1F947, 0x1F9FF },
+    { 0x1FA70, 0x1FA7C }, { 0x1FA80, 0x1FA8A }, { 0x1FA8E, 0x1FAC6 },
+    { 0x1FAC8, 0x1FAC8 }, { 0x1FACD, 0x1FADC }, { 0x1FADF, 0x1FAEA },
+    { 0x1FAEF, 0x1FAF8 }, { 0x20000, 0x2FFFD }, { 0x30000, 0x3FFFD }
+};
 
-        if (c == '\e') {
-            if (p[i] == '[') {
-                // A CSI sequence ends at its final byte.
-                i++;
-                while (p[i] != '\0' && (p[i] < 0x40 || p[i] > 0x7e)) {
-                    i++;
-                }
-            } else if (p[i] == '(' || p[i] == ')') {
-                // The byte after these names a character set.
-                i++;
-            }
-            if (p[i] != '\0') {
-                i++;
-            }
-            continue;
-        }
+// Unicode 17.0.0 non-spacing characters, the codepoints the terminal draws
+// without advancing: combining marks and format characters. Also from the
+// table Flanterm measures with, and tested before the wide one, as the two
+// overlap, and a mark is drawn over the cell before it.
+static const struct cell_interval zero_cells[] = {
+    { 0x0300, 0x036F }, { 0x0483, 0x0489 }, { 0x0591, 0x05BD },
+    { 0x05BF, 0x05BF }, { 0x05C1, 0x05C2 }, { 0x05C4, 0x05C5 },
+    { 0x05C7, 0x05C7 }, { 0x0610, 0x061A }, { 0x061C, 0x061C },
+    { 0x064B, 0x065F }, { 0x0670, 0x0670 }, { 0x06D6, 0x06DC },
+    { 0x06DF, 0x06E4 }, { 0x06E7, 0x06E8 }, { 0x06EA, 0x06ED },
+    { 0x0711, 0x0711 }, { 0x0730, 0x074A }, { 0x07A6, 0x07B0 },
+    { 0x07EB, 0x07F3 }, { 0x07FD, 0x07FD }, { 0x0816, 0x0819 },
+    { 0x081B, 0x0823 }, { 0x0825, 0x0827 }, { 0x0829, 0x082D },
+    { 0x0859, 0x085B }, { 0x0897, 0x089F }, { 0x08CA, 0x08E1 },
+    { 0x08E3, 0x0902 }, { 0x093A, 0x093A }, { 0x093C, 0x093C },
+    { 0x0941, 0x0948 }, { 0x094D, 0x094D }, { 0x0951, 0x0957 },
+    { 0x0962, 0x0963 }, { 0x0981, 0x0981 }, { 0x09BC, 0x09BC },
+    { 0x09C1, 0x09C4 }, { 0x09CD, 0x09CD }, { 0x09E2, 0x09E3 },
+    { 0x09FE, 0x09FE }, { 0x0A01, 0x0A02 }, { 0x0A3C, 0x0A3C },
+    { 0x0A41, 0x0A42 }, { 0x0A47, 0x0A48 }, { 0x0A4B, 0x0A4D },
+    { 0x0A51, 0x0A51 }, { 0x0A70, 0x0A71 }, { 0x0A75, 0x0A75 },
+    { 0x0A81, 0x0A82 }, { 0x0ABC, 0x0ABC }, { 0x0AC1, 0x0AC5 },
+    { 0x0AC7, 0x0AC8 }, { 0x0ACD, 0x0ACD }, { 0x0AE2, 0x0AE3 },
+    { 0x0AFA, 0x0AFF }, { 0x0B01, 0x0B01 }, { 0x0B3C, 0x0B3C },
+    { 0x0B3F, 0x0B3F }, { 0x0B41, 0x0B44 }, { 0x0B4D, 0x0B4D },
+    { 0x0B55, 0x0B56 }, { 0x0B62, 0x0B63 }, { 0x0B82, 0x0B82 },
+    { 0x0BC0, 0x0BC0 }, { 0x0BCD, 0x0BCD }, { 0x0C00, 0x0C00 },
+    { 0x0C04, 0x0C04 }, { 0x0C3C, 0x0C3C }, { 0x0C3E, 0x0C40 },
+    { 0x0C46, 0x0C48 }, { 0x0C4A, 0x0C4D }, { 0x0C55, 0x0C56 },
+    { 0x0C62, 0x0C63 }, { 0x0C81, 0x0C81 }, { 0x0CBC, 0x0CBC },
+    { 0x0CBF, 0x0CBF }, { 0x0CC6, 0x0CC6 }, { 0x0CCC, 0x0CCD },
+    { 0x0CE2, 0x0CE3 }, { 0x0D00, 0x0D01 }, { 0x0D3B, 0x0D3C },
+    { 0x0D41, 0x0D44 }, { 0x0D4D, 0x0D4D }, { 0x0D62, 0x0D63 },
+    { 0x0D81, 0x0D81 }, { 0x0DCA, 0x0DCA }, { 0x0DD2, 0x0DD4 },
+    { 0x0DD6, 0x0DD6 }, { 0x0E31, 0x0E31 }, { 0x0E34, 0x0E3A },
+    { 0x0E47, 0x0E4E }, { 0x0EB1, 0x0EB1 }, { 0x0EB4, 0x0EBC },
+    { 0x0EC8, 0x0ECE }, { 0x0F18, 0x0F19 }, { 0x0F35, 0x0F35 },
+    { 0x0F37, 0x0F37 }, { 0x0F39, 0x0F39 }, { 0x0F71, 0x0F7E },
+    { 0x0F80, 0x0F84 }, { 0x0F86, 0x0F87 }, { 0x0F8D, 0x0F97 },
+    { 0x0F99, 0x0FBC }, { 0x0FC6, 0x0FC6 }, { 0x102D, 0x1030 },
+    { 0x1032, 0x1037 }, { 0x1039, 0x103A }, { 0x103D, 0x103E },
+    { 0x1058, 0x1059 }, { 0x105E, 0x1060 }, { 0x1071, 0x1074 },
+    { 0x1082, 0x1082 }, { 0x1085, 0x1086 }, { 0x108D, 0x108D },
+    { 0x109D, 0x109D }, { 0x1160, 0x11FF }, { 0x135D, 0x135F },
+    { 0x1712, 0x1714 }, { 0x1732, 0x1733 }, { 0x1752, 0x1753 },
+    { 0x1772, 0x1773 }, { 0x17B4, 0x17B5 }, { 0x17B7, 0x17BD },
+    { 0x17C6, 0x17C6 }, { 0x17C9, 0x17D3 }, { 0x17DD, 0x17DD },
+    { 0x180B, 0x180F }, { 0x1885, 0x1886 }, { 0x18A9, 0x18A9 },
+    { 0x1920, 0x1922 }, { 0x1927, 0x1928 }, { 0x1932, 0x1932 },
+    { 0x1939, 0x193B }, { 0x1A17, 0x1A18 }, { 0x1A1B, 0x1A1B },
+    { 0x1A56, 0x1A56 }, { 0x1A58, 0x1A5E }, { 0x1A60, 0x1A60 },
+    { 0x1A62, 0x1A62 }, { 0x1A65, 0x1A6C }, { 0x1A73, 0x1A7C },
+    { 0x1A7F, 0x1A7F }, { 0x1AB0, 0x1ADD }, { 0x1AE0, 0x1AEB },
+    { 0x1B00, 0x1B03 }, { 0x1B34, 0x1B34 }, { 0x1B36, 0x1B3A },
+    { 0x1B3C, 0x1B3C }, { 0x1B42, 0x1B42 }, { 0x1B6B, 0x1B73 },
+    { 0x1B80, 0x1B81 }, { 0x1BA2, 0x1BA5 }, { 0x1BA8, 0x1BA9 },
+    { 0x1BAB, 0x1BAD }, { 0x1BE6, 0x1BE6 }, { 0x1BE8, 0x1BE9 },
+    { 0x1BED, 0x1BED }, { 0x1BEF, 0x1BF1 }, { 0x1C2C, 0x1C33 },
+    { 0x1C36, 0x1C37 }, { 0x1CD0, 0x1CD2 }, { 0x1CD4, 0x1CE0 },
+    { 0x1CE2, 0x1CE8 }, { 0x1CED, 0x1CED }, { 0x1CF4, 0x1CF4 },
+    { 0x1CF8, 0x1CF9 }, { 0x1DC0, 0x1DFF }, { 0x200B, 0x200F },
+    { 0x2028, 0x202E }, { 0x2060, 0x206F }, { 0x20D0, 0x20F0 },
+    { 0x2CEF, 0x2CF1 }, { 0x2D7F, 0x2D7F }, { 0x2DE0, 0x2DFF },
+    { 0x302A, 0x302D }, { 0x3099, 0x309A }, { 0x3164, 0x3164 },
+    { 0xA66F, 0xA672 }, { 0xA674, 0xA67D }, { 0xA69E, 0xA69F },
+    { 0xA6F0, 0xA6F1 }, { 0xA802, 0xA802 }, { 0xA806, 0xA806 },
+    { 0xA80B, 0xA80B }, { 0xA825, 0xA826 }, { 0xA82C, 0xA82C },
+    { 0xA8C4, 0xA8C5 }, { 0xA8E0, 0xA8F1 }, { 0xA8FF, 0xA8FF },
+    { 0xA926, 0xA92D }, { 0xA947, 0xA951 }, { 0xA980, 0xA982 },
+    { 0xA9B3, 0xA9B3 }, { 0xA9B6, 0xA9B9 }, { 0xA9BC, 0xA9BD },
+    { 0xA9E5, 0xA9E5 }, { 0xAA29, 0xAA2E }, { 0xAA31, 0xAA32 },
+    { 0xAA35, 0xAA36 }, { 0xAA43, 0xAA43 }, { 0xAA4C, 0xAA4C },
+    { 0xAA7C, 0xAA7C }, { 0xAAB0, 0xAAB0 }, { 0xAAB2, 0xAAB4 },
+    { 0xAAB7, 0xAAB8 }, { 0xAABE, 0xAABF }, { 0xAAC1, 0xAAC1 },
+    { 0xAAEC, 0xAAED }, { 0xAAF6, 0xAAF6 }, { 0xABE5, 0xABE5 },
+    { 0xABE8, 0xABE8 }, { 0xABED, 0xABED }, { 0xD7B0, 0xD7FF },
+    { 0xFB1E, 0xFB1E }, { 0xFE00, 0xFE0F }, { 0xFE20, 0xFE2F },
+    { 0xFEFF, 0xFEFF }, { 0xFFA0, 0xFFA0 }, { 0xFFF0, 0xFFFB },
+    { 0x101FD, 0x101FD }, { 0x102E0, 0x102E0 }, { 0x10376, 0x1037A },
+    { 0x10A01, 0x10A03 }, { 0x10A05, 0x10A06 }, { 0x10A0C, 0x10A0F },
+    { 0x10A38, 0x10A3A }, { 0x10A3F, 0x10A3F }, { 0x10AE5, 0x10AE6 },
+    { 0x10D24, 0x10D27 }, { 0x10D69, 0x10D6D }, { 0x10EAB, 0x10EAC },
+    { 0x10EFA, 0x10EFF }, { 0x10F46, 0x10F50 }, { 0x10F82, 0x10F85 },
+    { 0x11001, 0x11001 }, { 0x11038, 0x11046 }, { 0x11070, 0x11070 },
+    { 0x11073, 0x11074 }, { 0x1107F, 0x11081 }, { 0x110B3, 0x110B6 },
+    { 0x110B9, 0x110BA }, { 0x110C2, 0x110C2 }, { 0x11100, 0x11102 },
+    { 0x11127, 0x1112B }, { 0x1112D, 0x11134 }, { 0x11173, 0x11173 },
+    { 0x11180, 0x11181 }, { 0x111B6, 0x111BE }, { 0x111C9, 0x111CC },
+    { 0x111CF, 0x111CF }, { 0x1122F, 0x11231 }, { 0x11234, 0x11234 },
+    { 0x11236, 0x11237 }, { 0x1123E, 0x1123E }, { 0x11241, 0x11241 },
+    { 0x112DF, 0x112DF }, { 0x112E3, 0x112EA }, { 0x11300, 0x11301 },
+    { 0x1133B, 0x1133C }, { 0x11340, 0x11340 }, { 0x11366, 0x1136C },
+    { 0x11370, 0x11374 }, { 0x113BB, 0x113C0 }, { 0x113CE, 0x113CE },
+    { 0x113D0, 0x113D0 }, { 0x113D2, 0x113D2 }, { 0x113E1, 0x113E2 },
+    { 0x11438, 0x1143F }, { 0x11442, 0x11444 }, { 0x11446, 0x11446 },
+    { 0x1145E, 0x1145E }, { 0x114B3, 0x114B8 }, { 0x114BA, 0x114BA },
+    { 0x114BF, 0x114C0 }, { 0x114C2, 0x114C3 }, { 0x115B2, 0x115B5 },
+    { 0x115BC, 0x115BD }, { 0x115BF, 0x115C0 }, { 0x115DC, 0x115DD },
+    { 0x11633, 0x1163A }, { 0x1163D, 0x1163D }, { 0x1163F, 0x11640 },
+    { 0x116AB, 0x116AB }, { 0x116AD, 0x116AD }, { 0x116B0, 0x116B5 },
+    { 0x116B7, 0x116B7 }, { 0x1171D, 0x1171D }, { 0x1171F, 0x1171F },
+    { 0x11722, 0x11725 }, { 0x11727, 0x1172B }, { 0x1182F, 0x11837 },
+    { 0x11839, 0x1183A }, { 0x1193B, 0x1193C }, { 0x1193E, 0x1193E },
+    { 0x11943, 0x11943 }, { 0x119D4, 0x119D7 }, { 0x119DA, 0x119DB },
+    { 0x119E0, 0x119E0 }, { 0x11A01, 0x11A0A }, { 0x11A33, 0x11A38 },
+    { 0x11A3B, 0x11A3E }, { 0x11A47, 0x11A47 }, { 0x11A51, 0x11A56 },
+    { 0x11A59, 0x11A5B }, { 0x11A8A, 0x11A96 }, { 0x11A98, 0x11A99 },
+    { 0x11B60, 0x11B60 }, { 0x11B62, 0x11B64 }, { 0x11B66, 0x11B66 },
+    { 0x11C30, 0x11C36 }, { 0x11C38, 0x11C3D }, { 0x11C3F, 0x11C3F },
+    { 0x11C92, 0x11CA7 }, { 0x11CAA, 0x11CB0 }, { 0x11CB2, 0x11CB3 },
+    { 0x11CB5, 0x11CB6 }, { 0x11D31, 0x11D36 }, { 0x11D3A, 0x11D3A },
+    { 0x11D3C, 0x11D3D }, { 0x11D3F, 0x11D45 }, { 0x11D47, 0x11D47 },
+    { 0x11D90, 0x11D91 }, { 0x11D95, 0x11D95 }, { 0x11D97, 0x11D97 },
+    { 0x11EF3, 0x11EF4 }, { 0x11F00, 0x11F01 }, { 0x11F36, 0x11F3A },
+    { 0x11F40, 0x11F40 }, { 0x11F42, 0x11F42 }, { 0x11F5A, 0x11F5A },
+    { 0x13430, 0x13440 }, { 0x13447, 0x13455 }, { 0x1611E, 0x16129 },
+    { 0x1612D, 0x1612F }, { 0x16AF0, 0x16AF4 }, { 0x16B30, 0x16B36 },
+    { 0x16F4F, 0x16F4F }, { 0x16F8F, 0x16F92 }, { 0x16FE4, 0x16FE4 },
+    { 0x1BC9D, 0x1BC9E }, { 0x1BCA0, 0x1BCA3 }, { 0x1CF00, 0x1CF2D },
+    { 0x1CF30, 0x1CF46 }, { 0x1D167, 0x1D169 }, { 0x1D173, 0x1D182 },
+    { 0x1D185, 0x1D18B }, { 0x1D1AA, 0x1D1AD }, { 0x1D242, 0x1D244 },
+    { 0x1DA00, 0x1DA36 }, { 0x1DA3B, 0x1DA6C }, { 0x1DA75, 0x1DA75 },
+    { 0x1DA84, 0x1DA84 }, { 0x1DA9B, 0x1DA9F }, { 0x1DAA1, 0x1DAAF },
+    { 0x1E000, 0x1E006 }, { 0x1E008, 0x1E018 }, { 0x1E01B, 0x1E021 },
+    { 0x1E023, 0x1E024 }, { 0x1E026, 0x1E02A }, { 0x1E08F, 0x1E08F },
+    { 0x1E130, 0x1E136 }, { 0x1E2AE, 0x1E2AE }, { 0x1E2EC, 0x1E2EF },
+    { 0x1E4EC, 0x1E4EF }, { 0x1E5EE, 0x1E5EF }, { 0x1E6E3, 0x1E6E3 },
+    { 0x1E6E6, 0x1E6E6 }, { 0x1E6EE, 0x1E6EF }, { 0x1E6F5, 0x1E6F5 },
+    { 0x1E8D0, 0x1E8D6 }, { 0x1E944, 0x1E94A }, { 0xE0000, 0xE0FFF }
+};
 
-        if (c < 0x20 || c == 0x7f || (c & 0xc0) == 0x80) {
-            continue;
-        }
-
-        while ((p[i] & 0xc0) == 0x80) {
-            i++;
-        }
-        width++;
-        if (width <= max) {
-            *keep = i;
+static bool in_intervals(uint32_t cp, const struct cell_interval *ranges, size_t count) {
+    size_t lo = 0;
+    while (lo < count) {
+        size_t mid = lo + (count - lo) / 2;
+        if (cp < ranges[mid].first) {
+            count = mid;
+        } else if (cp > ranges[mid].last) {
+            lo = mid + 1;
+        } else {
+            return true;
         }
     }
-
-    return width;
+    return false;
 }
 
-static void print_branding(void) {
-    size_t x, y;
-    terms[0]->get_cursor_pos(terms[0], &x, &y);
-    size_t max_width = terms[0]->cols - 2;
-    size_t keep;
-    size_t width = display_width(menu_branding, max_width > 3 ? max_width - 3 : 0, &keep);
-    if (width <= max_width) {
-        set_cursor_pos_helper((terms[0]->cols - width) / 2, y);
-        print("%s%s\e[0m", menu_branding_colour, menu_branding);
+#define CELL_TEXT 0
+#define CELL_TAB 1
+#define CELL_CONTROL 2
+#define CELL_INVALID 3
+
+struct menu_cell {
+    size_t width;
+    int kind;
+};
+
+// Advance over a whole character or escape sequence. In entry names
+// only colour and style escapes may pass through to the terminal.
+static struct menu_cell next_cell(const char **text, size_t col) {
+    const uint8_t *p = (const uint8_t *)*text;
+    size_t i = 1;
+    struct menu_cell cell = { 0, CELL_TEXT };
+
+    if (*p == '\t') {
+        size_t stop = (col / 8 + 1) * 8;
+        if (stop >= terms[0]->cols) {
+            stop = terms[0]->cols - 1;
+        }
+        cell.width = stop > col ? stop - col : 0;
+        cell.kind = CELL_TAB;
+    } else if (*p == '\e' && p[1] == '[') {
+        i++;
+        bool style = true;
+        while (p[i] != '\0' && (p[i] < 0x40 || p[i] > 0x7e)) {
+            if (!isdigit(p[i]) && p[i] != ';') {
+                style = false;
+            }
+            i++;
+        }
+        if (!style || p[i] != 'm') {
+            cell.kind = CELL_CONTROL;
+        }
+        if (p[i] != '\0') {
+            i++;
+        }
+    } else if (*p == '\e') {
+        if (p[i] == '(' || p[i] == ')') {
+            i++;
+        }
+        if (p[i] != '\0') {
+            i++;
+        }
+        cell.kind = CELL_CONTROL;
+    } else if (*p < 0x20 || *p == 0x7f) {
+        cell.kind = CELL_CONTROL;
+    } else if (*p < 0x80) {
+        cell.width = 1;
     } else {
-        set_cursor_pos_helper(1, y);
-        print("%s%S...\e[0m", menu_branding_colour, menu_branding, keep);
+        size_t len = *p < 0xe0 ? 2 : (*p < 0xf0 ? 3 : 4);
+        uint32_t cp = *p & (0xff >> (len + 1));
+        while (*p >= 0xc2 && *p <= 0xf4 && i < len && (p[i] & 0xc0) == 0x80) {
+            cp = (cp << 6) | (p[i++] & 0x3f);
+        }
+        size_t zero_count = sizeof(zero_cells) / sizeof(zero_cells[0]);
+        size_t wide_count = sizeof(wide_cells) / sizeof(wide_cells[0]);
+        if (*p < 0xc2 || *p > 0xf4 || i != len || (len == 3 && cp < 0x800)
+         || (len == 4 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
+            cell.kind = CELL_INVALID;
+            cell.width = 1;
+        } else if (cp >= 0xa0 && !in_intervals(cp, zero_cells, zero_count)) {
+            cell.width = in_intervals(cp, wide_cells, wide_count) ? 2 : 1;
+        }
     }
+    *text += i;
+    return cell;
+}
+
+struct line_cursor {
+    size_t x;
+    size_t saved;
+    size_t dec_saved;
+};
+
+// Branding and comments can edit earlier cells. Keep the cursor separate
+// from the furthest cell written, and let the terminal perform the edits.
+static void move_cursor(struct line_cursor *cursor, const char *start, const char *end) {
+    if (*start == '\b') {
+        if (cursor->x != 0) {
+            cursor->x--;
+        }
+        return;
+    }
+    if (*start == '\r') {
+        cursor->x = 0;
+        return;
+    }
+    if (*start != '\e') {
+        return;
+    }
+    if (start[1] == '7') {
+        cursor->dec_saved = cursor->x;
+    } else if (start[1] == '8') {
+        cursor->x = cursor->dec_saved;
+    } else if (start[1] == '[') {
+        size_t n = 0;
+        size_t last = terms[0]->cols - 1;
+        for (const char *p = start + 2; p < end - 1 && isdigit((unsigned char)*p); p++) {
+            n = n * 10 + (*p - '0');
+            if (n > last + 1) {
+                n = last + 1;
+                break;
+            }
+        }
+        if (n == 0) {
+            n = 1;
+        }
+        switch (end[-1]) {
+            case 'a':
+            case 'C': {
+                cursor->x = cursor->x + n < last ? cursor->x + n : last;
+                break;
+            }
+            case 'D': {
+                cursor->x = cursor->x > n ? cursor->x - n : 0;
+                break;
+            }
+            case 'G':
+            case '`': {
+                cursor->x = n - 1;
+                break;
+            }
+            case 's': {
+                cursor->saved = cursor->x;
+                break;
+            }
+            case 'u': {
+                cursor->x = cursor->saved;
+                break;
+            }
+            case 'b': {
+                cursor->x += n;
+                break;
+            }
+        }
+    }
+}
+
+// Measure and draw the same spans. Expand tabs only in names, where
+// alignment padding must move the whole label without changing its width.
+static size_t fit_text(const char *text, size_t col, size_t limit, bool label, bool draw) {
+    struct line_cursor cursor = { .x = col };
+    size_t edge = col;
+    const char *start = text;
+    while (*text != '\0') {
+        const char *next = text;
+        struct menu_cell cell = next_cell(&next, cursor.x);
+        if (!label && cell.kind == CELL_CONTROL) {
+            // A cursor edit after the last column would act on the last
+            // cell or on the next row, depending on the backend.
+            if (cursor.x == terms[0]->cols) {
+                cursor.x++;
+            } else {
+                move_cursor(&cursor, text, next);
+            }
+        } else {
+            cursor.x += cell.width;
+        }
+        if (cursor.x > limit) {
+            break;
+        }
+        if (cursor.x > edge) {
+            edge = cursor.x;
+        }
+        if (draw && (cell.kind == CELL_INVALID
+                  || (label && (cell.kind == CELL_TAB || cell.kind == CELL_CONTROL)))) {
+            print_raw(start, (size_t)(text - start));
+            for (size_t i = 0; i < cell.width; i++) {
+                print(cell.kind == CELL_TAB ? " " : "?");
+            }
+            start = next;
+        }
+        text = next;
+    }
+    if (draw) {
+        print_raw(start, (size_t)(text - start));
+    }
+    return edge;
+}
+
+static size_t text_end(const char *text, size_t col, bool label) {
+    return fit_text(text, col, SIZE_MAX, label, false);
+}
+
+// A later start cannot move a tab stop to the left. Find the last start
+// that fits, including the case where several starts share the same stop.
+static size_t last_start(const char *text, size_t low, size_t high, size_t end, bool label) {
+    while (low < high) {
+        size_t mid = low + (high - low + 1) / 2;
+        if (text_end(text, mid, label) <= end) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return low;
+}
+
+static void print_fitted(const char *text, size_t col, size_t width, size_t room, bool label) {
+    bool dots = width > room && room > 3;
+    size_t limit = col + (dots ? room - 3 : room);
+    size_t edge = fit_text(text, col, limit, label, true);
+    if (width > room) {
+        if (label) {
+            // A wide character can leave a spare cell before the ellipsis.
+            for (size_t i = edge; i < limit; i++) {
+                print(" ");
+            }
+        } else {
+            print("\e[%uG", (uint32_t)limit + 1);
+        }
+    }
+    if (dots) {
+        print("...");
+    }
+}
+
+static void print_anchored(const char *text, const char *colour, size_t row) {
+    size_t limit = terms[0]->cols - 2;
+    // Preserve the default anchor based on printable characters. A tab
+    // moves the cursor without erasing the characters it passes over.
+    size_t width = 0;
+    bool edits = false;
+    const char *p = text;
+    while (*p != '\0') {
+        struct menu_cell cell = next_cell(&p, width);
+        if (cell.kind == CELL_TAB || cell.kind == CELL_CONTROL) {
+            edits = true;
+        } else {
+            width += cell.width;
+        }
+    }
+    size_t cols = terms[0]->cols;
+    size_t x = anchored_x(width < limit ? width : limit);
+    if (edits && width <= limit) {
+        size_t high = menu_anchor_h == MENU_PLACEMENT_END ? cols - width : x;
+        if (text_end(text, high, false) > cols) {
+            size_t right = last_start(text, 0, high, cols, false);
+            x = menu_anchor_h == MENU_PLACEMENT_END ? anchored_x(cols - right) : right;
+        }
+    }
+    size_t room = cols - x;
+    if (room > limit) {
+        room = limit;
+    }
+    set_cursor_pos_helper(x, row);
+    print("%s", colour);
+    if (edits) {
+        width = text_end(text, x, false) - x;
+    }
+    print_fitted(text, x, width, room, false);
+    print("\e[0m");
 }
 
 static bool parse_rgb_colour_value(const char *str, uint32_t *out) {
@@ -543,16 +1024,15 @@ refresh:
     print("\e[2J\e[H");
     FOR_TERM(TERM->cursor_enabled = false);
     {
-        size_t x, y;
-        print("\n");
+        size_t help_row = 1;
         if (menu_branding[0] != '\0') {
-            print_branding();
-            print("\n\n");
+            print_anchored(menu_branding, menu_branding_colour, 1);
+            help_row = 3;
         }
-        terms[0]->get_cursor_pos(terms[0], &x, &y);
-        set_cursor_pos_helper((terms[0]->cols > 39) ? (terms[0]->cols - 39) / 2 : 0, y);
+        size_t help_col = terms[0]->cols > 39 ? (terms[0]->cols - 39) / 2 : 0;
+        set_cursor_pos_helper(help_col, help_row);
         print("%sESC\e[0m Discard and Exit    %sF10/CTRL+X\e[0m Boot", interface_help_colour, interface_help_colour);
-        print("\n\n");
+        set_cursor_pos_helper(0, help_row + 2);
     }
 
     print(SERIAL_CONSOLE ? "/" : "┌");
@@ -1362,33 +1842,108 @@ static void find_entry_by_bli_id_or_path(const char *str,
 }
 #endif
 
-static size_t print_tree(size_t offset, size_t window, const char *shift, size_t level, size_t base_index, size_t selected_entry,
-                      struct menu_entry *current_entry,
-                      struct menu_entry **selected_menu_entry,
-                      size_t *max_len, size_t *max_height) {
+// Prints the tree decorations and the entry marker. Mirrored emits them after
+// the name, with the corners and the arrow flipped, so that a right-aligned
+// tree branches outwards to the right.
+static void print_tree_branch(const struct menu_entry *entry, size_t level, bool mirrored) {
+    const struct menu_entry *ancestor;
+
+    if (mirrored) {
+        if (entry->sub != NULL) {
+            print(entry->expanded ? "[-]" : "[+]");
+        } else if (level != 0) {
+            print(SERIAL_CONSOLE ? "<--" : "◄──");
+        } else {
+            print("   ");
+        }
+
+        if (level != 0) {
+            print(entry->next != NULL ? (SERIAL_CONSOLE ? "| " : "┤ ")
+                                      : (SERIAL_CONSOLE ? "' " : "┘ "));
+
+            for (size_t i = 1; i < level; i++) {
+                ancestor = entry;
+                for (size_t j = 0; j < i; j++) {
+                    ancestor = ancestor->parent;
+                }
+                print(ancestor->next != NULL ? (SERIAL_CONSOLE ? "| " : "│ ") : "  ");
+            }
+        }
+
+        return;
+    }
+
+    if (level != 0) {
+        for (size_t i = level - 1; i > 0; i--) {
+            ancestor = entry;
+            for (size_t j = 0; j < i; j++) {
+                ancestor = ancestor->parent;
+            }
+            print(ancestor->next != NULL ? (SERIAL_CONSOLE ? " |" : " │") : "  ");
+        }
+
+        print(entry->next != NULL ? (SERIAL_CONSOLE ? " |" : " ├")
+                                  : (SERIAL_CONSOLE ? " `" : " └"));
+    }
+
+    if (entry->sub != NULL) {
+        print(entry->expanded ? "[-]" : "[+]");
+    } else if (level != 0) {
+        print(SERIAL_CONSOLE ? "-->" : "──►");
+    } else {
+        print("   ");
+    }
+}
+
+// Express the last usable offset as a width for anchored_text_x().
+static size_t tree_row_width(const char *name, size_t branch) {
+    bool mirrored = menu_align == MENU_PLACEMENT_END;
+    size_t col = mirrored ? 1 : branch + 1;
+    size_t tail = mirrored ? branch + 1 : 1;
+    while (*name != '\0' && *name != '\t') {
+        col += next_cell(&name, col).width;
+    }
+    size_t cols = terms[0]->cols;
+    if (*name == '\0' || col + tail > cols) {
+        return col + tail;
+    }
+    size_t end = text_end(name, col, true) + tail;
+    if (end > cols) {
+        return end;
+    }
+    size_t start = last_start(name, col, cols - tail, cols - tail, true);
+    return cols - (start - col);
+}
+
+struct tree_metrics {
+    size_t width;
+    size_t height;
+    bool tabs;
+};
+
+static size_t print_tree(
+    size_t offset,
+    size_t window,
+    const char *shift,
+    size_t level,
+    size_t base_index,
+    size_t selected_entry,
+    struct menu_entry *current_entry,
+    struct menu_entry **selected_menu_entry,
+    struct tree_metrics *measure,
+    size_t block_width
+) {
     size_t max_entries = 0;
 
-    bool no_print = false;
-    size_t dummy_max_len = 0;
-    if (max_len == NULL) {
-        max_len = &dummy_max_len;
-    }
-    size_t dummy_max_height = 0;
-    if (max_height == NULL) {
-        max_height = &dummy_max_height;
-    }
-    if (!level) {
-        *max_len = 0;
-        *max_height = 0;
-    }
-    if (shift == NULL) {
-        no_print = true;
-    }
+    bool no_print = shift == NULL || measure != NULL;
+    size_t prefix = shift == NULL ? 0 : strlen(shift);
+    bool mirrored = menu_align == MENU_PLACEMENT_END;
 
     for (;;) {
-        size_t cur_len = 0;
-        if (current_entry == NULL)
+        size_t cur_len = 2 * level + 3;
+        if (current_entry == NULL) {
             break;
+        }
         if (should_skip_entry(current_entry)) {
             current_entry = current_entry->next;
             continue;
@@ -1399,66 +1954,85 @@ static size_t print_tree(size_t offset, size_t window, const char *shift, size_t
         if (!no_print && base_index + max_entries >= offset + window) {
             goto skip_line;
         }
-        if (!no_print) print("%s", shift);
-        if (level) {
-            for (size_t i = level - 1; i > 0; i--) {
-                struct menu_entry *actual_parent = current_entry;
-                for (size_t j = 0; j < i; j++)
-                    actual_parent = actual_parent->parent;
-                if (actual_parent->next != NULL) {
-                    if (!no_print) print(SERIAL_CONSOLE ? " |" : " │");
-                } else {
-                    if (!no_print) print("  ");
+        if (!no_print) {
+            size_t room = terms[0]->cols - prefix;
+            // Trim the branch before losing the first character. Keep
+            // the full branch when a single-cell name still fits.
+            size_t depth = level;
+            if (room >= 7 && cur_len + 4 > room
+             && (cur_len + 3 > room || text_end(current_entry->name, 0, true) > 1)) {
+                depth = (room - 7) / 2;
+                cur_len = 2 * depth + 3;
+            }
+            size_t name_col = prefix + 1 + (mirrored ? 0 : cur_len);
+            size_t width = text_end(current_entry->name, name_col, true) - name_col;
+            size_t block = block_width < room ? block_width : room;
+            size_t line_len = cur_len + 2 + width;
+            size_t pad = 0;
+            if (menu_align != MENU_PLACEMENT_START && block > line_len) {
+                pad = block - line_len;
+                if (menu_align == MENU_PLACEMENT_CENTER) {
+                    pad /= 2;
                 }
-                cur_len += 2;
             }
-            if (current_entry->next == NULL) {
-                if (!no_print) print(SERIAL_CONSOLE ? " `" : " └");
-            } else {
-                if (!no_print) print(SERIAL_CONSOLE ? " |" : " ├");
+
+            print("%s", shift);
+            for (size_t i = 0; i < pad; i++) {
+                print(" ");
             }
-            cur_len += 2;
+            if (!mirrored) {
+                print_tree_branch(current_entry, depth, false);
+            }
+            if (base_index + max_entries == selected_entry) {
+                print("\e[7m");
+            }
+            print(" ");
+            print_fitted(current_entry->name, name_col, width, room - pad - cur_len - 2, true);
+            print(" \e[0m");
+            if (mirrored) {
+                print_tree_branch(current_entry, depth, true);
+            }
+
+            // The firmware's console advances the cursor as it writes, so a
+            // row that ends in the last column has already moved to the next
+            // one, and a newline here would take a second row. Flanterm's
+            // framebuffer terminal defers that move, and needs the newline.
+            size_t x, y;
+            terms[0]->get_cursor_pos(terms[0], &x, &y);
+            if (x != 0) {
+                print("\n");
+            }
         }
-        if (current_entry->sub) {
-            if (!no_print) print(current_entry->expanded ? "[-]" : "[+]");
-        } else if (level) {
-            if (!no_print) print(SERIAL_CONSOLE ? "-->" : "──►");
-        } else {
-            if (!no_print) print("   ");
-        }
-        cur_len += 3;
+
         if (base_index + max_entries == selected_entry) {
             *selected_menu_entry = current_entry;
-            if (!no_print) print("\e[7m");
         }
-        {
-            size_t name_len = strlen(current_entry->name);
-            if (!no_print) {
-                size_t prefix_len = shift ? strlen(shift) : 0;
-                size_t used = prefix_len + cur_len + 1 + 1; // shift + decorations + space before + space after
-                size_t max_name = (terms[0]->cols > used) ? terms[0]->cols - used : 0;
-                if (name_len > max_name && max_name > 3) {
-                    print(" %S...\e[27m\n", current_entry->name, (size_t)(max_name - 3));
-                } else {
-                    print(" %s \e[27m\n", current_entry->name);
+
+        if (measure != NULL) {
+            measure->height++;
+            size_t width;
+            if (shift == NULL) {
+                width = tree_row_width(current_entry->name, cur_len);
+                if (strchr(current_entry->name, '\t') != NULL) {
+                    measure->tabs = true;
                 }
+            } else {
+                size_t col = prefix + 1 + (mirrored ? 0 : cur_len);
+                width = cur_len + 2 + text_end(current_entry->name, col, true) - col;
             }
-            (*max_height)++;
-            cur_len += 1 + name_len + 1;
+            if (width > measure->width) {
+                measure->width = width;
+            }
         }
 skip_line:
         if (current_entry->sub && current_entry->expanded) {
-            max_entries += print_tree(offset, window, shift, level + 1, base_index + max_entries + 1,
-                                      selected_entry,
-                                      current_entry->sub,
-                                      selected_menu_entry,
-                                      max_len, max_height);
+            max_entries += print_tree(
+                offset, window, shift, level + 1, base_index + max_entries + 1, selected_entry,
+                current_entry->sub, selected_menu_entry, measure, block_width
+            );
         }
         max_entries++;
         current_entry = current_entry->next;
-        if (cur_len > *max_len) {
-            *max_len = cur_len;
-        }
     }
     return max_entries;
 }
@@ -1664,17 +2238,8 @@ static void print_entry_comment(const struct menu_entry *entry, size_t row) {
         return;
     }
 
-    size_t max_width = terms[0]->cols - 2;
-    size_t keep;
-    size_t width = display_width(comment, max_width > 3 ? max_width - 3 : 0, &keep);
     FOR_TERM(TERM->scroll_enabled = false);
-    if (width <= max_width) {
-        set_cursor_pos_helper((terms[0]->cols - width) / 2, row);
-        print("\e[36m%s\e[0m", comment);
-    } else {
-        set_cursor_pos_helper(1, row);
-        print("\e[36m%S...\e[0m", comment, keep);
-    }
+    print_anchored(comment, "\e[36m", row);
     FOR_TERM(TERM->scroll_enabled = true);
 }
 
@@ -1830,6 +2395,61 @@ noreturn void _menu(bool first_run) {
     char *help_hidden_str = config_get_value(NULL, 0, "INTERFACE_HELP_HIDDEN");
     if (help_hidden_str != NULL) {
         help_hidden = strcmp(help_hidden_str, "yes") == 0;
+    }
+
+    char *anchor_str = config_get_value(NULL, 0, "INTERFACE_ANCHOR");
+    if (anchor_str != NULL) {
+        const char *p = anchor_str;
+
+        // The horizontal and vertical parts may come in either order.
+        while (*p != 0) {
+            while (*p == '_' || *p == ',' || *p == ' ') {
+                p++;
+            }
+
+            const char *token = p;
+
+            while (*p != 0 && *p != '_' && *p != ',' && *p != ' ') {
+                p++;
+            }
+
+            size_t token_len = (size_t)(p - token);
+
+            if (token_len == 4 && !strncasecmp(token, "left", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_START;
+            } else if (token_len == 5 && !strncasecmp(token, "right", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_END;
+            } else if (token_len == 6 && !strncasecmp(token, "center", token_len)) {
+                menu_anchor_h = MENU_PLACEMENT_CENTER;
+            } else if (token_len == 3 && !strncasecmp(token, "top", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_START;
+            } else if (token_len == 6 && !strncasecmp(token, "middle", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_CENTER;
+            } else if (token_len == 6 && !strncasecmp(token, "bottom", token_len)) {
+                menu_anchor_v = MENU_PLACEMENT_END;
+            }
+        }
+    }
+
+    char *offset_x_str = config_get_value(NULL, 0, "INTERFACE_OFFSET_X");
+    if (offset_x_str != NULL) {
+        menu_offset_x = parse_signed_dec(offset_x_str);
+    }
+
+    char *offset_y_str = config_get_value(NULL, 0, "INTERFACE_OFFSET_Y");
+    if (offset_y_str != NULL) {
+        menu_offset_y = parse_signed_dec(offset_y_str);
+    }
+
+    char *align_str = config_get_value(NULL, 0, "INTERFACE_ALIGN");
+    if (align_str != NULL) {
+        if (strcasecmp(align_str, "left") == 0) {
+            menu_align = MENU_PLACEMENT_START;
+        } else if (strcasecmp(align_str, "center") == 0) {
+            menu_align = MENU_PLACEMENT_CENTER;
+        } else if (strcasecmp(align_str, "right") == 0) {
+            menu_align = MENU_PLACEMENT_END;
+        }
     }
 
     uint32_t help_rgb = 0x00aa00;
@@ -2031,7 +2651,9 @@ noreturn void _menu(bool first_run) {
 
     // Use print tree to load up selected_menu_entry and determine if the
     // default entry is valid.
-    size_t max_entries = print_tree(0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, NULL);
+    size_t max_entries = print_tree(
+        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
+    );
     if (selected_entry >= max_entries) {
         selected_entry = 0;
     }
@@ -2124,10 +2746,8 @@ refresh:
     FOR_TERM(TERM->cursor_enabled = false);
 
     print("\e[2J\e[H");
-    print("\n");
     if (menu_branding[0] != '\0') {
-        print_branding();
-        print("\n\n\n\n");
+        print_anchored(menu_branding, menu_branding_colour, 1);
     }
 
     if (max_entries == 0) {
@@ -2137,32 +2757,107 @@ refresh:
         } else {
             msg = "[config file not found]";
         }
-        set_cursor_pos_helper((terms[0]->cols - strlen(msg)) / 2, (terms[0]->rows - 1) / 2);
+        set_cursor_pos_helper(anchored_x(strlen(msg)), (terms[0]->rows - 1) / 2);
         print("%s\n", msg);
     }
 
-    size_t max_tree_len, max_tree_height;
-    max_entries = print_tree(tree_offset, terms[0]->rows - 8 - header_offset, NULL, 0, 0, selected_entry, menu_tree,
-                             &selected_menu_entry, &max_tree_len, &max_tree_height);
+    struct tree_metrics tree = { 0 };
+    max_entries = print_tree(
+        tree_offset, terms[0]->rows - 8 - header_offset, NULL, 0, 0, selected_entry, menu_tree,
+        &selected_menu_entry, &tree, 0
+    );
 
     if (max_entries != 0) {
-        size_t tree_prefix_len = (terms[0]->cols > max_tree_len + 3) ? (terms[0]->cols - max_tree_len - 3) / 2 : 1;
+        size_t leading = menu_align == MENU_PLACEMENT_START ? 3 : 0;
+        size_t tree_prefix_len = anchored_text_x(tree.width, leading);
+        if (tree.width > terms[0]->cols && terms[0]->cols > 1) {
+            tree_prefix_len = 1;
+        }
         char *tree_prefix = ext_mem_alloc(tree_prefix_len + 1);
         memset(tree_prefix, ' ', tree_prefix_len);
 
+        // Tab stops determine how far the tree can move. Align against
+        // the actual widths at the chosen column.
+        if (tree.tabs && menu_align != MENU_PLACEMENT_START) {
+            tree = (struct tree_metrics){ 0 };
+            print_tree(
+                0, 0, tree_prefix, 0, 0, selected_entry, menu_tree, &selected_menu_entry, &tree, 0
+            );
+        }
+        size_t max_tree_height = tree.height;
         if (max_tree_height > terms[0]->rows - 8 - header_offset) {
             max_tree_height = terms[0]->rows - 8 - header_offset;
         }
 
-        size_t tree_start = (terms[0]->rows - max_tree_height) / 2;
-        if (tree_start < 4 + header_offset) {
-            tree_start = 4 + header_offset;
+        size_t min_tree_start = 4 + header_offset;
+        size_t max_tree_start = min_tree_start;
+
+        // Leave the comment and countdown rows below the menu alone.
+        if (terms[0]->rows > 3 + max_tree_height) {
+            max_tree_start = terms[0]->rows - 3 - max_tree_height;
         }
+
+        size_t tree_start;
+
+        switch (menu_anchor_v) {
+            case MENU_PLACEMENT_START: {
+                tree_start = min_tree_start;
+                break;
+            }
+            case MENU_PLACEMENT_END: {
+                tree_start = max_tree_start;
+                break;
+            }
+            default: {
+                tree_start = (terms[0]->rows - max_tree_height) / 2;
+                break;
+            }
+        }
+
+        // Where the anchor actually puts the menu; the offset is measured from
+        // that row, so that it cannot be swallowed by the clamp below.
+        if (tree_start < min_tree_start) {
+            tree_start = min_tree_start;
+        }
+        if (tree_start > max_tree_start) {
+            tree_start = max_tree_start;
+        }
+
+        int64_t lo = (int64_t)min_tree_start;
+        int64_t hi = (int64_t)max_tree_start;
+        int64_t delta = menu_offset_y;
+
+        // Bound the nudge before adding it to avoid signed overflow.
+        if (delta > hi) {
+            delta = hi;
+        } else if (delta < -hi) {
+            delta = -hi;
+        }
+
+        int64_t off = (int64_t)tree_start + delta;
+
+        if (off < lo) {
+            off = lo;
+        }
+        if (off > hi) {
+            off = hi;
+        }
+        tree_start = (size_t)off;
+
+        // Keep the down arrow off the last visible entry.
+        if (max_entries > terms[0]->rows - 8 - header_offset
+            && terms[0]->rows - 5 >= min_tree_start + max_tree_height - 1
+            && tree_start + max_tree_height - 1 > terms[0]->rows - 5) {
+            tree_start = terms[0]->rows - 4 - max_tree_height;
+        }
+
         tree_row_start = tree_start;
         set_cursor_pos_helper(0, tree_start);
 
-        max_entries = print_tree(tree_offset, terms[0]->rows - 8 - header_offset, tree_prefix, 0, 0, selected_entry, menu_tree,
-                                 &selected_menu_entry, NULL, NULL);
+        max_entries = print_tree(
+            tree_offset, terms[0]->rows - 8 - header_offset, tree_prefix, 0, 0, selected_entry,
+            menu_tree, &selected_menu_entry, NULL, tree.width
+        );
 
         pmm_free(tree_prefix, tree_prefix_len + 1);
     }
@@ -2173,12 +2868,12 @@ refresh:
 
         if (max_entries != 0) {
             if (tree_offset > 0) {
-                set_cursor_pos_helper((terms[0]->cols - 3) / 2, 3 + header_offset);
+                set_cursor_pos_helper(anchored_x(3), 3 + header_offset);
                 print(SERIAL_CONSOLE ? "^^^" : "↑↑↑");
             }
 
             if (tree_offset + (terms[0]->rows - 8 - header_offset) < max_entries) {
-                set_cursor_pos_helper((terms[0]->cols - 3) / 2, terms[0]->rows - 4);
+                set_cursor_pos_helper(anchored_x(3), terms[0]->rows - 4);
                 print(SERIAL_CONSOLE ? "vvv" : "↓↓↓");
             }
         }
@@ -2188,18 +2883,18 @@ refresh:
                 size_t primary_row = 1 + header_offset - (has_secondary_help ? 2 : 0);
                 if (selected_menu_entry->sub == NULL) {
                     if (editor_enabled) {
-                        set_cursor_pos_helper((terms[0]->cols - 37) / 2, primary_row);
+                        set_cursor_pos_helper(anchored_x(37), primary_row);
                         print("%sARROWS\e[0m Select    %sENTER\e[0m Boot    %sE\e[0m Edit",
                               interface_help_colour, interface_help_colour, interface_help_colour);
                     } else {
-                        set_cursor_pos_helper((terms[0]->cols - 27) / 2, primary_row);
+                        set_cursor_pos_helper(anchored_x(27), primary_row);
                         print("%sARROWS\e[0m Select    %sENTER\e[0m Boot",
                               interface_help_colour, interface_help_colour);
                     }
                 } else {
                     const char *action = selected_menu_entry->expanded ? "Collapse" : "Expand";
                     size_t len = 23 + strlen(action);
-                    set_cursor_pos_helper((terms[0]->cols - len) / 2, primary_row);
+                    set_cursor_pos_helper(anchored_x(len), primary_row);
                     print("%sARROWS\e[0m Select    %sENTER\e[0m %s",
                           interface_help_colour, interface_help_colour, action);
                 }
@@ -2230,7 +2925,7 @@ refresh:
             size_t timeout_len = format_timeout_ms(timeout_buf, timeout_ms);
             size_t msg_len = 28 + timeout_len;
             mouse_erase_pointer();
-            set_cursor_pos_helper((terms[0]->cols - msg_len) / 2, terms[0]->rows - 2);
+            set_cursor_pos_helper(anchored_x(msg_len), terms[0]->rows - 2);
             FOR_TERM(TERM->scroll_enabled = false);
             print("\e[2K%sBooting automatically in %s%s%s...\e[0m",
                   interface_help_colour, interface_help_colour_bright, timeout_buf, interface_help_colour);
@@ -2246,6 +2941,9 @@ refresh:
                 skip_timeout = true;
                 mouse_erase_pointer();
                 if (!quiet) {
+                    // The console may already have advanced a row after
+                    // writing the last cell of the countdown.
+                    set_cursor_pos_helper(0, terms[0]->rows - 2);
                     print("\e[2K");
                     FOR_TERM(TERM->double_buffer_flush(TERM));
                 }
@@ -2303,8 +3001,9 @@ timeout_aborted:
                 int ent = (c - '0') - 1;
                 if (ent < (int)max_entries) {
                     selected_entry = ent;
-                    print_tree(0, 0, NULL, 0, 0, selected_entry, menu_tree,
-                               &selected_menu_entry, NULL, NULL);
+                    print_tree(
+                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
+                    );
                     goto autoboot;
                 }
                 goto refresh;
@@ -2354,8 +3053,9 @@ timeout_aborted:
                  && row_to_entry_index(mouse.click_y, tree_row_start, window,
                                        tree_offset, max_entries, &target)) {
                     selected_entry = target;
-                    print_tree(0, 0, NULL, 0, 0, selected_entry, menu_tree,
-                               &selected_menu_entry, NULL, NULL);
+                    print_tree(
+                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
+                    );
                     goto autoboot;
                 }
 
