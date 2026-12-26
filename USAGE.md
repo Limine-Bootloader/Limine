@@ -137,6 +137,39 @@ For PCR 9:
   before Limine's `/chosen` and memory-node fixups (i.e. exactly the bytes
   on disk or in the firmware's `EFI_DTB_TABLE_GUID` table).
 
+## Confidential computing guests
+
+Limine boots in AMD SEV, SEV-ES, and SEV-SNP guests and Intel TDX trust domains
+(TDs) on x86-64, and in Arm CCA Realms on aarch64, all with UEFI firmware.
+
+What they can boot differs from other machines:
+
+* `protocol: linux` and EFI chainloading work in all of them. In SEV-ES and
+  SEV-SNP guests and TDs, a Linux kernel needs a 64-bit entry point.
+* `protocol: limine` and Multiboot 1 and 2 are refused in all of them.
+
+Linux kernels that can accept memory are left what the firmware has not
+accepted. For others, Limine has all of it accepted, which takes time in large
+guests.
+
+### Guests under a paravisor
+SEV-SNP guests and TDs can run under a paravisor, as Azure's confidential VMs
+do, which has them look much like ordinary machines. The same protocols are
+refused there where the paravisor says that it is there, as Hyper-V's does by
+CPUID leaf 0x4000000C. One that hides itself leaves an ordinary machine.
+Nothing else in this section applies but this: `EFER.NXE` is set in a TD, at
+32-bit entry points too, and must not be cleared, and `EFER.SVME` stays set in
+an SEV-SNP guest.
+
+### Limits
+* In an SEV-SNP guest outside of VMPL 0, Limine accepts memory through a Secure
+  VM Service Module (SVSM). Without one, memory that it would have to accept
+  stays reserved. An SVSM that asks for more memory to do its work gets none,
+  and the guest does not boot.
+* An SEV-SNP guest with a virtual top of memory only boots where that is a
+  power of two above all addresses of the memory map, and where the processor's
+  MSR or Hyper-V's CPUID leaf 0x4000000C tells it.
+
 ## BIOS/MBR
 In order to install Limine on a MBR device (which can just be a raw image
 file), run `limine bios-install` as such:
