@@ -50,28 +50,25 @@ terminal or over SSH, and they need no root privileges.
 ### Check prerequisites
 
 The checks need a tree configured with `--enable-tests`, which `--enable-all`
-does not turn on. Besides what building Limine needs, `configure` then looks
-for what every run of the checks needs, and stops where it is missing:
-- Python 3.8 or later, as `python3`, or else `python`, or the command that
-  `PYTHON` names when given to `configure`;
+does not turn on. Besides what building Limine needs, they need:
+- Python 3.8 or later;
 - `mtools` 4.0.18 or later;
-- QEMU 9.2 or later, for the ports that are enabled: `qemu-system-x86_64` for
-  the BIOS, IA-32 UEFI, and x86-64 UEFI ports, and `qemu-system-aarch64`,
+- QEMU 9.2 or later, for each enabled port: `qemu-system-x86_64` for the BIOS,
+  IA-32 UEFI, and x86-64 UEFI ports, and `qemu-system-aarch64`,
   `qemu-system-riscv64`, and `qemu-system-loongarch64` for the other UEFI
-  ports. Before 10.0, the TPM checks skip loongarch64.
+  ports.
 
-The checks that need one of these are skipped where it is missing:
-- `xorriso`, which makes the CD images;
+These are optional, and checks that need a missing one are skipped:
+- `xorriso`, for the CD images;
 - `swtpm`, for the TPM checks;
-- `openssl`, for the Secure Boot keys and signatures;
+- `openssl`, for the Secure Boot checks;
 - `b3sum`, for the BLAKE3 hash checks;
-- `git`, for the checks of the scripts that check commits and code style.
+- `git`, for the checks of commit messages and code style.
 
 `make check` also runs:
 - `curl`, `gunzip`, `tar`, and one of `sha256sum`, `sha256`, and `shasum`, to
   fetch the UEFI firmware, unless `--ovmfdir` gives it;
-- `ps`, to find the `-j` option it was run with, where GNU make is older than
-  4.2;
+- `ps`, with GNU make older than 4.2;
 - for coverage reports, `clang`, `llvm-objdump`, `llvm-symbolizer`,
   `llvm-profdata`, and `llvm-cov`.
 
@@ -115,10 +112,10 @@ Options for the check runner, which only runs through `make check`, go in
   checks run, and report it in the `coverage` directory among the results.
 
 `-k`, `-p`, and `-t` can each be given more than once, and a check runs on a
-port when it matches one of the values given for each of them. A value that no
-check matches on any port is an error. `make check CHECKFLAGS=--help` lists
-every option. On a slow machine, setting the `LIMINE_CHECK_SLOWDOWN`
-environment variable to a number multiplies every timeout by it.
+port when it matches one of the values given for each of them.
+`make check CHECKFLAGS=--help` lists every option. On a slow machine, setting
+the `LIMINE_CHECK_SLOWDOWN` environment variable to a number multiplies every
+timeout by it.
 
 To remove the check programs and results, run:
 ```bash
