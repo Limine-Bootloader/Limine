@@ -57,39 +57,40 @@ def reloc_blocks(entries):
     return out
 
 
-def build(machine, image_base, entry_rva, sections, relocatable, reloc_dir=(0, 0)):
+def build(machine, image_base, entry_rva, sections, relocatable, reloc_dir=(0, 0), nt_offset=NT):
     """An image of sections, each [name, rva, virtual size, data,
     characteristics]."""
     pe32 = machine == PE_MACHINES['ia32']
+    opt = nt_offset + 4 + 20
     directories = 96 if pe32 else 112
     optional_size = directories + 16 * 8
-    table = OPT + optional_size
+    table = opt + optional_size
     headers = align(table + 40 * len(sections), FILE_ALIGN)
     size_of_image = align(max(s[1] + s[2] for s in sections), PAGE)
     out = bytearray(headers)
     fields = {'e_magic': (0, 'H'), 'e_lfanew': (0x3c, 'I')}
     struct.pack_into('<H', out, 0, 0x5a4d)
-    struct.pack_into('<I', out, 0x3c, NT)
+    struct.pack_into('<I', out, 0x3c, nt_offset)
     chars = FILE_EXECUTABLE_IMAGE | (FILE_32BIT_MACHINE if pe32 else FILE_LARGE_ADDRESS_AWARE)
     if not relocatable:
         chars |= FILE_RELOCS_STRIPPED
-    struct.pack_into('<IHHIIIHH', out, NT, 0x4550, machine, len(sections), 0, 0, 0, optional_size, chars)
+    struct.pack_into('<IHHIIIHH', out, nt_offset, 0x4550, machine, len(sections), 0, 0, 0, optional_size, chars)
     for name, off, fmt in (('Signature', 0, 'I'), ('Machine', 4, 'H'), ('NumberOfSections', 6, 'H'),
                            ('SizeOfOptionalHeader', 20, 'H'), ('Characteristics', 22, 'H')):
-        fields[name] = (NT + off, fmt)
-    struct.pack_into('<HBBIIIII', out, OPT, 0x10b if pe32 else 0x20b, 0, 0, 0, 0, 0, entry_rva, 0)
+        fields[name] = (nt_offset + off, fmt)
+    struct.pack_into('<HBBIIIII', out, opt, 0x10b if pe32 else 0x20b, 0, 0, 0, 0, 0, entry_rva, 0)
     base, base_fmt = (28, 'I') if pe32 else (24, 'Q')
-    struct.pack_into('<' + base_fmt + 'II', out, OPT + base, image_base, PAGE, FILE_ALIGN)
-    struct.pack_into('<II', out, OPT + 56, size_of_image, headers)
-    struct.pack_into('<H', out, OPT + 68, 10)
-    struct.pack_into('<I', out, OPT + directories - 4, 16)
-    struct.pack_into('<II', out, OPT + directories + 5 * 8, *reloc_dir)
+    struct.pack_into('<' + base_fmt + 'II', out, opt + base, image_base, PAGE, FILE_ALIGN)
+    struct.pack_into('<II', out, opt + 56, size_of_image, headers)
+    struct.pack_into('<H', out, opt + 68, 10)
+    struct.pack_into('<I', out, opt + directories - 4, 16)
+    struct.pack_into('<II', out, opt + directories + 5 * 8, *reloc_dir)
     for name, off, fmt in (('Magic', 0, 'H'), ('AddressOfEntryPoint', 16, 'I'), ('ImageBase', base, base_fmt),
                            ('SectionAlignment', 32, 'I'), ('SizeOfImage', 56, 'I'), ('SizeOfHeaders', 60, 'I'),
                            ('NumberOfRvaAndSizes', directories - 4, 'I'),
                            ('ImportRva', directories + 8, 'I'), ('ImportSize', directories + 12, 'I'),
                            ('RelocRva', directories + 40, 'I'), ('RelocSize', directories + 44, 'I')):
-        fields[name] = (OPT + off, fmt)
+        fields[name] = (opt + off, fmt)
     for i, (name, rva, vsize, data, schars) in enumerate(sections):
         raw = len(out)
         out += data + bytes(align(len(data), FILE_ALIGN) - len(data))

@@ -425,7 +425,7 @@ def linux_image(t):
     return read((bzimage(t) if t.port.is_x86 else stub(t)).path)
 
 
-def signed_linux(t):
+def signed_linux(t, size=0, bss=0, nt_offset=None):
     """The native test kernel with a PE header in its first sector. Its EFI
     entry just returns success. Only a native boot produces a report."""
     from harness import pe
@@ -435,9 +435,11 @@ def signed_linux(t):
     if t.port.is_x86:
         entry_rva += len(code)
         code += b'\x31\xc0\xc3'  # xor eax, eax; ret
+    code = code.ljust(size, b'\0')
     flags = pe.SCN_CODE | pe.SCN_READ | pe.SCN_EXECUTE
     image = pe.build(pe.PE_MACHINES[EFI_ARCH[t.port.name]], 0, entry_rva,
-                     [(b'.text', pe.PAGE, len(code), code, flags)], True)
+                     [(b'.text', pe.PAGE, len(code) + bss, code, flags)], True,
+                     nt_offset=pe.NT if nt_offset is None else nt_offset)
     header = bytearray(image.data[:512])
     if t.port.is_x86:
         header[0x1f1:] = raw[0x1f1:512]
@@ -448,6 +450,31 @@ def signed_linux(t):
         f.write(header)
         f.write(image.data[512:])
     return read(secureboot.sign(t.env, source, t.path('signed-Image')))
+
+
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=TAGS)
+def authenticated_large_linux(t):
+    """LoadImage needs contiguous memory below 4GiB for a large kernel."""
+    from cases.linux import hexint, x86_report
+    # Neither the firmware's usual free space nor the file size covers the image.
+    image = signed_linux(t, size=40 << 20, bss=64 << 20)
+    m = authenticated_boot(t, linux_config('large'), {'/kernel.efi': image}, tpm=False)
+    report = x86_report(t, m)
+    t.expect_eq(hexint(report, 'bp.secure_boot'), 3, 'native Secure Boot handoff')
+    t.expect_eq(report['cmdline'], 'large', 'large signed kernel booted')
+
+
+@check(ports=['uefi-ia32', 'uefi-x86-64'], tags=TAGS)
+def authenticated_unaligned_large_linux(t):
+    """pe_load_size() reads SizeOfImage even when e_lfanew is not 8-byte aligned."""
+    from cases.linux import hexint, x86_report
+    # Match kernels such as Linux 5.15 whose PE header starts at 0x82 with a
+    # SizeOfImage far larger than the file itself.
+    image = signed_linux(t, bss=70 << 20, nt_offset=0x82)
+    m = authenticated_boot(t, linux_config('unaligned'), {'/kernel.efi': image}, tpm=False)
+    report = x86_report(t, m)
+    t.expect_eq(hexint(report, 'bp.secure_boot'), 3, 'native Secure Boot handoff')
+    t.expect_eq(report['cmdline'], 'unaligned', 'unaligned large signed kernel booted')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)

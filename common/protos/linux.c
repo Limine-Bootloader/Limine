@@ -9,8 +9,10 @@
 #include <lib/config.h>
 #include <lib/libc.h>
 #include <lib/misc.h>
+#include <lib/pe.h>
 #include <lib/print.h>
 #include <lib/tpm.h>
+#include <mm/pmm.h>
 #include <protos/chainload.h>
 
 void linux_verify_kernel(const struct file_handle *kernel_file) {
@@ -29,6 +31,7 @@ void linux_verify_kernel(const struct file_handle *kernel_file) {
     // Only the firmware's decision is needed. The native loader continues with
     // the same bytes, without reopening the file.
     struct efi_device_path_protocol *path = chainload_efi_file_path(kernel_file);
+    pmm_release_uefi_image_space(pe_load_size(data, (size_t)size));
     efi_handle handle = NULL;
     efi_status status = gBS->load_image(
         false, efi_image_handle, path, data, (size_t)size, &handle

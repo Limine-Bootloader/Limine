@@ -218,32 +218,77 @@ static void pe64_validate(uint8_t *image, size_t file_size) {
 #endif
 }
 
+static const IMAGE_NT_HEADERS64 *pe_headers(const uint8_t *image, size_t image_size) {
+    if (image_size < sizeof(IMAGE_DOS_HEADER) || image_size < sizeof(IMAGE_NT_HEADERS64)) {
+        return NULL;
+    }
+
+    const IMAGE_DOS_HEADER *dos_hdr = (const IMAGE_DOS_HEADER *)image;
+    if (dos_hdr->e_magic != IMAGE_DOS_SIGNATURE || dos_hdr->e_lfanew % 8 != 0
+     || dos_hdr->e_lfanew > image_size - sizeof(IMAGE_NT_HEADERS64)) {
+        return NULL;
+    }
+
+    const IMAGE_NT_HEADERS64 *nt_hdrs = (const void *)(image + dos_hdr->e_lfanew);
+    return nt_hdrs->Signature == IMAGE_NT_SIGNATURE ? nt_hdrs : NULL;
+}
+
+#if defined(UEFI)
+uint64_t pe_load_size(const uint8_t *image, size_t file_size) {
+    if (file_size < sizeof(IMAGE_DOS_HEADER)) {
+        return file_size;
+    }
+
+    uint16_t dos_magic;
+    uint32_t lfanew;
+    memcpy(&dos_magic, image + offsetof(IMAGE_DOS_HEADER, e_magic), sizeof(uint16_t));
+    if (dos_magic != IMAGE_DOS_SIGNATURE) {
+        return file_size;
+    }
+
+    memcpy(&lfanew, image + offsetof(IMAGE_DOS_HEADER, e_lfanew), sizeof(uint32_t));
+    size_t opt_offset = offsetof(IMAGE_NT_HEADERS64, OptionalHeader);
+    size_t min_opt_size = offsetof(IMAGE_OPTIONAL_HEADER64, SizeOfHeaders);
+    size_t min_nt_size = opt_offset + min_opt_size;
+    if (file_size < min_nt_size || lfanew > file_size - min_nt_size) {
+        return file_size;
+    }
+
+    const uint8_t *nt = image + lfanew;
+    uint32_t signature;
+    uint16_t opt_size;
+    size_t opt_size_offset = offsetof(IMAGE_NT_HEADERS64, FileHeader)
+                           + offsetof(IMAGE_FILE_HEADER, SizeOfOptionalHeader);
+    memcpy(&signature, nt + offsetof(IMAGE_NT_HEADERS64, Signature), sizeof(uint32_t));
+    memcpy(&opt_size, nt + opt_size_offset, sizeof(uint16_t));
+    if (signature != IMAGE_NT_SIGNATURE || opt_size < min_opt_size) {
+        return file_size;
+    }
+
+    const uint8_t *opt = nt + opt_offset;
+    uint16_t magic;
+    memcpy(&magic, opt + offsetof(IMAGE_OPTIONAL_HEADER64, Magic), sizeof(uint16_t));
+    if (magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC
+     && magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return file_size;
+    }
+
+    // Both fields have the same offsets in PE32 and PE32+. This is only a size
+    // hint. LoadImage() still decides whether to accept the file.
+    uint32_t size_of_image;
+    uint32_t section_alignment;
+    memcpy(&size_of_image, opt + offsetof(IMAGE_OPTIONAL_HEADER64, SizeOfImage), sizeof(uint32_t));
+    memcpy(
+        &section_alignment, opt + offsetof(IMAGE_OPTIONAL_HEADER64, SectionAlignment),
+        sizeof(uint32_t)
+    );
+    return MAX((uint64_t)file_size, (uint64_t)size_of_image + section_alignment);
+}
+#endif
+
 int pe_bits(uint8_t *image, size_t image_size) {
-    if (image_size < sizeof(IMAGE_DOS_HEADER)) {
-        return -1;
-    }
-
-    IMAGE_DOS_HEADER *dos_hdr = (IMAGE_DOS_HEADER *)image;
-
-    if (dos_hdr->e_magic != IMAGE_DOS_SIGNATURE) {
-        return -1;
-    }
-
-    if (image_size < sizeof(IMAGE_NT_HEADERS64)) {
-        return -1;
-    }
-
-    if ((size_t)dos_hdr->e_lfanew > image_size - sizeof(IMAGE_NT_HEADERS64)) {
-        return -1;
-    }
-
-    if (dos_hdr->e_lfanew % 8 != 0) {
-        return -1;
-    }
-
-    IMAGE_NT_HEADERS64 *nt_hdrs = (IMAGE_NT_HEADERS64 *)(image + dos_hdr->e_lfanew);
-
-    if (nt_hdrs->Signature != IMAGE_NT_SIGNATURE) {
+    const IMAGE_NT_HEADERS64 *nt_hdrs = pe_headers(image, image_size);
+    if (nt_hdrs == NULL) {
         return -1;
     }
 
