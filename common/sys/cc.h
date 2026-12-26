@@ -36,6 +36,10 @@ bool cc_state_protected(void);
 
 bool cc_x2apic_only(void);
 
+// Accepts memory, aligned to 4KiB, or returns false where the guest cannot.
+// Only for use once boot services are gone.
+bool cc_accept_memory(uint64_t base, uint64_t top);
+
 #endif
 
 #endif

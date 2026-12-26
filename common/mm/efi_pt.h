@@ -9,14 +9,17 @@
 // cc_private_bit(). To be called before page tables are changed.
 void efi_pt_check_marks(void);
 
-// Adds an identity map of free memory to the firmware's page tables. To be
-// called again once boot services are gone, when it maps all memory that
-// Limine or a kernel may use, as writable and executable, and, outside of
-// confidential computing guests, the local APIC.
+// Adds an identity map of free and unaccepted memory to the firmware's page
+// tables. To be called again once boot services are gone, when it maps all
+// memory that Limine or a kernel may use, as writable and executable, and,
+// outside of confidential computing guests, the local APIC.
 void efi_pt_map_all(void);
 
 // Undoes that before memory is given back to the firmware.
 void efi_pt_unmap_all(void);
+
+// Returns the canonical address where a page is mapped as shared memory, or 0.
+uintptr_t efi_pt_find_shared(uint64_t address);
 
 // Maps a device's registers, uncached, where nothing is mapped. Only for use
 // once boot services are gone. In confidential computing guests, they are

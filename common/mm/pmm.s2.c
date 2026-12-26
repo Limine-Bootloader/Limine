@@ -874,6 +874,11 @@ void init_memmap(void) {
             case EFI_LOADER_DATA:
             case EFI_BOOT_SERVICES_CODE:
             case EFI_BOOT_SERVICES_DATA:
+#if defined(__x86_64__)
+            // efi_leave_boot_services() reserves what the firmware does not
+            // accept.
+            case EFI_UNACCEPTED_MEMORY_TYPE:
+#endif
                 our_type = MEMMAP_EFI_RECLAIMABLE; break;
             case EFI_ACPI_RECLAIM_MEMORY:
                 our_type = MEMMAP_ACPI_RECLAIMABLE; break;
@@ -1096,7 +1101,7 @@ bool pmm_is_free(uint64_t base, uint64_t top) {
         }
 
         uint64_t run_base, run_top;
-        if (entry->type != EFI_CONVENTIONAL_MEMORY
+        if (entry->type != EFI_CONVENTIONAL_MEMORY && entry->type != EFI_UNACCEPTED_MEMORY_TYPE
          && pmm_first_unclaimed(base, next, &run_base, &run_top)) {
             return false;
         }

@@ -6,13 +6,16 @@
 #include <efi.h>
 #include <sys/cc.h>
 #include <lib/misc.h>
+#include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cpu.h>
 
+#define MSR_GHCB 0xc0010130
 #define MSR_SEV_STATUS 0xc0010131
 #define MSR_VIRTUAL_TOM 0xc0010135
 
 #define SIZE_4KIB ((uint64_t)0x1000)
+#define SIZE_2MIB ((uint64_t)0x200000)
 
 static uint64_t private_bit = 0;
 static uint64_t shared_bit = 0;
@@ -182,6 +185,266 @@ bool cc_x2apic_only(void) {
     int guest = cc_guest();
     return guest == CC_GUEST_TDX
         || (guest == CC_GUEST_SEV_SNP && (rdmsr(MSR_SEV_STATUS) & (1 << 18 | 1 << 5)) != 0);
+}
+
+// Intel TDX Module ABI Specification 348551-009, 3.1
+#define TDX_STATUS_ERROR ((uint64_t)1 << 63)
+#define TDX_STATUS_CLASS(status) ((status) >> 40 & 0xff)
+#define TDX_STATUS_CLASS_BUSY 2
+
+// TDG.MEM.PAGE.ACCEPT (Intel TDX Module ABI Specification 348551-009, 5.6.3)
+static bool tdx_accept_page(uint64_t address, uint64_t size) {
+    uint64_t status;
+
+    do {
+        // The leaf goes in where the status comes out.
+        status = 6;
+        asm volatile (
+            ".byte 0x66, 0x0f, 0x01, 0xcc"
+            : [status] "+a"(status)
+            : [page] "c"(address | (size == SIZE_2MIB ? 1 : 0))
+            : "cc", "memory"
+        );
+        // A page is only busy while the host works on it (Intel TDX Module
+        // Base Specification 348549-009, 9.10.3).
+    } while (TDX_STATUS_CLASS(status) == TDX_STATUS_CLASS_BUSY);
+
+    // At 2MiB, the warning of an accepted page may be about a part of it.
+    return size == SIZE_2MIB ? status >> 32 == 0 : (status & TDX_STATUS_ERROR) == 0;
+}
+
+// AMD GHCB 56421 rev. 2.04, Table 3
+struct ghcb {
+    uint8_t reserved_0[0x1f8];
+    uint64_t rax;
+    uint8_t reserved_1[0x108];
+    uint64_t rcx;
+    uint64_t rdx;
+    uint8_t reserved_2[0x78];
+    uint64_t exit_code;
+    uint64_t exit_info_1;
+    uint64_t exit_info_2;
+    uint64_t scratch;
+    uint8_t reserved_3[0x40];
+    uint64_t valid_bitmap[2];
+    uint8_t reserved_4[0x400];
+    uint8_t shared_buffer[0x7f0];
+    uint8_t reserved_5[0xa];
+    uint16_t protocol_version;
+    uint32_t usage;
+};
+
+// The host can change the MSR (AMD APM 24593 rev. 3.46, 15.35.7), and must not
+// have private memory written to by it.
+static volatile struct ghcb *firmware_ghcb(void) {
+    uint64_t address = rdmsr(MSR_GHCB);
+    uintptr_t mapping = address % SIZE_4KIB == 0 ? efi_pt_find_shared(address) : 0;
+    if (mapping == 0) {
+        return NULL;
+    }
+
+    volatile struct ghcb *ghcb = (volatile struct ghcb *)mapping;
+    ghcb->valid_bitmap[0] = 0;
+    ghcb->valid_bitmap[1] = 0;
+    return ghcb;
+}
+
+static void ghcb_set(volatile struct ghcb *ghcb, size_t offset, uint64_t value) {
+    *(volatile uint64_t *)((uintptr_t)ghcb + offset) = value;
+    ghcb->valid_bitmap[offset / 8 / 64] |= (uint64_t)1 << (offset / 8 % 64);
+}
+
+// Returns whether the host took the exit, and leaves no field set (AMD GHCB
+// 56421 rev. 2.04, 4.1).
+static bool ghcb_exit(
+    volatile struct ghcb *ghcb,
+    uint64_t code,
+    uint64_t info_1,
+    uint64_t info_2
+) {
+    ghcb_set(ghcb, offsetof(struct ghcb, exit_code), code);
+    ghcb_set(ghcb, offsetof(struct ghcb, exit_info_1), info_1);
+    ghcb_set(ghcb, offsetof(struct ghcb, exit_info_2), info_2);
+    // The host may know the GHCB by another address than it is mapped at.
+    uint64_t buffer = rdmsr(MSR_GHCB) + offsetof(struct ghcb, shared_buffer);
+    ghcb_set(ghcb, offsetof(struct ghcb, scratch), buffer);
+    // Version 2 came with SEV-SNP (AMD GHCB 56421 rev. 2.04, 2.4.2).
+    ghcb->protocol_version = cc_guest() == CC_GUEST_SEV_SNP ? 2 : 1;
+    ghcb->usage = 0;
+
+    // Older assemblers lack vmgexit.
+    asm volatile (".byte 0xf3, 0x0f, 0x01, 0xd9" ::: "memory");
+
+    ghcb->valid_bitmap[0] = 0;
+    ghcb->valid_bitmap[1] = 0;
+    return (uint32_t)ghcb->exit_info_1 == 0;
+}
+
+// AMD GHCB 56421 rev. 2.04, 4.1.6
+#define EXIT_CODE_PAGE_STATE 0x80000010
+#define PAGE_STATE_ENTRIES 253
+#define PAGE_STATE_PRIVATE ((uint64_t)1 << 52)
+#define PAGE_STATE_2MIB ((uint64_t)1 << 56)
+#define PAGE_STATE_CURRENT_PAGE ((uint64_t)0xfff)
+#define PAGE_STATE_UNCHANGED ((uint64_t)3 << 32 | 1)
+#define PAGE_STATE_OVERLAP ((uint64_t)3 << 32 | 2)
+
+struct page_state_change {
+    uint16_t current_entry;
+    uint16_t end_entry;
+    uint32_t reserved;
+    uint64_t entries[PAGE_STATE_ENTRIES];
+};
+
+static uint64_t largest_page_at(uint64_t base, uint64_t top) {
+    return base % SIZE_2MIB == 0 && top - base >= SIZE_2MIB ? SIZE_2MIB : SIZE_4KIB;
+}
+
+// Where the host stops within 2MiB, the rest goes by 4KiB. It can change the
+// request at any time, so what matters is read once.
+static void snp_assign_pages(volatile struct ghcb *ghcb, uint64_t base, uint64_t top) {
+    volatile struct page_state_change *change = (volatile void *)ghcb->shared_buffer;
+    uint64_t starts[PAGE_STATE_ENTRIES + 1];
+    // What is below this goes by 4KiB.
+    uint64_t split_top = base;
+
+    while (base < top) {
+        size_t count = 0;
+        starts[0] = base;
+        for (; count < PAGE_STATE_ENTRIES && starts[count] < top; count++) {
+            uint64_t start = starts[count];
+            uint64_t size = start < split_top ? SIZE_4KIB : largest_page_at(start, top);
+            change->entries[count] = start | PAGE_STATE_PRIVATE
+                                   | (size == SIZE_2MIB ? PAGE_STATE_2MIB : 0);
+            starts[count + 1] = start + size;
+        }
+        change->current_entry = 0;
+        change->end_entry = count - 1;
+        change->reserved = 0;
+
+        // The host may return before it is done.
+        bool taken;
+        uint64_t reason;
+        size_t current;
+        do {
+            taken = ghcb_exit(ghcb, EXIT_CODE_PAGE_STATE, 0, 0);
+            reason = ghcb->exit_info_2;
+            current = change->current_entry;
+        } while (taken && reason == 0 && current < count);
+
+        bool is_done = current >= count;
+        bool is_2mib = !is_done && starts[current + 1] - starts[current] == SIZE_2MIB;
+        bool goes_on = reason == 0 || reason == PAGE_STATE_UNCHANGED
+                    || (is_2mib && reason == PAGE_STATE_OVERLAP);
+        if (!taken || !goes_on) {
+            panic(false, "cc: The host refused to assign memory from %X on (%X)", base, reason);
+        }
+
+        base = starts[is_done ? count : current];
+        if (is_2mib) {
+            split_top = base + SIZE_2MIB;
+            base += (change->entries[current] & PAGE_STATE_CURRENT_PAGE) * SIZE_4KIB;
+        } else if (!is_done) {
+            base += SIZE_4KIB;
+        }
+    }
+}
+
+// These return 0 on success (AMD APM 24594 rev. 3.39).
+static uint32_t pvalidate(uintptr_t address, bool is_2mib, bool validate) {
+    uint64_t result = address;
+    asm volatile (
+        // Older assemblers lack pvalidate.
+        ".byte 0xf2, 0x0f, 0x01, 0xff"
+        : [result] "+a"(result)
+        : [is_2mib] "c"((uint64_t)is_2mib), [validate] "d"((uint64_t)validate)
+        : "cc", "memory"
+    );
+    return (uint32_t)result;
+}
+
+static uint32_t rmpadjust(uintptr_t address, uint64_t attributes) {
+    uint64_t result = address;
+    asm volatile (
+        // Older assemblers lack rmpadjust.
+        ".byte 0xf3, 0x0f, 0x01, 0xfe"
+        : [result] "+a"(result)
+        : [is_2mib] "c"((uint64_t)0), [attributes] "d"(attributes)
+        : "cc", "memory"
+    );
+    return (uint32_t)result;
+}
+
+static bool snp_accept_page(uint64_t address, uint64_t size) {
+    return pvalidate(address, size == SIZE_2MIB, true) == 0;
+}
+
+// This evicts what the host may have left in the caches for these pages
+// (AMD-SB-3014).
+static void evict_lines(uint64_t base, uint64_t top) {
+    for (uintptr_t page = base; page < top; page += SIZE_4KIB) {
+        (void)mminb(page);
+        (void)mminb(page + SIZE_4KIB - 1);
+    }
+}
+
+static void accept_pages(
+    uint64_t base,
+    uint64_t top,
+    bool (*accept)(uint64_t address, uint64_t size)
+) {
+    while (base < top) {
+        uint64_t size = largest_page_at(base, top);
+
+        // The host may back 2MiB by 4KiB pages.
+        if (size == SIZE_2MIB && !accept(base, size)) {
+            size = SIZE_4KIB;
+        }
+        if (size == SIZE_4KIB && !accept(base, size)) {
+            panic(false, "cc: Could not accept the memory at %X", base);
+        }
+        base += size;
+    }
+}
+
+static bool snp_accept_memory(uint64_t base, uint64_t top) {
+    volatile struct ghcb *ghcb = firmware_ghcb();
+    if (ghcb == NULL) {
+        return false;
+    }
+
+    // Outside of VMPL 0, pvalidate faults, while rmpadjust only fails. In VMPL
+    // 0, this one changes nothing.
+    if (rmpadjust(ALIGN_DOWN((uintptr_t)&private_bit, SIZE_4KIB), 1) != 0) {
+        return false;
+    }
+
+    // This is COHERENCY_SFW_NO (AMD APM 24594 rev. 3.39, E.4.17).
+    uint32_t eax, ebx, ecx, edx;
+    bool coherent = cpuid(0x8000001f, 0, &eax, &ebx, &ecx, &edx) && ebx >> 31 != 0;
+
+    snp_assign_pages(ghcb, base, top);
+    accept_pages(base, top, snp_accept_page);
+    if (!coherent) {
+        evict_lines(base, top);
+    }
+
+    return true;
+}
+
+bool cc_accept_memory(uint64_t base, uint64_t top) {
+    switch (cc_guest()) {
+        case CC_GUEST_TDX: {
+            accept_pages(base, top, tdx_accept_page);
+            return true;
+        }
+        case CC_GUEST_SEV_SNP: {
+            return snp_accept_memory(base, top);
+        }
+        default: {
+            return false;
+        }
+    }
 }
 
 #endif

@@ -292,11 +292,11 @@ static void check_page_tables(uint64_t bp) {
     bool ok = true;
     for (size_t offset = 0; ok && stride != 0 && offset + stride <= size; offset += stride) {
         // These are the types from EfiLoaderCode to EfiConventionalMemory,
-        // EfiACPIReclaimMemory, and EfiACPIMemoryNVS.
+        // EfiACPIReclaimMemory, EfiACPIMemoryNVS, and EfiUnacceptedMemoryType.
         uint32_t type = rd32(map + offset);
         uint64_t base = rd64(map + offset + 8);
         struct page_walk w;
-        if ((type >= 1 && type <= 7) || type == 9 || type == 10) {
+        if ((type >= 1 && type <= 7) || type == 9 || type == 10 || type == 15) {
             ok = check_mapping(base, base + rd64(map + offset + 24) * 0x1000);
         } else if (walk(base, &w)) {
             puts_("K tables.other=");
@@ -342,6 +342,36 @@ static bool starts_with(uint64_t string, const char *prefix) {
         }
     }
     return true;
+}
+
+// Reports how many of the 4KiB pages above 4GiB that e820 calls usable keep
+// what is written to them, and how many of 2MiB the host of a TD maps them by.
+// The kernel must not be there.
+static void report_high_pages(uint64_t bp) {
+    uint64_t good = 0;
+    uint64_t huge = 0;
+
+    for (size_t i = 0; i < rd8(bp + 0x1e8); i++) {
+        uint64_t entry = bp + 0x2d0 + i * 20;
+        uintptr_t base = rd64(entry);
+        uintptr_t top = base + rd64(entry + 8);
+        if (rd32(entry + 16) != 1 || base < (uint64_t)1 << 32) {
+            continue;
+        }
+
+        for (uintptr_t page = base; page < top; page += 0x1000) {
+            *(volatile uint64_t *)page = page;
+        }
+        for (uintptr_t page = base; page < top; page += 0x1000) {
+            good += rd64(page) == page;
+        }
+        for (uintptr_t page = base; page + 0x200000 <= top; page += 0x200000) {
+            huge += cc_td_is_2mib_page(page);
+        }
+    }
+
+    fact("e820.high_pages", good);
+    fact("e820.high_2mib_pages", huge);
 }
 
 // Reports the EFI memory map, as "K efi.mmap=TYPE BASE PAGES".
@@ -526,6 +556,9 @@ void stub_main(void) {
 #if defined(__x86_64__)
     dump_efi_memmap(bp);
     report_iommu(cmdline);
+    if (starts_with(cmdline, "highpages")) {
+        report_high_pages(bp);
+    }
 #endif
     puts_("E DONE\n");
 }

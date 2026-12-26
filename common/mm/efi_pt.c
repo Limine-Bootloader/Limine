@@ -169,6 +169,16 @@ static bool marks_shared(uint64_t e) {
     return marks != 0 && (e & marks) == cc_shared_bit();
 }
 
+uintptr_t efi_pt_find_shared(uint64_t address) {
+    // Virtual addresses are sign-extended.
+    uint64_t top_bit = (uint64_t)1 << (la57_enabled() ? 56 : 47);
+    uintptr_t mapping = ((address & (2 * top_bit - 1)) ^ top_bit) - top_bit;
+    uint64_t size;
+    uint64_t e = find_leaf(mapping, &size);
+    uint64_t difference = (entry_address(e) ^ (address & ~cc_shared_bit())) & ~(size - 1);
+    return (e & PTE_P) != 0 && marks_shared(e) && difference == 0 ? mapping : 0;
+}
+
 struct saved_entry {
     uint64_t table;
     size_t lvl;
@@ -622,6 +632,8 @@ static bool is_mapped_type(uint32_t type) {
         // Limine allocates this, and kernels use it before they have page
         // tables.
         case EFI_CONVENTIONAL_MEMORY:
+        // SEV-SNP guests accept this by its virtual address.
+        case EFI_UNACCEPTED_MEMORY_TYPE:
         // Limine's stack, the GDT, and configuration tables are here.
         case EFI_BOOT_SERVICES_CODE:
         case EFI_BOOT_SERVICES_DATA:
@@ -654,7 +666,9 @@ static size_t find_memory(uint64_t address, uint64_t *top, bool *held) {
         bool held_here = false;
         if (entry != NULL && is_mapped_type(entry->type)) {
             found_here = memory_pat_index(entry->attribute);
-            held_here = !efi_boot_services_exited && entry->type != EFI_CONVENTIONAL_MEMORY;
+            // Unaccepted memory is nobody's yet.
+            held_here = !efi_boot_services_exited && entry->type != EFI_CONVENTIONAL_MEMORY
+                     && entry->type != EFI_UNACCEPTED_MEMORY_TYPE;
         }
         if (base == address) {
             found = found_here;

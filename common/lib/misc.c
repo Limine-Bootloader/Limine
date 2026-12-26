@@ -632,6 +632,17 @@ bool efi_leave_boot_services(void) {
 
 #if defined(__x86_64__)
     efi_pt_map_all();
+
+    // Kernels that do not accept memory must not use what is still unaccepted.
+    for (size_t offset = 0; offset < efi_mmap_size; offset += efi_desc_size) {
+        const struct efi_memory_descriptor *entry = (const void *)efi_mmap + offset;
+        if (entry->type == EFI_UNACCEPTED_MEMORY_TYPE) {
+            uint64_t length = CHECKED_MUL(entry->number_of_pages, 4096, continue);
+            memmap_alloc_range(
+                entry->physical_start, length, MEMMAP_RESERVED, 0, true, false, true
+            );
+        }
+    }
 #endif
 
     printv("efi: Exited boot services.\n");

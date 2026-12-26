@@ -2470,10 +2470,15 @@ bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip);
 bool efiprobe_answer_ve(struct saved_registers *registers, uintptr_t *rip);
 static uint8_t skip_8259_write(const struct saved_registers *registers, uintptr_t *rip);
 static void tell_of_port(uint8_t port);
+static bool step_to_ghcb(const struct saved_registers *registers, uintptr_t *rip);
+static bool lend_ghcb(uintptr_t *rip);
 
 // Answers the instruction that raised an exception in the host's place, or
 // returns false.
 bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip) {
+    if (step_to_ghcb(registers, rip) || lend_ghcb(rip)) {
+        return true;
+    }
     uint8_t port = skip_8259_write(registers, rip);
     if (port != 0) {
         tell_of_port(port);
@@ -2795,6 +2800,27 @@ static void cmd_ebsfail(char *arg) {
 }
 
 #if defined(__x86_64__)
+// Maps a page where the firmware's 4-level page tables have nothing, with the
+// marks of private memory.
+static void map_far_page(uintptr_t address, uint64_t physical) {
+    uint64_t cr0, cr3;
+    asm volatile ("movq %%cr0, %[cr0]" : [cr0] "=r"(cr0) :: "memory");
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    uint64_t *table = (uint64_t *)(uintptr_t)(cr3 & 0xfffffff000);
+    uint64_t flags = table[0] & ~(uint64_t)0xfffffff000;
+
+    asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0 & ~((uint64_t)1 << 16)) : "memory");
+    for (size_t shift = 39; shift > 12; shift -= 9) {
+        uint64_t *next = alloc(2 * 4096);
+        next = (uint64_t *)(((uintptr_t)next + 4095) & ~(uintptr_t)4095);
+        memset(next, 0, 4096);
+        table[address >> shift & 511] = (uintptr_t)next | flags;
+        table = next;
+    }
+    table[address >> 12 & 511] = physical | flags;
+    asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0) : "memory");
+}
+
 static efi_exit_boot_services iommu_real_exit_boot_services;
 static uintptr_t iommu_registers;
 // Two empty pages for the IOMMU to read
@@ -2906,6 +2932,215 @@ static void cmd_ebsiommu(const char *arg) {
     iommu_real_exit_boot_services = replace_exit_boot_services(iommu_exit_boot_services);
 }
 
+EFI_API static efi_status ignored_exit_boot_services(efi_handle image, size_t key) {
+    (void)image;
+    (void)key;
+    return EFI_SUCCESS;
+}
+
+// Keeps ExitBootServices() from the firmware, which may accept its unaccepted
+// memory there, or leave that to its caller: ebsignore.
+static void cmd_ebsignore(void) {
+    (void)replace_exit_boot_services(ignored_exit_boot_services);
+}
+
+static void write_msr(uint32_t msr, uint64_t value) {
+    asm volatile (
+        "wrmsr"
+        :
+        : [msr] "c"(msr), [low] "a"((uint32_t)value), [high] "d"((uint32_t)(value >> 32))
+        : "memory"
+    );
+}
+
+// The page that the GHCB MSR names where Limine reads it, the mark that goes
+// into its address, and the firmware's GHCB
+static uintptr_t ghcb_lie;
+static uint64_t ghcb_lie_mark;
+static uintptr_t ghcb_address;
+// How many more instructions Limine runs before the page is checked
+static size_t ghcb_steps_left;
+
+// A host that intercepts #DB gives the guest #VC instead. Returns whether the
+// exception was one.
+static bool step_to_ghcb(const struct saved_registers *registers, uintptr_t *rip) {
+    // The error code lies before RIP: VMEXIT_EXCP1 (AMD APM 24593 rev. 3.46,
+    // appendix C).
+    if (ghcb_lie == 0 || rip[-1] != 0x41) {
+        return false;
+    }
+
+    const uint8_t *code = (const uint8_t *)*rip;
+    if (ghcb_steps_left == 0) {
+        if ((code[0] | code[1] << 8) == OPCODE_RDMSR && (uint32_t)registers->rcx == 0xc0010130) {
+            ghcb_address = (uintptr_t)read_msr(0xc0010130);
+            write_msr(0xc0010130, ghcb_lie | ghcb_lie_mark);
+            ghcb_steps_left = 1000;
+        }
+        return true;
+    }
+
+    // The firmware's #VC handler needs its GHCB back.
+    write_msr(0xc0010130, ghcb_address);
+    if (--ghcb_steps_left > 0) {
+        return true;
+    }
+    // RFLAGS lies past RIP and CS.
+    rip[2] &= ~RFLAGS_TF;
+    const volatile uint8_t *page = (const volatile uint8_t *)ghcb_lie;
+    bool unchanged = true;
+    for (size_t i = 0; i < 4096; i++) {
+        unchanged = unchanged && page[i] == 0xff;
+    }
+    ghcb_lie = 0;
+    puts_late(unchanged ? "K hostghcb=1\n" : "K hostghcb=0\n");
+    return true;
+}
+
+static efi_exit_boot_services ghcb_real_exit_boot_services;
+
+EFI_API static efi_status ghcb_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = ghcb_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        asm volatile (
+            "pushfq\n\t"
+            "orq %[trap], (%%rsp)\n\t"
+            "popfq"
+            :
+            : [trap] "r"(RFLAGS_TF)
+            : "cc", "memory"
+        );
+    }
+    return status;
+}
+
+// hostghcb[:MARK] has the GHCB MSR name a page of private memory where Limine
+// first reads it after boot services, as a lying host would, and reports
+// whether Limine leaves the page alone. MARK (hex) is a bit of page table
+// entries that goes into the address.
+static void cmd_hostghcb(const char *arg) {
+    ghcb_lie_mark = *arg == ':' ? parse_hex(arg + 1, NULL) : 0;
+    ghcb_lie = ((uintptr_t)alloc(2 * 4096) + 4095) & ~(uintptr_t)4095;
+    memset((void *)ghcb_lie, 0xff, 4096);
+    replace_handler(VECTOR_VC, efiprobe_vc_entry, &efiprobe_firmware_vc);
+    ghcb_real_exit_boot_services = replace_exit_boot_services(ghcb_exit_boot_services);
+}
+
+static uint64_t ghcb_msr_request(uint64_t request) {
+    write_msr(0xc0010130, request);
+    asm volatile (".byte 0xf3, 0x0f, 0x01, 0xd9" ::: "memory");
+    return read_msr(0xc0010130);
+}
+
+static uint32_t pvalidate(uint64_t page, uint64_t is_2mib, uint64_t validate, bool *unchanged) {
+    uint64_t result = page;
+    asm volatile (
+        ".byte 0xf2, 0x0f, 0x01, 0xff\n\t"
+        "setcb %[unchanged]"
+        : [result] "+a"(result), [unchanged] "=qm"(*unchanged)
+        : [is_2mib] "c"(is_2mib), [validate] "d"(validate)
+        : "cc", "memory"
+    );
+    return (uint32_t)result;
+}
+
+// The GHCB that Limine finds after boot services, with the bit of shared
+// memory in its address, and the firmware's, 0 before that
+static uint64_t limine_ghcb;
+static uint64_t firmware_ghcb;
+
+// Returns whether the host takes it (AMD GHCB 56421 rev. 2.04, 2.3.2).
+static bool use_ghcb(uint64_t address) {
+    bool taken = ghcb_msr_request(address | 0x012) == (address | 0x013);
+    write_msr(0xc0010130, address);
+    return taken;
+}
+
+// Lends the firmware's #VC handler its own GHCB until the next instruction is
+// done, and returns whether the exception tells of that.
+static bool lend_ghcb(uintptr_t *rip) {
+    if (firmware_ghcb == 0) {
+        return false;
+    }
+
+    // The error code lies before RIP, and RFLAGS past RIP and CS.
+    bool is_done = rip[-1] == 0x41;
+    use_ghcb(is_done ? limine_ghcb : firmware_ghcb);
+    rip[2] = is_done ? rip[2] & ~RFLAGS_TF : rip[2] | RFLAGS_TF;
+    return is_done;
+}
+
+static efi_exit_boot_services lending_real_exit_boot_services;
+
+EFI_API static efi_status lending_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = lending_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    asm volatile ("cli" ::: "memory");
+    uint64_t page = limine_ghcb & 0xffffffff;
+    bool unchanged;
+    firmware_ghcb = read_msr(0xc0010130);
+    pvalidate(page, 0, 0, &unchanged);
+    ghcb_msr_request((uint64_t)2 << 52 | page | 0x014);
+    bool taken = use_ghcb(limine_ghcb);
+    puts_late(taken ? "K ebsghcb=1\n" : "K ebsghcb=0\n");
+    return EFI_SUCCESS;
+}
+
+// Has ExitBootServices() leave another GHCB than the firmware's in an SEV-SNP
+// guest with vTOM, mapped at its address with the bit of shared memory alone,
+// and report whether the host takes it: ebsghcb.
+static void cmd_ebsghcb(void) {
+    uint64_t shared_bit = read_msr(0xc0010135);
+    efi_physical_address page = UINT32_MAX;
+    if (bs->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_RESERVED_MEMORY_TYPE, 1, &page)
+     != EFI_SUCCESS) {
+        out("K error=no memory\n");
+        return;
+    }
+    map_far_page(page | shared_bit, page | shared_bit);
+    limine_ghcb = page | shared_bit;
+    replace_handler(VECTOR_VC, efiprobe_vc_entry, &efiprobe_firmware_vc);
+    lending_real_exit_boot_services = replace_exit_boot_services(lending_exit_boot_services);
+}
+
+// snpaccept:ADDRESS accepts a page in an SEV-SNP guest that the host assigns
+// when asked by the GHCB MSR (AMD GHCB 56421 rev. 2.04, 2.3.1 and 4.1.6).
+static void cmd_snpaccept(const char *arg) {
+    uint64_t page = parse_hex(arg, NULL);
+
+    // The firmware's #VC handler expects its GHCB in the MSR.
+    asm volatile ("cli" ::: "memory");
+    uint64_t ghcb = read_msr(0xc0010130);
+    uint64_t response = ghcb_msr_request((uint64_t)1 << 52 | page | 0x014);
+    write_msr(0xc0010130, ghcb);
+    asm volatile ("sti" ::: "memory");
+    if (response != 0x015) {
+        out("K snpaccept=refused %x\n", response);
+        return;
+    }
+
+    bool unchanged;
+    out("K snpaccept=%x\n", (uint64_t)pvalidate(page, 0, 1, &unchanged));
+}
+
+// tdaccept:ADDRESS accepts a page in a TD, as "K tdaccept=STATUS" (Intel TDX
+// Module ABI Specification 348551-009, 5.6.3).
+static void cmd_tdaccept(const char *arg) {
+    uint64_t status = 6;
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [status] "+a"(status)
+        : [page] "c"(parse_hex(arg, NULL))
+        : "cc", "memory"
+    );
+    out("K tdaccept=%x\n", status);
+}
+#endif
+
+#if defined(__x86_64__)
 #define VECTOR_PF 14
 #define PTE_P ((uint64_t)1 << 0)
 #define PTE_PS ((uint64_t)1 << 7)
@@ -3984,6 +4219,7 @@ static efi_status cmd_spinpen(const char *arg) {
 
 static efi_get_memory_map real_get_memory_map;
 static uint64_t memattr_attribute;
+static uint32_t memattr_reported_type = EFI_CONVENTIONAL_MEMORY;
 
 static efi_status EFI_API memattr_get_memory_map(
     size_t *size, struct efi_memory_descriptor *map, size_t *key, size_t *desc_size,
@@ -3996,7 +4232,7 @@ static efi_status EFI_API memattr_get_memory_map(
     for (size_t off = 0; off + *desc_size <= *size; off += *desc_size) {
         struct efi_memory_descriptor *d = (struct efi_memory_descriptor *)((uint8_t *)map + off);
         if (d->type == MEMATTR_TYPE) {
-            d->type = EFI_CONVENTIONAL_MEMORY;
+            d->type = memattr_reported_type;
             d->attribute = memattr_attribute;
         }
     }
@@ -4004,13 +4240,19 @@ static efi_status EFI_API memattr_get_memory_map(
 }
 
 // Pages the probe holds that GetMemoryMap() reports as conventional memory
-// with these attributes (hex): memattr:ATTRIBUTES.
+// with these attributes, or as of another type at an address (all hex):
+// memattr:ATTRIBUTES[:TYPE:ADDRESS].
 static void cmd_memattr(char *arg) {
-    memattr_attribute = parse_hex(arg, NULL);
+    const char *end;
+    memattr_attribute = parse_hex(arg, &end);
     efi_physical_address base = 0xffffffff;
-    efi_status s = bs->allocate_pages(
-        EFI_ALLOCATE_MAX_ADDRESS, (uint32_t)MEMATTR_TYPE, MEMATTR_PAGES, &base
-    );
+    uint32_t where = EFI_ALLOCATE_MAX_ADDRESS;
+    if (*end == ':') {
+        memattr_reported_type = (uint32_t)parse_hex(end + 1, &end);
+        base = parse_hex(end + 1, NULL);
+        where = EFI_ALLOCATE_ADDRESS;
+    }
+    efi_status s = bs->allocate_pages(where, (uint32_t)MEMATTR_TYPE, MEMATTR_PAGES, &base);
     if (s != EFI_SUCCESS) {
         out("K memattr=%x\n", (uint64_t)s);
         return;
@@ -4495,10 +4737,20 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_hostports();
         } else if (sprefix(tok, "hostmsr:")) {
             cmd_hostmsr(tok + 8);
+        } else if (sprefix(tok, "hostghcb")) {
+            cmd_hostghcb(tok + 8);
         } else if (sprefix(tok, "ebsunmap:")) {
             cmd_ebsunmap(tok + 9);
+        } else if (sprefix(tok, "ebsghcb")) {
+            cmd_ebsghcb();
+        } else if (sprefix(tok, "ebsignore")) {
+            cmd_ebsignore();
         } else if (sprefix(tok, "ebsiommu")) {
             cmd_ebsiommu(tok + 8);
+        } else if (sprefix(tok, "snpaccept:")) {
+            cmd_snpaccept(tok + 10);
+        } else if (sprefix(tok, "tdaccept:")) {
+            cmd_tdaccept(tok + 9);
 #endif
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {

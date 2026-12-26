@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdnoreturn.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 #include <protos/linux.h>
 #include <fs/file.h>
 #include <lib/libc.h>
@@ -246,6 +249,30 @@ static uint32_t linux_version_of(struct file_handle *kernel_file,
 
     return LINUX_VER(major, minor);
 }
+
+#if defined(UEFI) && defined(__x86_64__)
+// The E820 map reserves unaccepted memory, as kernels need not know of it
+// (UEFI 2.11 section 7.2).
+static void hand_over_unaccepted_memory(void) {
+    for (size_t offset = 0; offset < efi_mmap_size; offset += efi_desc_size) {
+        struct efi_memory_descriptor *entry = (void *)efi_mmap + offset;
+        if (entry->type != EFI_UNACCEPTED_MEMORY_TYPE) {
+            continue;
+        }
+
+        uint64_t base = entry->physical_start;
+        uint64_t length = entry->number_of_pages * 4096;
+        if (!cc_accept_memory(base, base + length)) {
+            continue;
+        }
+        entry->type = EFI_CONVENTIONAL_MEMORY;
+        memmap_alloc_range_in(
+            untouched_memmap, &untouched_memmap_entries, base, length, MEMMAP_USABLE, 0, true,
+            false, true
+        );
+    }
+}
+#endif
 
 noreturn void linux_load(char *config, char *cmdline) {
     struct file_handle *kernel_file;
@@ -724,6 +751,8 @@ no_fb:;
     efi_leave_boot_services();
 
 #if defined(__x86_64__)
+    hand_over_unaccepted_memory();
+
     memcpy(&boot_params->efi_info.efi_loader_signature, "EL64", 4);
 #elif defined(__i386__)
     memcpy(&boot_params->efi_info.efi_loader_signature, "EL32", 4);

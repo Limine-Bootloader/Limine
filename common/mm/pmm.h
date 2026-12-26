@@ -85,7 +85,7 @@ struct efi_memory_descriptor;
 // Returns the entry of the last memory map read that has the address, or NULL,
 // and lowers *top to where that changes.
 const struct efi_memory_descriptor *pmm_find_uefi_memory(uint64_t address, uint64_t *top);
-// Returns whether, by that map, a range is free, or given back by
+// Returns whether, by that map, a range is free, unaccepted, or given back by
 // pmm_release_uefi_mem().
 bool pmm_is_free(uint64_t base, uint64_t top);
 #endif

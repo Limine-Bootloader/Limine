@@ -333,6 +333,8 @@ FAR_DEVICES = 0xc000000000, 0xc040000000
 # free with these cacheability attributes
 HELD_TYPES = 0xa000000000, (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 0x70000000)
 CACHEABILITY = 0xa000200000, (0x0, 0x7, 0x3, 0x1, 0x10)
+# A page of unaccepted memory that it also has
+UNACCEPTED_PAGE = 0xa000300000
 # EFI_MEMORY_SP, which has Limine leave free memory alone
 SPECIFIC_PURPOSE = 0x40000
 # A PAT whose sixth entry is write-combining
@@ -346,10 +348,10 @@ WC_PAT = 'wrmsr:277:7010600070406'
 @check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
        each={'commands': ('nothing', 'unmaphigh', 'unmaphigh-unmaptables'), 'levels': (5,)})
 def uefi_page_tables(t, commands, cpu='max', levels=4):
-    """Limine adds to the firmware's page tables what they lack of free memory,
-    by the largest pages that fit, cached as its attributes have it, and changes
-    nothing that is there. An image that it starts finds them as Limine did, but
-    for memory that the firmware has taken since."""
+    """Limine adds to the firmware's page tables what they lack of free and of
+    unaccepted memory, by the largest pages that fit, cached as its attributes
+    have it, and changes nothing that is there. An image that it starts finds
+    them as Limine did, but for memory that the firmware has taken since."""
     from cases.chainload import probe, probe_then_limine
     config = 'timeout: 0.937\n' + entry('Probe', protocol='efi', path='boot():/probe.efi', cmdline='name:inner')
     entries = [(7, FAR_MEMORY[0], 0x30000, SPECIFIC_PURPOSE | 0xf),
@@ -358,6 +360,7 @@ def uefi_page_tables(t, commands, cpu='max', levels=4):
     entries += [(kind, HELD_TYPES[0] + i * 0x2000, 1, 0xf) for i, kind in enumerate(HELD_TYPES[1])]
     entries += [(7, CACHEABILITY[0] + i * 0x2000, 1, SPECIFIC_PURPOSE | attribute)
                 for i, attribute in enumerate(CACHEABILITY[1])]
+    entries.append((15, UNACCEPTED_PAGE, 1, 0xf))
     maps = ' '.join('mapentry:' + ':'.join(f'{field:x}' for field in fields) for fields in entries)
     probe_commands = commands.replace('nothing', '').replace('wcpat', WC_PAT).replace('unmaphigh', UNMAP_HIGH)
     probe_commands = probe_commands.replace('-', ' ')
@@ -395,6 +398,7 @@ def uefi_page_tables(t, commands, cpu='max', levels=4):
             return [added.get(base + i * 0x2000, (0, 0, None))[2] for i in range(count)]
 
         t.expect_eq(flags_of_pages(HELD_TYPES[0], 15), [None] * 15, 'what is not free')
+        t.expect_eq(flags_of_pages(UNACCEPTED_PAGE, 1), [0x3], 'unaccepted memory')
         # Write-back, write-through, write-combining if the PAT has it, and
         # uncacheable
         t.expect_eq(flags_of_pages(CACHEABILITY[0], 5),
