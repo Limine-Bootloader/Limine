@@ -18,8 +18,7 @@ SIM = os.path.join(SRCDIR, 'checks', 'sim')
 
 
 def build_cc():
-    """The command that builds programs for the build machine, as the build's
-    own makefile runs it."""
+    """The build machine's compiler and its flags, as make exports them."""
     return [word for name in ('CC_FOR_BUILD', 'CFLAGS_FOR_BUILD', 'LDFLAGS_FOR_BUILD')
             for word in shlex.split(os.environ[name])]
 

@@ -212,8 +212,7 @@ def commit_messages_range(t):
     t.check('Merge branch' not in out, f'the merge is left out: {out}')
     t.check('1 of 3 commit messages' in out, f'three commits are checked: {out}')
 
-    # Written as an object, as git commit takes such a message for Latin-1 and
-    # converts it.
+    # git commit would convert this to UTF-8, so write the object by hand.
     tree = git('rev-parse', 'HEAD^{tree}')
     person = 'A Person <person@example.org> 0 +0000'
     with open(t.path('latin1'), 'wb') as f:

@@ -188,7 +188,7 @@ void arch_check_late(int base_rev, uint64_t rsdp) {
 
 static bool has_word(const char *list, int len, const char *word) {
     size_t n = strlen(word);
-    // The NUL that ends the last string is part of the property.
+    // len includes the last string's NUL.
     for (size_t i = 0; i + n < (size_t)len; i++) {
         if (memcmp(list + i, word, n) == 0
          && (i == 0 || list[i - 1] == '_' || list[i - 1] == 0)

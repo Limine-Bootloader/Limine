@@ -120,7 +120,7 @@ class Stream:
         os.close(self.fifo)
 
 
-# Seconds a QEMU has to answer a command, for one that hangs to be given up.
+# Seconds after which a QEMU that does not answer is taken to hang.
 QMP_TIMEOUT = 60
 
 
