@@ -2,6 +2,7 @@ import calendar
 import re
 
 from harness.api import check
+from harness.elf import ElfFile
 from harness.media import HostFile
 from harness.ports import ALL_PORTS
 from harness.report import fnv1a, unescape
@@ -614,6 +615,20 @@ def x86_1gib_pages(t):
     executable checks holds the same [intent]."""
     m, _ = boot_variant(t, 'full', cpu='qemu64,+pdpe1gb')
     expect_report(t, m, '1GiB pages')
+
+
+@check(ports=['uefi-x86-64'], tags=['limine-protocol', 'memory'])
+def far_table(t):
+    """A table that the firmware names so far up that the direct map would have
+    it in the place of the executable is left out."""
+    from cases.chainload import probe_then_limine
+    kernel = read(kernel_file(t, 'full'))
+    config = 'timeout: 0\n' + entry('Test', path='boot():/kernel.elf')
+    page = (ElfFile(kernel).symbols()['mp_request'][0] - 0xffff800000000000) & ~0xfff
+    m = probe_then_limine(t, f'farfacs:{page:x}', config, {'/kernel.elf': kernel})
+    r = expect_report(t, m, 'a FACS beyond the direct map')
+    t.check(not any(e.startswith(f'{page:x} ') for e in r.indexed('memmap')), 'no entry of the memory map has it')
+    t.require(f'K farfacs={page:x}' in m.stream('debugcon').text(), 'the table was named')
 
 
 @check(ports=['uefi-riscv64'], tags=['limine-protocol', 'paging'])

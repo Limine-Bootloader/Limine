@@ -430,6 +430,8 @@ static void lapic_snapshot(volatile uint32_t *out) {
     }
 }
 
+static volatile bool ap_x2apic[MAX_APS];
+
 void arch_prepare_aps(void) {
     if (have_hhdm && !x2apic_mode() && xapic == NULL) {
         xapic = map_phys(bsp_state[ST_APIC_BASE] & 0xfffff000, 4096);
@@ -437,6 +439,9 @@ void arch_prepare_aps(void) {
 }
 
 void arch_ap_hook(unsigned slot) {
+    if (slot < MAX_APS) {
+        ap_x2apic[slot] = x2apic_mode();
+    }
     if (slot < MAX_APS && (x2apic_mode() || xapic != NULL)) {
         lapic_snapshot(ap_lapic[slot]);
         ap_lapic_taken[slot] = true;
@@ -453,6 +458,7 @@ void arch_check_ap(int base_rev, unsigned slot, struct limine_mp_info *info) {
     check(st[ST_CR3] == bsp_state[ST_CR3], "x86.ap.cr3", "AP %u cr3 %lx, BSP %lx", slot,
           st[ST_CR3], bsp_state[ST_CR3]);
     check(memcmp(&st[ST_GDTR], &bsp_state[ST_GDTR], 10) == 0, "x86.ap.gdtr", "AP %u GDTR differs", slot);
+    check(ap_x2apic[slot] == x2apic_mode(), "x86.ap.apic_mode", "AP %u has another mode", slot);
     volatile uint32_t *l = ap_lapic[slot];
     if (ap_lapic_taken[slot]) {
         kprintf("K x86.ap.%u.lapic=svr %x tpr %x timer %x thermal %x perf %x lint0 %x lint1 %x "

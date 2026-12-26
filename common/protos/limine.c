@@ -30,6 +30,7 @@
 #include <sys/idt.h>
 #include <fs/file.h>
 #include <mm/pmm.h>
+#include <mm/vmm.h>
 #include <pxe/tftp.h>
 #include <drivers/edid.h>
 #include <drivers/vga_textmode.h>
@@ -288,6 +289,8 @@ flush:
             continue;
         }
 
+        uint64_t flags = VMM_FLAG_WRITE | VMM_FLAG_FB;
+
         uint64_t base   = _memmap[i].base;
         uint64_t length = _memmap[i].length;
         uint64_t top    = CHECKED_ADD(base, length, continue);
@@ -296,10 +299,15 @@ flush:
         uint64_t aligned_top    = ALIGN_UP(top, 0x1000, continue);
         uint64_t aligned_length = aligned_top - aligned_base;
 
+        uint64_t phys = aligned_base;
+#if defined(UEFI) && defined(__x86_64__)
+        phys |= cc_framebuffer_bit(aligned_base);
+#endif
+
         if (base_revision == 0) {
-            map_pages(pagemap, aligned_base, aligned_base, VMM_FLAG_WRITE | VMM_FLAG_FB, aligned_length);
+            map_pages(pagemap, aligned_base, phys, flags, aligned_length);
         }
-        map_pages(pagemap, direct_map_offset + aligned_base, aligned_base, VMM_FLAG_WRITE | VMM_FLAG_FB, aligned_length);
+        map_pages(pagemap, direct_map_offset + aligned_base, phys, flags, aligned_length);
     }
 
     // XXX we do this as a quick and dirty way to switch to the higher half
@@ -2037,6 +2045,17 @@ FEAT_END
             efi_map_runtime_entries();
 #endif
         }
+
+        // Firmware may name a table so far up that the direct map would reach
+        // into the executable by it.
+        uint64_t direct_map_size = FIXED_HIGHER_HALF_OFFSET_64 - direct_map_offset;
+        for (size_t i = 0; i < memmap_entries; i++) {
+            if (memmap[i].type == MEMMAP_RESERVED_MAPPED
+             && memmap[i].base + memmap[i].length > direct_map_size) {
+                memmap[i].length = 0;
+            }
+        }
+
         pmm_sanitise_entries(memmap, &memmap_entries, true);
     }
 
@@ -2060,7 +2079,8 @@ FEAT_START
                         paging_mode,
                         pagemap, mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC, nx_available,
                         direct_map_offset, true);
-    bool x2apic_enabled = (mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC) && (rdmsr(0x1b) & (1 << 10));
+    bool x2apic_enabled = (mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC) != 0
+                       && lapic_in_x2apic_mode();
 #elif defined(__aarch64__)
     uint64_t bsp_mpidr;
 
@@ -2086,7 +2106,7 @@ FEAT_START
         // init_smp() can give up before it enables x2APIC. Without a local
         // APIC, the ID is the initial one that CPUID reports.
         bool have_lapic = lapic_check();
-        x2apic_enabled = have_lapic && (rdmsr(0x1b) & (1 << 10));
+        x2apic_enabled = have_lapic && lapic_in_x2apic_mode();
         if (x2apic_enabled) {
             bsp_lapic_id = x2apic_read(LAPIC_REG_ID);
         } else if (have_lapic) {

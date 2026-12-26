@@ -181,7 +181,7 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
 
     // PROTOCOL.md promises this revert whenever the MP request is present, so
     // it precedes the MADT search, which can return without it.
-    if (rdmsr(0x1b) & (1 << 10)) {
+    if (lapic_in_x2apic_mode()) {
         if (!x2apic) {
             if (x2apic_disable()) {
                 printv("smp: Firmware had x2APIC enabled, reverted to xAPIC mode\n");

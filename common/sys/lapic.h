@@ -14,6 +14,7 @@ struct madt;
 #define LAPIC_REG_ID       0x020
 
 bool lapic_check(void);
+bool lapic_in_x2apic_mode(void);
 void lapic_eoi(void);
 uint32_t lapic_read(uint32_t reg);
 void lapic_write(uint32_t reg, uint32_t data);

@@ -2502,6 +2502,24 @@ static void map_far_page(uintptr_t address, uint64_t physical) {
     asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0) : "memory");
 }
 
+// farfacs:PAGE maps the FACS at a page (hex) where the firmware's page tables
+// have nothing, and has the FADT's 64-bit field name it (ACPI 6.6, Table 5.9).
+static void cmd_farfacs(const char *arg) {
+    uint64_t page = parse_hex(arg, NULL);
+    uint8_t *fadt = (uint8_t *)acpi_table("FACP");
+    uint32_t facs;
+    memcpy(&facs, fadt + 36, 4);
+    if (facs == 0) {
+        memcpy(&facs, fadt + 132, 4);
+    }
+
+    map_far_page(page, facs & 0xfffff000);
+    page |= facs & 0xfff;
+    memcpy(fadt + 132, &page, 8);
+    acpi_checksum(fadt);
+    out("K farfacs=%x\n", page);
+}
+
 static efi_exit_boot_services iommu_real_exit_boot_services;
 static uintptr_t iommu_registers;
 // Two empty pages for the IOMMU to read
@@ -4357,6 +4375,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_ebsghcb();
         } else if (sprefix(tok, "ebsignore")) {
             cmd_ebsignore();
+        } else if (sprefix(tok, "farfacs:")) {
+            cmd_farfacs(tok + 8);
         } else if (sprefix(tok, "ebsiommu")) {
             cmd_ebsiommu(tok + 8);
         } else if (sprefix(tok, "snpaccept:")) {
