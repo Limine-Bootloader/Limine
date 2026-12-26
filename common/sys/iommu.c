@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <sys/iommu.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/acpi.h>
 #include <lib/libc.h>
@@ -59,6 +60,14 @@ static volatile uint32_t vtd_wait_status;
 // with an Invalidation Wait the last descriptor completed (Intel VT-d 5.20
 // section 6.5.2).
 static bool vtd_quiesce_queue(uintptr_t reg_base) {
+#if defined(UEFI) && defined(__x86_64__)
+    // The host names the queue, and must not have the guest's memory written
+    // to by that.
+    if (cc_guest() != CC_GUEST_NONE) {
+        return false;
+    }
+#endif
+
     uint64_t iqa = mmind(reg_base + VTD_IQA_REG) | ((uint64_t)mmind(reg_base + VTD_IQA_REG + 4) << 32);
     uint64_t queue = iqa & ~(uint64_t)0xfff;
     if (queue > UINTPTR_MAX) {
@@ -169,6 +178,10 @@ void vtd_disable_all(void) {
 
         ptr += length;
     }
+
+#if defined(UEFI) && defined(__x86_64__)
+    efi_pt_unmap_device();
+#endif
 }
 
 // AMD IOMMU control register (64-bit at offset 0x18)
@@ -258,6 +271,10 @@ void amdvi_disable_all(void) {
 
         ptr += length;
     }
+
+#if defined(UEFI) && defined(__x86_64__)
+    efi_pt_unmap_device();
+#endif
 }
 
 void iommu_disable_all(void) {

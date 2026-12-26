@@ -169,4 +169,19 @@ uint64_t cc_framebuffer_bit(uint64_t address) {
     return bit != 0 && bit >= cc_memory_top() && !cc_is_ram(address) ? bit : 0;
 }
 
+bool cc_state_protected(void) {
+    int guest = cc_guest();
+    return guest != CC_GUEST_NONE && guest != CC_GUEST_SEV;
+}
+
+// TDs have no xAPIC mode (Intel TDX Interrupt Virtualization 366830-002,
+// 3.1.1), nor do guests with Secure AVIC or Restricted Injection, bits 18 and
+// 5 of SEV_STATUS (AMD APM 24593 rev. 3.46, Table 15-32; GHCB 56421 rev. 2.04,
+// 4.3.1).
+bool cc_x2apic_only(void) {
+    int guest = cc_guest();
+    return guest == CC_GUEST_TDX
+        || (guest == CC_GUEST_SEV_SNP && (rdmsr(MSR_SEV_STATUS) & (1 << 18 | 1 << 5)) != 0);
+}
+
 #endif

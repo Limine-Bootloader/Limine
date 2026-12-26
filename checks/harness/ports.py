@@ -125,6 +125,8 @@ CC_GUESTS = {
     'sev-es': (_SEV_CPU, f'sev-guest,{_SEV_PROPS},policy=0x5'),
     'sev-snp': (_SEV_CPU, _SNP),
     'vtom': ('EPYC-Genoa,phys-bits=48', f'{_SNP},virtual-tom=0x400000000000'),
+    'secure-avic': ('EPYC-Venice', f'{_SNP},secure-avic=on'),
+    'restricted-injection': (_SEV_CPU, f'{_SNP},restricted-injection=on'),
     'tdx': ('SapphireRapids', _TDX),
     'paravisor-snp': (_SEV_CPU, 'paravisor-guest,id=cc0,isolation=sev-snp'),
     'paravisor-tdx': ('SapphireRapids', 'paravisor-guest,id=cc0,isolation=tdx'),

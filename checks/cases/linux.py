@@ -9,7 +9,7 @@ from harness import efivars
 from harness.media import HostFile, Tree
 from harness.ports import ALL_PORTS, UEFI_PORTS, Drive
 from harness.report import Report, fnv1a, unescape
-from cases._common import descriptor, entry, wait_panic, wait_done_or_panic
+from cases._common import descriptor, entry, read, wait_panic, wait_done_or_panic
 
 NON_X86 = ['uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64']
 STUB_ARCH = {'uefi-aarch64': 'aarch64', 'uefi-riscv64': 'riscv64', 'uefi-loongarch64': 'loongarch64'}
@@ -285,6 +285,18 @@ def patched_bzimage(t, patches, variant='default'):
     for off, b in patches.items():
         data[off:off + len(b)] = b
     return bytes(data)
+
+
+def versioned_bzimage(t, version, variant='default'):
+    """A bzImage of the version given, or without any for None."""
+    data = read(bzimage(t, variant).path)
+    if version is None:
+        return with_bytes(data, 0x20e, b'\0\0')
+    return with_bytes(data, 0x200 + struct.unpack_from('<H', data, 0x20e)[0], version.encode() + b'\0')
+
+
+def with_bytes(data, offset, new):
+    return data[:offset] + new + data[offset + len(new):]
 
 
 def boot_bzimage(t, variant='default', cmdline='console=ttyS0 root=/dev/sda1', modules=(), extra='',

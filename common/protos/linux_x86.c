@@ -18,6 +18,7 @@
 #include <lib/fb.h>
 #include <lib/acpi.h>
 #include <sys/iommu.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <sys/lapic.h>
 #include <drivers/edid.h>
@@ -394,11 +395,23 @@ noreturn void linux_load(char *config, char *cmdline) {
     uint64_t kernel_addr_limit = 0xffffffff;
 #if defined(UEFI) && defined(__x86_64__)
     // xloadflags only exists from 2.12; below that the field is padding.
-    bool xlf_64bit_entry = setup_header->version >= 0x20c
-                        && (setup_header->xloadflags & 3) == 3;
+    uint16_t xloadflags = setup_header->version >= 0x20c ? setup_header->xloadflags : 0;
+    bool xlf_64bit_entry = (xloadflags & 3) == 3;
 
     if (xlf_64bit_entry) {
         kernel_addr_limit = UINT64_MAX;
+    }
+
+    // No handler can ask the host for what it emulates with paging off.
+    if (cc_state_protected()) {
+        if ((xloadflags & (1 << 0)) == 0) {
+            panic(
+                true,
+                "linux: Kernel has no 64-bit entry point, which SEV-ES, SEV-SNP, and TDX "
+                "guests need"
+            );
+        }
+        use_64_bit_proto = true;
     }
 #endif
     uintptr_t kernel_search_start = 0x100000;
@@ -795,7 +808,7 @@ no_fb:;
     irq_flush_type = IRQ_PIC_ONLY_FLUSH;
 
 #if defined(UEFI) && defined(__x86_64__)
-    if (use_64_bit_proto == true && xlf_64bit_entry) {
+    if (use_64_bit_proto) {
         flush_irqs();
         linux_spinup64((void *)kernel_load_addr + 0x200, boot_params);
     }

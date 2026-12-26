@@ -5,7 +5,11 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdalign.h>
 #include <stdbool.h>
+#if defined(__x86_64__)
+#   include <cc.h>
+#endif
 
 // Register snapshot the entry code takes: eax ebx ecx edx esi edi ebp esp,
 // eflags, cs ds es fs gs ss, cr0, cr4, efer, gdtr base, gdtr limit, own base.
@@ -123,7 +127,18 @@ static void dump_efi_tables(uint64_t bp) {
 }
 
 #if defined(__x86_64__)
+#define CR0_WP ((uint64_t)1 << 16)
 #define CR4_LA57 ((uint64_t)1 << 12)
+
+static uint64_t read_cr0(void) {
+    uint64_t cr0;
+    asm volatile ("movq %%cr0, %[cr0]" : [cr0] "=r"(cr0) :: "memory");
+    return cr0;
+}
+
+static void write_cr0(uint64_t cr0) {
+    asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0) : "memory");
+}
 
 static uint64_t read_cr3(void) {
     uint64_t cr3;
@@ -137,13 +152,50 @@ static size_t paging_levels(void) {
     return (cr4 & CR4_LA57) != 0 ? 5 : 4;
 }
 
+static uint64_t entry_marks(uint64_t entry) {
+    return entry & (cc_private_bit | cc_shared_bit);
+}
+
 static uintptr_t entry_address(uint64_t entry) {
-    return entry & 0x000ffffffffff000;
+    return (entry ^ entry_marks(entry)) & 0x000ffffffffff000;
+}
+
+// Maps a page by an entry of a page table of its own, which the last entry of
+// the top-level one leads to, as that one may be mapped as read-only.
+static uintptr_t map_shared_by(size_t index, uint64_t physical) {
+    static alignas(0x1000) uint64_t tables[4][512];
+    size_t levels = paging_levels();
+    volatile uint64_t *top_level = (volatile uint64_t *)entry_address(read_cr3());
+
+    if (entry_address(top_level[511]) != (uintptr_t)tables) {
+        // Nothing zeroes the .bss of a flat binary.
+        for (size_t i = 0; i < 4 * 512; i++) {
+            tables[i / 512][i % 512] = 0;
+        }
+        for (size_t i = 0; i < levels - 2; i++) {
+            tables[i][0] = (uintptr_t)tables[i + 1] | cc_private_bit | 3;
+        }
+
+        uint64_t cr0 = read_cr0();
+        write_cr0(cr0 & ~CR0_WP);
+        top_level[511] = (uintptr_t)tables | cc_private_bit | 3;
+        write_cr0(cr0);
+    }
+
+    uintptr_t page = (~(uintptr_t)0 << (levels * 9 + 3)) + index * 0x1000;
+    tables[levels - 2][index] = physical | cc_shared_bit | 3;
+    asm volatile ("invlpg (%[page])" :: [page] "r"(page) : "memory");
+    return page;
+}
+
+static uintptr_t map_shared(uint64_t physical) {
+    return map_shared_by(0, physical);
 }
 
 struct page_walk {
     uint64_t physical;
     uint64_t page_size;
+    uint64_t marks;
     bool is_writable;
     bool is_executable;
     bool is_cached;
@@ -171,6 +223,7 @@ static bool walk(uint64_t va, struct page_walk *w) {
 
     uint64_t offset_mask = w->page_size - 1;
     w->physical = (entry_address(entry) & ~offset_mask) | (va & offset_mask);
+    w->marks = entry_marks(entry);
     // The first entry of the PAT is write-back.
     w->is_cached = (entry & 0x18) == 0;
     return true;
@@ -190,27 +243,43 @@ static uint64_t first_unmapped(uint64_t base, uint64_t len) {
 }
 
 // Returns whether all of [base, top) that the page tables can map is mapped at
-// its own address, as writable, executable, and write-back.
+// its own address, as writable, executable, and write-back, and in
+// confidential computing guests, as private but for what the firmware shares
+// below 4GiB.
 static bool check_mapping(uint64_t base, uint64_t top) {
     uint64_t limit = (uint64_t)1 << (paging_levels() * 9 + 11);
     top = top < limit ? top : limit;
 
     while (base < top) {
         struct page_walk w = { 0 };
-        if (!walk(base, &w) || w.physical != base || !w.is_writable || !w.is_executable
-         || !w.is_cached) {
+        bool is_mapped = walk(base, &w) && w.physical == base;
+        bool is_shared = w.marks != cc_private_bit;
+        bool is_right = w.is_writable && w.is_executable && w.is_cached;
+        if (!is_mapped || (is_shared ? base >> 32 != 0 : !is_right)) {
             puts_("K tables.wrong=");
             hex(base);
             putc_(' ');
             hex(w.physical);
             puts_(w.is_writable ? " writable" : " read-only");
             puts_(w.is_executable ? " executable" : " not-executable");
-            puts_(w.is_cached ? " cached\n" : " uncached\n");
+            puts_(w.is_cached ? " cached" : " uncached");
+            puts_(is_shared ? " shared\n" : " private\n");
             return false;
         }
         base = (base | (w.page_size - 1)) + 1;
     }
     return true;
+}
+
+// What the firmware shares stays as it is.
+static void report_shared(void) {
+    for (uintptr_t base = 0; base < (uintptr_t)1 << 32; ) {
+        struct page_walk w = { 0 };
+        if (walk(base, &w) && w.marks != cc_private_bit && !w.is_executable) {
+            fact("tables.shared_not_executable", base);
+        }
+        base = (base | (w.page_size - 1)) + 1;
+    }
 }
 
 static void check_page_tables(uint64_t bp) {
@@ -219,6 +288,7 @@ static void check_page_tables(uint64_t bp) {
     size_t stride = rd32(bp + 0x1c8);
 
     fact("tables.levels", paging_levels());
+    report_shared();
     bool ok = true;
     for (size_t offset = 0; ok && stride != 0 && offset + stride <= size; offset += stride) {
         // These are the types from EfiLoaderCode to EfiConventionalMemory,
@@ -264,9 +334,57 @@ static void run_low_code(uint64_t bp) {
     }
     fact("low_code.ran_at", ((uintptr_t (*)(void))page)());
 }
+
+static bool starts_with(uint64_t string, const char *prefix) {
+    for (size_t i = 0; prefix[i] != 0; i++) {
+        if (rd8(string + i) != (uint8_t)prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reports the EFI memory map, as "K efi.mmap=TYPE BASE PAGES".
+static void dump_efi_memmap(uint64_t bp) {
+    uint64_t map = rd32(bp + 0x1d0) | (uint64_t)rd32(bp + 0x1dc) << 32;
+    size_t size = rd32(bp + 0x1d4);
+    size_t stride = rd32(bp + 0x1c8);
+    for (size_t offset = 0; stride != 0 && offset + stride <= size; offset += stride) {
+        puts_("K efi.mmap=");
+        hex(rd32(map + offset));
+        putc_(' ');
+        hex(rd64(map + offset + 8));
+        putc_(' ');
+        hex(rd64(map + offset + 24));
+        putc_('\n');
+    }
+}
+#endif
+
+#if defined(__x86_64__)
+// The page tables may not map the register as shared memory.
+static uint32_t read_register(uint64_t physical) {
+    uintptr_t address = map_shared_by(1, physical & ~(uint64_t)0xfff) + physical % 0x1000;
+    return cc_mmio_read((const volatile uint32_t *)address, physical);
+}
+
+// The command line has "vtd" or "amdvi", for a q35 machine.
+static void report_iommu(uint64_t cmdline) {
+    if (starts_with(cmdline, "vtd")) {
+        fact("vtd.gsts", read_register(0xfed9001c));
+        // In a guest, the queue that the host names is private memory.
+        uintptr_t queue = read_register(0xfed90090) & 0xfffff000;
+        fact("vtd.queue", queue != 0 ? rd64(queue) : 0);
+    } else if (starts_with(cmdline, "amdvi")) {
+        fact("amdvi.control", read_register(0xfed80018));
+    }
+}
 #endif
 
 void stub_main(void) {
+#if defined(__x86_64__)
+    cc_init(map_shared);
+#endif
     puts_("\nB LINUX-X86-STUB\n");
 #if defined(__x86_64__)
     puts_("K mode=64\n");
@@ -405,5 +523,9 @@ void stub_main(void) {
         sd = rd64(sd);
     }
     dump_efi_tables(bp);
+#if defined(__x86_64__)
+    dump_efi_memmap(bp);
+    report_iommu(cmdline);
+#endif
     puts_("E DONE\n");
 }
