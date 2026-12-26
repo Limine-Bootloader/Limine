@@ -97,12 +97,12 @@ def check_common(t, r, cmdline, modules):
 
 
 @check(ports=NON_X86, tags=['linux'])
-def linux_handoff(t):
+def linux_handoff(t, **machine):
     """The handoff Linux Documentation/arch/{arm64,loongarch}/booting.rst and
     riscv/boot.rst ask for, and the tables passed with it."""
     modules = [('/initrd1.img', b'initrd one\n' * 37 + b'x'), ('/initrd2.img', b'second initrd' * 50)]
     cmdline = 'console=ttyS0 root=/dev/vda1 rw quiet'
-    m = boot_linux(t, cmdline, modules)
+    m = boot_linux(t, cmdline, modules, **machine)
     r = stub_report(t, m)
     arch = t.port.arch
     base = int(r['image_base'], 16)

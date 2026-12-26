@@ -3,18 +3,27 @@
 // EFI configuration tables) on the UART, then halts. Built to run anywhere
 // with the MMU off, so nothing here may need relocating.
 
+#include <stdalign.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#if defined(__aarch64__)
+#   include <realm.h>
+#endif
 
 // In .data: the entry stores here before .bss is cleared.
 __attribute__((section(".data"))) uint64_t stub_regs[16];
 
-extern char __bss_start[], __bss_end[];
+// Hidden, these are not read from the GOT, which nothing relocates.
+__attribute__((visibility("hidden"))) extern char __bss_start[], __bss_end[];
+
+#if defined(__aarch64__)
+static uintptr_t uart_base = 0x09000000;
+#endif
 
 static void putc_(char c) {
 #if defined(__aarch64__)
-    volatile uint32_t *uart = (volatile uint32_t *)0x09000000;
+    volatile uint32_t *uart = (volatile uint32_t *)uart_base;
     while (uart[0x18 / 4] & (1 << 5)) {
     }
     uart[0] = (uint8_t)c;
@@ -306,6 +315,10 @@ void stub_main(void) {
     for (char *p = __bss_start; p < __bss_end; p++) {
         *(volatile char *)p = 0;
     }
+#if defined(__aarch64__)
+    static alignas(4096) uint64_t page[512];
+    uart_base |= realm_shared_bit(page, (uintptr_t)page);
+#endif
     puts_("\nB LINUX-STUB\n");
 #if defined(__aarch64__)
     puts_("K arch=aarch64\n");

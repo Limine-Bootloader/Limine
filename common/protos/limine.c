@@ -191,6 +191,42 @@ static void map_memory(pagemap_t pagemap, uint64_t virt, uint64_t phys, uint64_t
 #endif
 }
 
+#if defined(__aarch64__)
+#define PAR_PA_MASK ((uint64_t)0x000ffffffffff000)
+
+static uint64_t translate_framebuffer(uint64_t address) {
+    int el = current_el();
+    uint64_t par;
+
+    if (el == 1) {
+        asm volatile (
+            "at s1e1w, %[address]\n\t"
+            "isb\n\t"
+            "mrs %[par], par_el1"
+            : [par] "=r"(par)
+            : [address] "r"(address)
+            : "memory"
+        );
+    } else if (el == 2) {
+        asm volatile (
+            "at s1e2w, %[address]\n\t"
+            "isb\n\t"
+            "mrs %[par], par_el1"
+            : [par] "=r"(par)
+            : [address] "r"(address)
+            : "memory"
+        );
+    } else {
+        panic(false, "Unexpected EL in limine_load");
+    }
+
+    if ((par & 1) != 0) {
+        panic(false, "Address translation for framebuffer failed");
+    }
+    return par;
+}
+#endif
+
 static pagemap_t build_pagemap(int base_revision,
                                bool nx, struct mem_range *ranges, size_t ranges_count,
                                uint64_t physical_base, uint64_t virtual_base,
@@ -322,6 +358,10 @@ flush:
         uint64_t phys = aligned_base;
 #if defined(UEFI) && defined(__x86_64__)
         phys |= cc_framebuffer_bit(aligned_base);
+#elif defined(__aarch64__)
+        // In a Realm, shared memory has the top address bit set (Arm RMM
+        // DEN0137 2.0-rel0, A5.2.1), as the firmware's page tables have it.
+        phys = translate_framebuffer(aligned_base) & PAR_PA_MASK;
 #endif
 
         if (base_revision == 0) {
@@ -1845,34 +1885,8 @@ FEAT_END
     uint64_t fb_attr = (uint64_t)-1;
 
     for (size_t i = 0; i < fbs_count; i++) {
-        int el = current_el();
-        uint64_t res;
-
         // Figure out the caching mode used for this particular framebuffer
-        if (el == 1) {
-            asm volatile (
-                    "at s1e1w, %1\n\t"
-                    "isb\n\t"
-                    "mrs %0, par_el1"
-                    : "=r"(res)
-                    : "r"(fbs[i].framebuffer_addr)
-                    : "memory");
-        } else if (el == 2) {
-            asm volatile (
-                    "at s1e2w, %1\n\t"
-                    "isb\n\t"
-                    "mrs %0, par_el1"
-                    : "=r"(res)
-                    : "r"(fbs[i].framebuffer_addr)
-                    : "memory");
-        } else {
-            panic(false, "Unexpected EL in limine_load");
-        }
-
-        if (res & 1)
-            panic(false, "Address translation for framebuffer failed");
-
-        uint64_t new_attr = res >> 56;
+        uint64_t new_attr = translate_framebuffer(fbs[i].framebuffer_addr) >> 56;
 
         // Use whatever we find first
         if (fb_attr == (uint64_t)-1)

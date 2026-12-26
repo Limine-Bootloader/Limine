@@ -216,8 +216,9 @@ override LINUX_FLAVOURS := $(filter $(addsuffix :%,$(LIMINE_ARCHS)),$(LINUX_FLAV
 # AArch64 also faults on unaligned accesses.
 # $(1) arch, $(2) name, $(3) defines
 override linux_stub = $(eval $(call program,linux/$(1)/$(2)/Image.elf,linux/$(1)/$(2),TEST_$(NAME_$(1)), \
-    $(PAYLOADS)/linux/stub.ld,$(addprefix $(PAYLOADS)/linux/,head_$(1).S stub.c),$(3), \
-    $(if $(filter aarch64,$(1)),-mstrict-align) -fPIE -fvisibility=hidden, \
+    $(PAYLOADS)/linux/stub.ld,$(addprefix $(PAYLOADS)/linux/,head_$(1).S stub.c) \
+        $(if $(filter aarch64,$(1)),$(addprefix $(PAYLOADS)/,realm.c realm_smc.S)),$(3), \
+    $(if $(filter aarch64,$(1)),-mstrict-align -I $(PAYLOADS)) -fPIE -fvisibility=hidden, \
     -static --defsym=LOAD_OFFSET=0x200000))$(eval $(call flat_image,linux/$(1)/$(2)/Image,linux/$(1)/$(2)/Image.elf))
 
 $(foreach f,$(LINUX_FLAVOURS),$(call linux_stub,$(word 1,$(subst :, ,$(f))),$(word 2,$(subst :, ,$(f))),$(word 3,$(subst :, ,$(f)))))
