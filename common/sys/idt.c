@@ -3,10 +3,12 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/idt.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <sys/pic.h>
 #include <sys/lapic.h>
 #include <mm/pmm.h>
+#include <lib/libc.h>
 #include <lib/misc.h>
 
 static struct idt_entry *dummy_idt = NULL;
@@ -48,6 +50,19 @@ void flush_irqs(void) {
 
     struct idtr old_idt;
     asm volatile ("sidt %0" : "=m"(old_idt) :: "memory");
+
+#if defined(UEFI) && defined(__x86_64__)
+    // The interrupt controllers are only reached through the firmware's
+    // exception handlers, which need its GDT.
+    if (cc_state_protected()) {
+        uint16_t cs;
+        asm volatile ("movw %%cs, %[cs]" : [cs] "=r"(cs) :: "memory");
+        memcpy(dummy_idt, (const void *)(uintptr_t)old_idt.ptr, 32 * sizeof(struct idt_entry));
+        for (size_t i = 32; i < 256; i++) {
+            dummy_idt[i].selector = cs;
+        }
+    }
+#endif
 
     struct idtr new_idt = {
         256 * sizeof(struct idt_entry) - 1,

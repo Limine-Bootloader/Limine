@@ -30,6 +30,7 @@
 #include <sys/idt.h>
 #include <fs/file.h>
 #include <mm/pmm.h>
+#include <mm/vmm.h>
 #include <pxe/tftp.h>
 #include <drivers/edid.h>
 #include <drivers/vga_textmode.h>
@@ -174,6 +175,22 @@ static void limine_memcpy_from_64(void *dst, uint64_t src, size_t count) {
 }
 #endif
 
+static void map_memory(pagemap_t pagemap, uint64_t virt, uint64_t phys, uint64_t length) {
+#if defined(UEFI) && defined(__x86_64__)
+    uint64_t top = phys + length;
+
+    while (phys < top) {
+        uint64_t run_top = top;
+        uint64_t flags = VMM_FLAG_WRITE | cc_memory_bit(phys, &run_top);
+        map_pages(pagemap, virt, phys, flags, run_top - phys);
+        virt += run_top - phys;
+        phys = run_top;
+    }
+#else
+    map_pages(pagemap, virt, phys, VMM_FLAG_WRITE, length);
+#endif
+}
+
 static pagemap_t build_pagemap(int base_revision,
                                bool nx, struct mem_range *ranges, size_t ranges_count,
                                uint64_t physical_base, uint64_t virtual_base,
@@ -198,17 +215,21 @@ static pagemap_t build_pagemap(int base_revision,
             (ranges[i].permissions & MEM_RANGE_X ? 0 : (nx ? VMM_FLAG_NOEXEC : 0)) |
             (ranges[i].permissions & MEM_RANGE_W ? VMM_FLAG_WRITE : 0);
 
+#if defined(UEFI) && defined(__x86_64__)
+        pf |= cc_private_bit();
+#endif
+
         map_pages(pagemap, virt, phys, pf, ranges[i].length);
     }
 
     // Map 0x1000->4GiB range to identity if base revision == 0
     if (base_revision == 0) {
-        map_pages(pagemap, 0x1000, 0x1000, VMM_FLAG_WRITE, 0x100000000 - 0x1000);
+        map_memory(pagemap, 0x1000, 0x1000, 0x100000000 - 0x1000);
     }
 
     // Map 0->4GiB range to HHDM if base revision < 3
     if (base_revision < 3) {
-        map_pages(pagemap, direct_map_offset, 0, VMM_FLAG_WRITE, 0x100000000);
+        map_memory(pagemap, direct_map_offset, 0, 0x100000000);
     }
 
     // The allocation can split an entry and appends one of its own:
@@ -266,9 +287,9 @@ flush:
         if (pending_top > pending_base) {
             uint64_t len = pending_top - pending_base;
             if (base_revision == 0) {
-                map_pages(pagemap, pending_base, pending_base, VMM_FLAG_WRITE, len);
+                map_memory(pagemap, pending_base, pending_base, len);
             }
-            map_pages(pagemap, direct_map_offset + pending_base, pending_base, VMM_FLAG_WRITE, len);
+            map_memory(pagemap, direct_map_offset + pending_base, pending_base, len);
         }
         pending_base = aligned_base;
         pending_top = aligned_top;
@@ -277,9 +298,9 @@ flush:
     if (pending_top > pending_base) {
         uint64_t len = pending_top - pending_base;
         if (base_revision == 0) {
-            map_pages(pagemap, pending_base, pending_base, VMM_FLAG_WRITE, len);
+            map_memory(pagemap, pending_base, pending_base, len);
         }
-        map_pages(pagemap, direct_map_offset + pending_base, pending_base, VMM_FLAG_WRITE, len);
+        map_memory(pagemap, direct_map_offset + pending_base, pending_base, len);
     }
 
     // Map the framebuffer with appropriate permissions
@@ -287,6 +308,8 @@ flush:
         if (_memmap[i].type != MEMMAP_FRAMEBUFFER) {
             continue;
         }
+
+        uint64_t flags = VMM_FLAG_WRITE | VMM_FLAG_FB;
 
         uint64_t base   = _memmap[i].base;
         uint64_t length = _memmap[i].length;
@@ -296,16 +319,21 @@ flush:
         uint64_t aligned_top    = ALIGN_UP(top, 0x1000, continue);
         uint64_t aligned_length = aligned_top - aligned_base;
 
+        uint64_t phys = aligned_base;
+#if defined(UEFI) && defined(__x86_64__)
+        phys |= cc_framebuffer_bit(aligned_base);
+#endif
+
         if (base_revision == 0) {
-            map_pages(pagemap, aligned_base, aligned_base, VMM_FLAG_WRITE | VMM_FLAG_FB, aligned_length);
+            map_pages(pagemap, aligned_base, phys, flags, aligned_length);
         }
-        map_pages(pagemap, direct_map_offset + aligned_base, aligned_base, VMM_FLAG_WRITE | VMM_FLAG_FB, aligned_length);
+        map_pages(pagemap, direct_map_offset + aligned_base, phys, flags, aligned_length);
     }
 
     // XXX we do this as a quick and dirty way to switch to the higher half
 #if defined(__x86_64__) || defined(__i386__)
     if (base_revision >= 1) {
-        map_pages(pagemap, 0, 0, VMM_FLAG_WRITE, 0x100000000);
+        map_memory(pagemap, 0, 0, 0x100000000);
     }
 #endif
 
@@ -2028,6 +2056,17 @@ FEAT_END
             efi_map_runtime_entries();
 #endif
         }
+
+        // The host names where some tables are, and must not have the direct
+        // map reach into the executable by that.
+        uint64_t direct_map_size = FIXED_HIGHER_HALF_OFFSET_64 - direct_map_offset;
+        for (size_t i = 0; i < memmap_entries; i++) {
+            if (memmap[i].type == MEMMAP_RESERVED_MAPPED
+             && memmap[i].base + memmap[i].length > direct_map_size) {
+                memmap[i].length = 0;
+            }
+        }
+
         pmm_sanitise_entries(memmap, &memmap_entries, true);
     }
 
@@ -2051,7 +2090,8 @@ FEAT_START
                         paging_mode,
                         pagemap, mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC, nx_available,
                         direct_map_offset, true);
-    bool x2apic_enabled = (mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC) && (rdmsr(0x1b) & (1 << 10));
+    bool x2apic_enabled = (mp_request->flags & LIMINE_MP_REQUEST_X86_64_X2APIC) != 0
+                       && lapic_in_x2apic_mode();
 #elif defined(__aarch64__)
     uint64_t bsp_mpidr;
 
@@ -2077,7 +2117,7 @@ FEAT_START
         // init_smp() can give up before it enables x2APIC. Without a local
         // APIC, the ID is the initial one that CPUID reports.
         bool have_lapic = lapic_check();
-        x2apic_enabled = have_lapic && (rdmsr(0x1b) & (1 << 10));
+        x2apic_enabled = have_lapic && lapic_in_x2apic_mode();
         if (x2apic_enabled) {
             bsp_lapic_id = x2apic_read(LAPIC_REG_ID);
         } else if (have_lapic) {
@@ -2292,13 +2332,28 @@ FEAT_END
         perf_response->exec_usec = rdtsc_usec();
     }
 
-    common_spinup(spinup_fn, 11,
+    bool msrs_set = false;
+#if defined(UEFI) && defined(__x86_64__)
+    // What the host emulates needs the firmware's exception handlers, which
+    // common_spinup() drops.
+    if (cc_state_protected()) {
+        flush_irqs();
+        irq_flush_type = IRQ_NO_FLUSH;
+        // The PAT and EFER of limine_spinup_32
+        wrmsr(0x277, 0x010500070406);
+        wrmsr(0xc0000080, 1 << 10 | 1 << 8 | (nx_available ? 1 << 11 : 0));
+        msrs_set = true;
+    }
+#endif
+
+    common_spinup(
+        spinup_fn, 12,
         paging_mode, (uint32_t)(uintptr_t)pagemap.top_level,
         (uint32_t)entry_point, (uint32_t)(entry_point >> 32),
         (uint32_t)reported_stack, (uint32_t)(reported_stack >> 32),
         (uint32_t)(uintptr_t)local_gdt, nx_available,
         (uint32_t)direct_map_offset, (uint32_t)(direct_map_offset >> 32),
-        (uint32_t)base_revision
+        (uint32_t)base_revision, msrs_set
     );
 #elif defined(__aarch64__)
     vmm_assert_4k_pages();

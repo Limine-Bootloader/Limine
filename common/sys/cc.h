@@ -27,6 +27,10 @@ int cc_guest(void);
 uint64_t cc_private_bit(void);
 uint64_t cc_shared_bit(void);
 
+// Returns the bit for the mapping of base, and lowers *top to where that
+// changes. RAM is private, and anything else shared.
+uint64_t cc_memory_bit(uint64_t base, uint64_t *top);
+
 // Returns whether this is an L2 VM of a TD, which looks like an ordinary
 // machine.
 bool cc_is_td_under_paravisor(void);

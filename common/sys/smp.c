@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <lib/libc.h>
 #include <lib/acpi.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/misc.h>
 #include <lib/print.h>
@@ -86,6 +87,14 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
         ? (uint64_t)(uintptr_t)lapic_configure_handoff_state : 0;
 
     asm volatile ("" ::: "memory");
+
+#if defined(UEFI) && defined(__x86_64__)
+    // INIT and SIPIs start no processor whose registers the host cannot set
+    // (AMD GHCB 56421 rev. 2.04, 4.3.1).
+    if (cc_state_protected()) {
+        return false;
+    }
+#endif
 
     // Send the INIT IPI
     if (x2apic) {
@@ -181,7 +190,7 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
 
     // PROTOCOL.md promises this revert whenever the MP request is present, so
     // it precedes the MADT search, which can return without it.
-    if (rdmsr(0x1b) & (1 << 10)) {
+    if (lapic_in_x2apic_mode()) {
         if (!x2apic) {
             if (x2apic_disable()) {
                 printv("smp: Firmware had x2APIC enabled, reverted to xAPIC mode\n");

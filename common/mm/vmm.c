@@ -4,6 +4,7 @@
 #include <mm/pmm.h>
 #include <lib/misc.h>
 #include <lib/print.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 
 #define PT_SIZE ((uint64_t)0x1000)
@@ -66,12 +67,20 @@ void map_pages(pagemap_t pagemap, uint64_t virt, uint64_t phys, uint64_t flags, 
 #define PT_FLAG_USER     ((uint64_t)1 << 2)
 #define PT_FLAG_LARGE    ((uint64_t)1 << 7)
 #define PT_FLAG_NX       ((uint64_t)1 << 63)
-#define PT_PADDR_MASK    ((uint64_t)0x0000FFFFFFFFF000)
 
-#define PT_TABLE_FLAGS   (PT_FLAG_VALID | PT_FLAG_WRITE | PT_FLAG_USER)
+#if defined(UEFI) && defined(__x86_64__)
+#   define PT_CC_BITS (cc_private_bit() | cc_shared_bit())
+#   define PT_PADDR_MASK ((uint64_t)0x0000fffffffff000 & ~PT_CC_BITS)
+    // Tables are private memory.
+#   define PT_TABLE_FLAGS (PT_FLAG_VALID | PT_FLAG_WRITE | PT_FLAG_USER | cc_private_bit())
+#   define PT_TO_VMM_FLAGS(x) ((x) & (PT_FLAG_WRITE | PT_FLAG_NX | VMM_FLAG_FB | PT_CC_BITS))
+#else
+#   define PT_PADDR_MASK ((uint64_t)0x0000fffffffff000)
+#   define PT_TABLE_FLAGS (PT_FLAG_VALID | PT_FLAG_WRITE | PT_FLAG_USER)
+#   define PT_TO_VMM_FLAGS(x) ((x) & (PT_FLAG_WRITE | PT_FLAG_NX | VMM_FLAG_FB))
+#endif
 #define PT_IS_TABLE(x) (((x) & (PT_FLAG_VALID | PT_FLAG_LARGE)) == PT_FLAG_VALID)
 #define PT_IS_LARGE(x) (((x) & (PT_FLAG_VALID | PT_FLAG_LARGE)) == (PT_FLAG_VALID | PT_FLAG_LARGE))
-#define PT_TO_VMM_FLAGS(x) ((x) & (PT_FLAG_WRITE | PT_FLAG_NX | VMM_FLAG_FB))
 
 #define pte_new(addr, flags)    ((pt_entry_t)(addr) | (flags))
 #define pte_addr(pte)           ((pte) & PT_PADDR_MASK)

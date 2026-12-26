@@ -154,7 +154,7 @@ static bool lvt_should_mask(uint32_t lvt) {
 }
 
 void lapic_configure_handoff_state(void) {
-    bool is_x2 = !!(rdmsr(0x1b) & (1 << 10));
+    bool is_x2 = lapic_in_x2apic_mode();
 
     uint32_t max_lvt;
     if (is_x2) {
@@ -243,8 +243,7 @@ void lapic_configure_handoff_state(void) {
 }
 
 void lapic_configure_bsp(void) {
-    // Detect x2APIC from MSR
-    bool is_x2 = !!(rdmsr(0x1b) & (1 << 10));
+    bool is_x2 = lapic_in_x2apic_mode();
 
     // Find the BSP entry by matching LAPIC ID
     uint32_t bsp_lapic_id;
@@ -328,6 +327,15 @@ bool lapic_check(void) {
     return true;
 }
 
+bool lapic_in_x2apic_mode(void) {
+#if defined(UEFI) && defined(__x86_64__)
+    if (cc_x2apic_only()) {
+        return true;
+    }
+#endif
+    return (rdmsr(0x1b) & (1 << 10)) != 0;
+}
+
 static uintptr_t xapic_base(void) {
 #if defined(UEFI) && defined(__x86_64__)
     if (cc_guest() != CC_GUEST_NONE) {
@@ -396,17 +404,14 @@ bool x2apic_check(void) {
 static bool x2apic_mode = false;
 
 bool x2apic_enable(void) {
-    uint64_t ia32_apic_base = rdmsr(0x1b);
-
     // On already, it either passed x2apic_check() or could not be turned
     // off, and is the mode to use either way.
-    if (!(ia32_apic_base & (1 << 10))) {
+    if (!lapic_in_x2apic_mode()) {
         if (!x2apic_check()) {
             return false;
         }
 
-        ia32_apic_base |= (1 << 10);
-        wrmsr(0x1b, ia32_apic_base);
+        wrmsr(0x1b, rdmsr(0x1b) | (1 << 10));
     }
 
     x2apic_mode = true;
@@ -651,6 +656,10 @@ void io_apic_mask_all(bool mask_nmi_and_extint) {
             }
         }
     }
+
+#if defined(UEFI) && defined(__x86_64__)
+    efi_pt_unmap_device();
+#endif
 }
 
 #endif

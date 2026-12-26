@@ -3,7 +3,7 @@ import re
 from harness.api import check
 from harness.media import HostFile
 from harness.report import Report
-from cases._common import boot_entry, entry, read, wait_panic
+from cases._common import boot_entry, entry, kernel_file, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
 from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
                          guid_bzimage, hexint, versioned_bzimage, x86_report)
@@ -588,3 +588,18 @@ def cc_limine_refused(t, kind, smp):
     config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf')
     m, _ = boot_entry(t, config, cc=kind, smp=smp)
     check_refusal(t, m, f'limine: Not supported in confidential computing guests ({CC_NAMES[kind]})')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'limine-protocol', 'gop'])
+def cc_limine_framebuffer_of_vbs(t):
+    """A VM that Hyper-V isolates by itself is not refused, and a kernel's page
+    tables map the framebuffer alone with the bit that marks shared memory
+    there, which the kernel takes for a wrong address."""
+    config = 'timeout: 0\n' + entry('Test', path='boot():/kernel.elf')
+    m = probe_then_limine(t, hyperv_leaves(47 << 6 | 1 << 5 | 1), config,
+                          {'/kernel.elf': HostFile(kernel_file(t, 'full'))}, cpu='qemu64,phys-bits=48')
+    r = t.kernel_report(m)
+    base = r.hex('framebuffer.address') - r.hex('hhdm.offset')
+    t.expect_eq([re.sub(r' region \d+', '', failure) for failure in r.failures],
+                [f'hhdm.mapped: framebuffer page {base:x} mapped=1 phys={base | 1 << 47:x} w=1',
+                 'hhdm.mappings: see above'], 'what is not mapped at its own address')

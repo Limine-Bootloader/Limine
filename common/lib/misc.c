@@ -20,6 +20,9 @@
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cc.h>
+#if defined(UEFI) && defined(__x86_64__)
+#   include <sys/cpu.h>
+#endif
 #include <libfdt.h>
 
 #if defined(UEFI)
@@ -44,7 +47,10 @@ extern symbol multiboot_spinup_32, multiboot_spinup_32_end;
 // Consumed by common_spinup.
 uintptr_t spinup_low_go32 = 0;
 uintptr_t spinup_low_stack_top = 0;
+uint32_t misc_spinup_cr0 = 0x11;
+uint32_t misc_spinup_cr4 = 0;
 uint32_t misc_spinup_efer = 0;
+bool misc_spinup_keep_efer = false;
 
 #define SPINUP_TRAMP_STACK_SIZE 4096
 
@@ -107,6 +113,16 @@ void prepare_spinup_tramp(void) {
     if (cc_is_td_under_paravisor()) {
         misc_spinup_efer = 1 << 11;
     }
+
+    // A TD cannot clear CR0.NE and EFER.LME, nor change CR4.MCE (Intel TDX
+    // Module Base Specification 348549-009, 11.9 and Table 11.6). Where the
+    // host does not see registers, writing EFER may raise an exception that
+    // nothing handles here.
+    if (cc_guest() == CC_GUEST_TDX) {
+        misc_spinup_cr0 |= 1 << 5;
+        misc_spinup_cr4 |= read_cr("4") & (1 << 6);
+    }
+    misc_spinup_keep_efer = cc_state_protected();
 }
 
 void *spinup_tramp_low(void *hi) {

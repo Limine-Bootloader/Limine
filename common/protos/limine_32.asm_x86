@@ -4,6 +4,9 @@ section .text
 
 global limine_spinup_32
 limine_spinup_32:
+    cmp dword [esp+48], 0 ; msrs_set
+    jne .no_pat
+
     ; If available, set PAT as:
     ; PAT0 -> WB  (06)
     ; PAT1 -> WT  (04)
@@ -45,6 +48,9 @@ limine_spinup_32:
     bts eax, 5
     mov cr4, eax
 
+    cmp dword [esp+48], 0 ; msrs_set
+    jne .efer_set
+
     ; Set EFER (LME + NX if available), all other bits cleared
     mov ecx, 0xc0000080
     xor edx, edx
@@ -54,6 +60,7 @@ limine_spinup_32:
     or eax, 1 << 11
   .no_nx:
     wrmsr
+  .efer_set:
 
     ; Enable CR0.PG. AMD requires the next instruction to be a branch and
     ; Intel recommends one. AMD64 APM 24593 Rev. 3.45, 14.6.1; Intel SDM

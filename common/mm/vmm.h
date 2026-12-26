@@ -39,6 +39,7 @@ typedef struct {
 #define VMM_PAGE_SIZE_1GIB ((size_t)2)
 
 pagemap_t new_pagemap(int lv);
+// On x86-64 UEFI, the flags also take cc_private_bit() and cc_shared_bit().
 void map_page(
     pagemap_t pagemap, uint64_t virt_addr, uint64_t phys_addr, uint64_t flags, size_t page_size
 );

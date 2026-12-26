@@ -195,6 +195,15 @@ bool cc_is_ram(uint64_t address) {
     return entry != NULL && is_ram(entry);
 }
 
+uint64_t cc_memory_bit(uint64_t base, uint64_t *top) {
+    if (cc_guest() == CC_GUEST_NONE) {
+        return 0;
+    }
+
+    const struct efi_memory_descriptor *entry = pmm_find_uefi_memory(base, top);
+    return entry != NULL && is_ram(entry) ? private_bit : shared_bit;
+}
+
 bool cc_is_td_under_paravisor(void) {
     (void)cc_guest();
     return (isolation & 0xf) == 3;
