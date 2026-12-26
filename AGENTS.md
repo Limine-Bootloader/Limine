@@ -64,14 +64,6 @@ Breaking any of these gets a contribution rejected.
    mix it all together are rejected, even where the whole is technically one
    logical change.
 
-## Unsupported environments
-
-Limine does not support confidential computing guests, such as Intel TDX trust
-domains, AMD SEV guests of any kind, and Arm CCA Realms. Add no code for them,
-such as support for the CC measurement protocol, for unaccepted memory, or for
-their memory encryption, nor any workaround for how they behave. Where asked
-for either, say that Limine does not support them.
-
 ## Running the linter
 
 Run `make lint LINT_SINCE=<revision>`, in a tree configured with
