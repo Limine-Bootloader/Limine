@@ -3,7 +3,7 @@ import hashlib
 from harness.api import check
 from harness.media import HostFile, Tree
 from harness.report import fnv1a, unescape
-from harness.ports import UEFI_PORTS
+from harness.ports import UEFI_PORTS, quoted
 from harness import authenticode, efivars, secureboot
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
 from cases.chainload import EFI_ARCH, check_chainload_return, probe, probe_report
@@ -176,6 +176,71 @@ def authenticated_optional_resource_unauthenticated_config(t):
     scr = t.wait_text(m, 'ARROWS', font=Font())
     t.check('PANIC' not in screen_text(scr), 'menu shown in built-in font')
     t.check(m.screendump().count_colour(0xff0000) == 0, 'hashed wallpaper skipped without enrolled config')
+
+
+def check_image_path(t, evs, binary, guid, path):
+    import struct
+    import uuid
+    image = read(binary)
+    digest, _ = authenticode.image_digest(image + bytes(-len(image) % 8))
+    matches = [(i, data.encode('latin-1')) for i, (p, kind, h, data) in enumerate(evs)
+               if (p, kind, h) == (4, 0x80000003, digest.hex())]
+    t.require(len(matches) == 1, f'one firmware application event for {path}')
+    index, event = matches[0]
+    # EFI_IMAGE_LOAD_EVENT has a physical address followed by three UINTNs.
+    header = struct.Struct('<QIII' if t.port.name == 'uefi-ia32' else '<QQQQ')
+    t.require(len(event) >= header.size, 'complete image event header')
+    nodes = event[header.size:]
+    t.expect_eq(header.unpack_from(event)[-1], len(nodes), 'device path length')
+    filename = ''
+    partition = None
+    while nodes != b'\x7f\xff\x04\x00':
+        t.require(len(nodes) >= 4, 'complete device path node')
+        kind, sub, size = struct.unpack_from('<BBH', nodes)
+        t.require(4 <= size <= len(nodes), 'device path node size')
+        node, nodes = nodes[:size], nodes[size:]
+        if (kind, sub) == (4, 1):
+            t.require(size == 42 and node[40:] == b'\x02\x02', 'GPT hard drive node')
+            partition = str(uuid.UUID(bytes_le=node[24:40]))
+        elif (kind, sub) == (4, 4):
+            t.require(size >= 6 and node.endswith(b'\0\0'), 'terminated file path node')
+            part = node[4:-2].decode('utf-16-le')
+            if filename:
+                filename = filename.rstrip('\\') + '\\'
+                part = part.lstrip('\\')
+            filename += part
+    t.expect_eq(partition, guid, 'partition of ' + path)
+    t.expect_eq(filename, path, 'full EFI file path')
+    return index
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_swtpm_replay(t):
+    command = 'name:replay readtpm'
+    config = 'measured_boot: no\n' + efi_config(command)
+    guid = 'a0b7bc3a-6df3-44c8-8334-6c8efa83b490'
+    m = authenticated_boot(t, config, {'/kernel.efi': signed_probe(t)}, tpm=True, part_guid=guid)
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'replay', 'signed child ran')
+    t.expect_eq(report.int('tpm.truncated'), 0, 'complete firmware log')
+    evs = events(report)
+    for pcr in (4, 5, 7, 8, 9):
+        value = bytes(32)
+        for kind, digest, _ in by_pcr(evs, pcr):
+            if kind != 3:  # EV_NO_ACTION is not extended.
+                t.require(len(digest) == 64, f'PCR {pcr} event has a SHA-256 digest')
+                value = hashlib.sha256(value + bytes.fromhex(digest)).digest()
+        t.expect_eq(value.hex(), report[f'tpm.pcr.{pcr}'], f'PCR {pcr} replay against TPM2_PCR_Read')
+    loader = check_image_path(t, evs, t.env.bin(t.port.efi_name), guid, '\\EFI\\BOOT\\' + t.port.efi_name)
+    child = check_image_path(t, evs, probe(t).path, guid, r'\kernel.efi')
+    cfg = (EV_IPL, sha256(config.encode()), 'limine_cfg')
+    if t.expect_eq(by_pcr(evs, 9), [cfg], 'exact raw configuration'):
+        t.check(loader < evs.index((9, *cfg)) < child, 'loader, configuration, then child')
+    for kind, digest, _ in by_pcr(evs, 5):
+        t.check(kind not in (EV_IPL, 6) and digest != cfg[1], 'no loader configuration or options in PCR 5')
+    t.check(any(kind == 0x800000e0 for kind, _, _ in by_pcr(evs, 7)), 'firmware measured a signing authority')
+    t.expect_eq(by_pcr(evs, 12), [], 'no PCR 12 event for EFI options')
+    t.expect_eq(by_pcr(evs, 8), [], 'EFI options left to the child')
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
@@ -510,6 +575,40 @@ def authenticated_rejects_directories(t):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_custom_config_directory(t):
+    config = 'measured_boot: yes\n' + efi_config('name:custom readtpm')
+    files = {'/kernel.efi': signed_probe(t), '/boot/limine.conf': efi_config('name:fallback')}
+    m = authenticated_boot(t, config, files, commands='info', app_dir='custom#dir')
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'custom', 'configuration beside the EFI image takes precedence')
+    t.expect_eq(by_pcr(events(report), 9), [(EV_IPL, sha256(config.encode()), 'limine_cfg')],
+                'raw configuration beside the EFI image')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_config_source_partition(t):
+    from harness.media import Fat, Part
+    code, _ = tpm_firmware(t)
+    boot = Tree({'/EFI/BOOT/' + t.port.efi_name: HostFile(limine_efi(t))})
+    config = 'timeout: 0\n' + entry('EFI', protocol='efi', path='boot():/child.efi',
+                                    cmdline='name:cfgpart readtpm')
+    files = {'/limine.conf': config, '/child.efi': signed_probe(t)}
+    guid = 'd089af74-2f53-4d4d-bb7c-c032faabc94c'
+    part = Part(size_mb=64, guid=guid, fs=Fat(files=files))
+    esp = 'f1157892-b5bb-4a60-82bd-345007f61639'
+    disk = t.boot_disk(boot, size_mb=144, part_guid=esp, extra_parts=[part])
+    variables = secureboot.enrolled_vars(t.env, t.port, t.path('vars.fd'))
+    m = t.boot(disk, code_file=code, vars_file=variables, tpm=t.software_tpm(),
+               **secureboot.machine_options(t.port))
+    report = probe_report(t, m, timeout=120)
+    evs = events(report)
+    check_image_path(t, evs, t.env.bin(t.port.efi_name), esp, '\\EFI\\BOOT\\' + t.port.efi_name)
+    check_image_path(t, evs, probe(t).path, guid, r'\child.efi')
+    t.expect_eq(by_pcr(evs, 9), [(EV_IPL, sha256(config.encode()), 'limine_cfg')],
+                'raw configuration on the second partition')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
 def authenticated_config_partition_search(t):
     from harness.media import Fat, Part
     code, _ = tpm_firmware(t, False)
@@ -628,6 +727,34 @@ def authenticated_config_directory_rejected(t):
     t.expect_eq(message, 'config: Configuration file not found in authenticated boot',
                 'directory named limine.conf is rejected')
     t.check('Press a key' not in screen_text(screen), 'halts without empty menu')
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_smbios_config(t):
+    child = signed_probe(t)
+    smbios_cfg = 'timeout:_0;/SMBIOS;protocol:_efi;path:_boot():/kernel.efi;cmdline:_name:smbios_info'
+    m = authenticated_boot(t, 'timeout: no\n', {'/kernel.efi': child}, tpm=False,
+                           commands=f'smbioscfg:{smbios_cfg}')
+    report = probe_report(t, m, timeout=120)
+    t.expect_eq(report['name'], 'smbios', 'SMBIOS Type 11 config boots signed EFI image')
+    m.stop()
+
+    smbios_file = t.path('smbios.txt')
+    smbios_tpm_cfg = (
+        'timeout: 0\n'
+        + entry('SMBIOS TPM', protocol='efi', path='boot():/kernel.efi',
+                cmdline='name:smbiostpm info readtpm')
+    )
+    with open(smbios_file, 'w') as f:
+        f.write('limine:config:' + smbios_tpm_cfg)
+    m = authenticated_boot(t, 'timeout: no\n', {'/kernel.efi': child}, tpm=True,
+                           smbios=[f'type=11,path={quoted(smbios_file)}'])
+    report_tpm = probe_report(t, m, timeout=120)
+    t.expect_eq(report_tpm['name'], 'smbiostpm', 'SMBIOS Type 11 config measured and booted')
+    evs = events(report_tpm)
+    t.expect_eq(by_pcr(evs, 9), [(EV_IPL, sha256(smbios_tpm_cfg.encode()), 'limine_cfg')],
+                'SMBIOS config digest matches PCR 9')
+    m.stop()
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
