@@ -55,9 +55,10 @@ Pentium Pro (i686) class CPUs.
 
 All x86-64, aarch64, riscv64, and loongarch64 (UEFI) systems are supported.
 
-### Unsupported environments
-Confidential computing guests, such as Intel TDX trust domains, AMD SEV guests
-of any kind, and Arm CCA Realms, are not supported.
+### Confidential computing guests
+AMD SEV, SEV-ES, and SEV-SNP guests and Intel TDX trust domains are supported
+on x86-64, and Arm CCA Realms on aarch64, all with UEFI firmware. See
+[USAGE.md](USAGE.md#confidential-computing-guests) for what works in them.
 
 ## Packaging status
 
