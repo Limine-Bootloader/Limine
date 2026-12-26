@@ -5,9 +5,14 @@
 
 #if defined(__x86_64__) && defined(UEFI)
 
+// Panics where the firmware marks private memory by another bit than
+// cc_private_bit(). To be called before page tables are changed.
+void efi_pt_check_marks(void);
+
 // Adds an identity map of free memory to the firmware's page tables. To be
 // called again once boot services are gone, when it maps all memory that
-// Limine or a kernel may use, as writable and executable, and the local APIC.
+// Limine or a kernel may use, as writable and executable, and, outside of
+// confidential computing guests, the local APIC.
 void efi_pt_map_all(void);
 
 // Undoes that before memory is given back to the firmware.

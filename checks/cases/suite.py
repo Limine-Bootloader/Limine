@@ -6,8 +6,9 @@ import subprocess
 import sys
 import time
 
-from harness.api import Skip, check
+from harness.api import CheckFailure, Skip, check
 from harness.env import SRCDIR
+from harness.qemu import CheckTimeout
 from harness.ports import ALL_PORTS
 from cases._common import boot_entry, entry, entry_selected, panics_in_turn, skip_without_trace_log
 from cases.menu import boot_menu, tree_menu, wait_menu
@@ -156,6 +157,57 @@ def trace_log_optional(t):
     except Skip:
         return
     t.fail('not skipped without a trace log')
+
+
+@check(ports=['uefi-x86-64'], tags=['suite', 'cc'])
+def cc_guests_refused(t):
+    """A check whose guest QEMU cannot run is skipped, or fails where
+    LIMINE_CHECK_CC_QEMU is set, and says what QEMU did, but for its
+    warnings."""
+    qemu = t.path('fake-x86_64')
+    with open(qemu, 'w') as f:
+        f.write('#!/bin/sh\necho "$0: warning: not that" >&2\necho "$0: no such guests" >&2\nexit 1\n')
+    os.chmod(qemu, 0o755)
+    given = os.environ.pop('LIMINE_CHECK_CC_QEMU', None)
+    port = t.port
+    try:
+        for prefix, outcome in ((None, Skip), (t.path('fake-'), CheckFailure)):
+            t.port = copy.copy(port)
+            if prefix is None:
+                t.port.qemu = qemu
+            else:
+                os.environ['LIMINE_CHECK_CC_QEMU'] = prefix
+            try:
+                t.machine(cc='sev')
+                t.fail(f'{prefix}: the guest was started')
+            except outcome as e:
+                t.expect_eq(str(e), f'{qemu} cannot run sev guests: {qemu}: no such guests', f'{prefix}: why')
+    finally:
+        os.environ.pop('LIMINE_CHECK_CC_QEMU', None)
+        if given is not None:
+            os.environ['LIMINE_CHECK_CC_QEMU'] = given
+
+
+@check(ports=['bios'], tags=['suite'])
+def stopped_guest_noticed(t):
+    """Waiting for a guest that QEMU has stopped ends at once, with what QEMU
+    said."""
+    m = boot_menu(t, tree_menu())
+    wait_menu(t, m)
+    m.may_stop = True
+    command = m.qmp.cmd
+    m.qmp.cmd = lambda name, **args: ({'status': 'internal-error'} if name == 'query-status'
+                                      else command(name, **args))
+    with open(os.path.join(m.workdir, 'qemu-stderr.log'), 'a') as f:
+        f.write('the guest did wrong\n')
+    for wait in (lambda: m.wait_for('serial', 'never written', 60), lambda: t.wait_text(m, 'never shown', 60)):
+        start = time.monotonic()
+        try:
+            wait()
+            t.fail('what never came was found')
+        except CheckTimeout as e:
+            t.check('QEMU stopped the guest (the guest did wrong)' in str(e), f'what the wait says: {e}')
+        t.check(time.monotonic() - start < 10, 'the wait ended early')
 
 
 RUN_ALONE = """

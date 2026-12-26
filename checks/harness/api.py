@@ -7,7 +7,8 @@ import traceback
 from harness import media
 from harness.env import Skip
 from harness.media import Disk, Part, Fat, Iso, HostFile, Tree, ESP_TYPE
-from harness.ports import PORTS, MachineSpec, Drive, build_machine, qemu_version, quoted
+from harness.ports import (PARAVISOR_GUESTS, PORTS, MachineSpec, Drive, build_machine, cc_firmware, cc_qemu,
+                           cc_refusal, qemu_version, quoted)
 from harness.report import Report
 from harness.tpm import SoftwareTpm
 from harness.bootserver import BootServer
@@ -219,12 +220,26 @@ class Context:
         self.tpms.append(tpm)
         return tpm
 
-    def machine(self, drives=(), start=True, name=None, tpm=None, **kwargs):
+    def need_cc_guest(self, kind):
+        """Skips the check where QEMU cannot run this kind of confidential
+        computing guest, or fails it where LIMINE_CHECK_CC_QEMU is set."""
+        firmware = [] if kind in PARAVISOR_GUESTS else cc_firmware(self.env, self.port, self.workdir)
+        refusal = cc_refusal(self.port, kind, firmware)
+        if refusal is None:
+            return
+        message = f'{cc_qemu(self.port)} cannot run {kind} guests: {refusal}'
+        if os.environ.get('LIMINE_CHECK_CC_QEMU'):
+            self.fail(message)
+        self.skip(message)
+
+    def machine(self, drives=(), start=True, name=None, tpm=None, cc=None, **kwargs):
+        if cc is not None:
+            self.need_cc_guest(cc)
         self.counter += 1
         mdir = self.path(name or f'vm{self.counter}')
         if tpm is not None:
             kwargs['tpm_socket'] = tpm.socket(mdir)
-        spec = MachineSpec(self.port, drives=list(drives), **kwargs)
+        spec = MachineSpec(self.port, drives=list(drives), cc=cc, **kwargs)
         m = build_machine(self.env, spec, mdir, coverage=self.coverage)
         self.machines.append(m)
         self.restart_budget()
@@ -341,8 +356,9 @@ class Context:
                 if again is not None and settled(last, again):
                     m.keys_taken()
                     return again
-            if m.exited():
-                raise CheckTimeout(f'QEMU exited while waiting for {desc}')
+            ended = m.ended()
+            if ended is not None:
+                raise CheckTimeout(f'{ended} while waiting for {desc}')
             if time.monotonic() > deadline:
                 if last is not None:
                     raise CheckTimeout(f'timed out waiting for {desc}; last screen:\n{last.text()}')
@@ -365,8 +381,9 @@ class Context:
             if scr.find(needle):
                 m.keys_taken()
                 return scr
-            if m.exited():
-                raise CheckTimeout(f'QEMU exited while waiting for {needle!r} on the serial line')
+            ended = m.ended()
+            if ended is not None:
+                raise CheckTimeout(f'{ended} while waiting for {needle!r} on the serial line')
             if time.monotonic() > deadline:
                 raise CheckTimeout(f'timed out waiting for {needle!r} on the serial line; last screen:\n'
                                   + scr.text())

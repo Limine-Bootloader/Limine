@@ -181,8 +181,10 @@ def wait_panic(t, m, timeout=60, **decode):
             if again == msg:
                 m.keys_taken()
                 return again, again_scr
-        if m.exited() or time.monotonic() > deadline:
-            t.fail('no panic; screen:\n' + (screen_text(scr) if scr is not None else '(none)'))
+        ended = m.ended()
+        if ended is not None or time.monotonic() > deadline:
+            t.fail(f'no panic ({ended or "timed out"}); screen:\n'
+                   + (screen_text(scr) if scr is not None else '(none)'))
         time.sleep(0.5)
 
 

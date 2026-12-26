@@ -43,6 +43,8 @@
 
 .section .text
 HANDLER efiprobe_pf_entry, efiprobe_answer_pf, efiprobe_firmware_pf, 8
+HANDLER efiprobe_db_entry, efiprobe_answer_db, efiprobe_firmware_db, 0
+HANDLER efiprobe_vc_entry, efiprobe_answer_vc, efiprobe_firmware_vc, 8
 
 // LA57 can only change with paging off, so in 32-bit mode. The top-level page
 // table in %rdi is below 4GiB, and takes no mark of private memory, which the

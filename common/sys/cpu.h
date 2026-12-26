@@ -11,13 +11,15 @@
 static inline bool cpuid(uint32_t leaf, uint32_t subleaf,
           uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx) {
     uint32_t cpuid_max;
-    asm volatile ("cpuid"
-                  : "=a" (cpuid_max)
-                  : "a" (leaf & 0x80000000)
-                  : "ebx", "ecx", "edx");
-    // A processor without extended leaves answers for another leaf, which may
-    // look like a high limit.
-    if (leaf > cpuid_max || cpuid_max - (leaf & 0x80000000) > 0xffff) {
+    asm volatile (
+        "cpuid"
+        : [cpuid_max] "=a"(cpuid_max)
+        : [leaf] "a"(leaf & 0xc0000000)
+        : "ebx", "ecx", "edx", "memory"
+    );
+    // Out-of-range leaves are answered as another leaf, which may look like a
+    // high limit.
+    if (leaf > cpuid_max || cpuid_max - (leaf & 0xc0000000) > 0xffff) {
         return false;
     }
     asm volatile ("cpuid"

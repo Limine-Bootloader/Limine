@@ -52,6 +52,7 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
     term_fallback();
 
 #if defined(__x86_64__)
+    efi_pt_check_marks();
     efi_pt_map_all();
 #endif
 
