@@ -225,8 +225,7 @@ jobs:
             rel_notes.txt
             b2sums.txt
 
-  # A job of its own, as the release action is not ours, and must not get at the
-  # signing key.
+  # The release action is not ours, so keep the signing key out of its job.
   publish_release:
     name: Publish release
     needs:
