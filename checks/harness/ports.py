@@ -152,8 +152,7 @@ class MachineSpec:
 
 
 def quoted(path):
-    """path as QEMU takes it in an option's value, where a doubled comma stands
-    for one."""
+    """path for an option's value, in which QEMU reads two commas as one."""
     return path.replace(',', ',,')
 
 

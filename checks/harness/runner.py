@@ -39,9 +39,7 @@ def painter(stream):
 
 
 def make(env, *args, **kwargs):
-    """Run the build tree's make, which knows the toolchain that builds Limine,
-    the ports it builds, and the firmware's release."""
-    # It is GNU make, which some systems call gmake.
+    # Some systems call GNU make gmake.
     program = os.environ.get('MAKE') or shutil.which('gmake') or 'make'
     # Before GNU make 4.4, a jobserver is a pair of file descriptors, which are
     # not open here, so a make that is told of them warns.
@@ -76,8 +74,7 @@ class Result:
 
 
 class OutOfTime(BaseException):
-    """Raised in a check past its budget, wherever it is. Not an Exception, as
-    checks and the harness handle those."""
+    """Not an Exception, as checks and the harness catch those."""
 
 
 def run_one(env, check, port, coverage, keep):
@@ -92,8 +89,7 @@ def run_one(env, check, port, coverage, keep):
         if time.monotonic() > ctx.deadline:
             raise OutOfTime(f'check exceeded its {check.timeout}s budget for one machine')
 
-    # A signal gets the check out of whatever it waits for, such as a program,
-    # which subprocess.run() then kills.
+    # Only a signal ends a check that waits for a program or for QEMU.
     signal.signal(signal.SIGALRM, watchdog)
     try:
         signal.setitimer(signal.ITIMER_REAL, 1, 1)
@@ -143,9 +139,8 @@ def run_one(env, check, port, coverage, keep):
 
 
 def select(checks, patterns, tags):
-    """The checks named by one of patterns, if any, and tagged with one of tags,
-    if any. What no check matches on any port is a typing mistake, and a
-    ValueError."""
+    """The checks that match one of patterns and have one of tags, if given. A
+    pattern or tag that fits no check is a typing mistake, and a ValueError."""
     def named(check, pattern):
         return fnmatch.fnmatch(check.full_name, pattern) or pattern in check.full_name
 

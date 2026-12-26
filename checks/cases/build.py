@@ -77,7 +77,7 @@ def riscv_words(code):
 @check(ports=['uefi-riscv64'], tags=['build'])
 def build_riscv_cbo_flush(t):
     """The framebuffer flush, which is encoded by hand as no toolchain before
-    Zicbom can assemble it, is what one that can makes of cbo.flush (a0), a0
+    Zicbom can assemble it, is what a newer one makes of cbo.flush (a0), a0
     being where the compiler is told to put each address."""
     cc = shlex.split(os.environ['CC_FOR_TARGET']) + shlex.split(os.environ['TEST_RISCV64_CFLAGS'])
     ref = t.path('cbo.o')

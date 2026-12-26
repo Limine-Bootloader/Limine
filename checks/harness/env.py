@@ -46,8 +46,7 @@ class Skip(Exception):
 
 
 def optional(prog):
-    """The path of a program that only some checks need, for those to be skipped
-    where it is missing."""
+    """The path of prog. A check that asks for a missing one is skipped."""
     path = shutil.which(prog)
     if path is None:
         raise Skip(f'no {prog}')

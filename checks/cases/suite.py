@@ -36,9 +36,8 @@ def no_bytecode_cached(t):
 
 @check(ports=['bios'], tags=['suite'])
 def selection_mistakes(t):
-    """Asking for a port, a name, or a tag that does not exist, or for a name
-    and a tag that no check has both of, is an error, but asking for checks
-    that the port asked for does not have is not."""
+    """A port, name, or tag that does not exist is an error, and so are a name
+    and a tag that share no check. A port that lacks the check is not."""
     def listed(*args):
         res = subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
                               t.env.builddir, '--list', *args], stdout=subprocess.PIPE,
@@ -59,8 +58,8 @@ def selection_mistakes(t):
 
 @check(ports=['bios'], tags=['suite'])
 def firmware_fetched_where_needed(t):
-    """The UEFI firmware is asked of the build where checks on a UEFI port are
-    to run, but not for BIOS alone, nor where --ovmfdir gives it."""
+    """The UEFI firmware is fetched only for checks on a UEFI port, and not if
+    --ovmfdir gives it."""
     log, make = t.path('make.log'), t.path('make')
     with open(make, 'w') as f:
         f.write('#!/bin/sh\necho "$*" >>make.log\nexit 1\n')
@@ -68,7 +67,7 @@ def firmware_fetched_where_needed(t):
     for args, wanted in ((('-p', 'bios'), False), (('-p', 'bios', '-p', 'uefi-x86-64'), True),
                          (('-p', 'uefi-x86-64', '--ovmfdir', t.workdir), False)):
         open(log, 'w').close()
-        # Nothing runs, as this make builds none of the programs to boot.
+        # This make fails, so no check runs.
         res = subprocess.run([sys.executable, os.path.join(SRCDIR, 'checks', 'run-checks'), '--builddir',
                               t.env.builddir, '--outdir', t.path('results'), *args], cwd=t.workdir,
                              env=dict(os.environ, MAKE=make), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -175,16 +174,16 @@ print(result.status, result.detail)
 
 
 def run_alone(t, body):
-    """The status and the detail of a check that does body, Python code, with a
-    budget of 1s, run in a process of its own, as every check is."""
+    """The status and detail of a check with a budget of 1s that runs body,
+    Python code, in a process of its own."""
     return subprocess.run([sys.executable, '-c', RUN_ALONE, body, t.env.builddir, t.workdir],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode()
 
 
 @check(ports=['bios'], tags=['suite'])
 def hung_checks_ended(t):
-    """A check past its budget is ended while it waits for a program that
-    hangs, or for a QEMU that does [intent]."""
+    """A check past its budget is ended even while it waits for a program or a
+    QEMU that hangs [intent]."""
     for what, body in (('a program', "subprocess.run(['sleep', '300'])"),
                        ('QEMU', "m = t.machine(); os.kill(m.proc.pid, signal.SIGSTOP); m.qmp.cmd('query-status')")):
         out = run_alone(t, body)
@@ -193,8 +192,7 @@ def hung_checks_ended(t):
 
 @check(ports=['bios'], tags=['suite'])
 def missing_tools_skip(t):
-    """A check that needs a tool the machine lacks is skipped for that, unless
-    it has failed before it gets there."""
+    """A check is skipped for a missing tool, unless it has failed already."""
     t.expect_eq(run_alone(t, "optional('no-such-tool')"), 'SKIP no no-such-tool\n', 'a tool missing')
     t.expect_eq(run_alone(t, "t.check(False, 'it failed'); optional('no-such-tool')"), 'FAIL it failed\n',
                 'a tool missing after a failure')
@@ -202,8 +200,8 @@ def missing_tools_skip(t):
 
 @check(ports=['bios', 'uefi-x86-64'], tags=['suite', 'pxe'])
 def comma_in_paths(t):
-    """Machines boot from disks, firmware, and network servers whose paths hold
-    a comma, as those in a results directory can."""
+    """Machines boot from disks, firmware, and network servers with a comma in
+    their paths."""
     t.workdir = t.path('a,b')
     os.makedirs(t.workdir)
     machine = {}

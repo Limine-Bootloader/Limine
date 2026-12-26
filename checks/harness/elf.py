@@ -170,9 +170,8 @@ class ElfFile(ElfImage):
         return bytes(out)
 
     def as_elf64(self):
-        """An ELF32 file of x86 code as an ELF64 one for x86-64, with nothing
-        moved but the symbols and the header tables, whose entries are wider
-        there: they go at the end, leaving room for the wider header."""
+        """This ELF32 x86 file as an ELF64 one. The symbols and header tables,
+        which grow, move to the end, leaving room for the header to grow."""
         i, offset, size = self.section('.symtab')
         symbols = b''.join(struct.pack('<IBBHQQ', name, info, other, shndx, value, sym_size)
                            for name, value, sym_size, info, other, shndx
