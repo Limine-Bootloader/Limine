@@ -89,10 +89,10 @@ and as many at a time as your machine has processors, as in
 CI, which runs it on every push and pull request.
 
 Build and run those checks with both toolchains CI uses, each configured with
-`--enable-tests`, which they need, and `--enable-werror`, as their warnings
-differ: Clang, the default, and the GCC cross toolchains that
-`.github/workflows/run_checks.yml` fetches, one per port group, each selected
-with `TOOLCHAIN_FOR_TARGET=<arch>-linux-`. Those toolchains run on Linux hosts
+`--enable-tests` and `--enable-werror`, as their warnings differ: Clang, the
+default, and the GCC cross toolchains that `.github/workflows/run_checks.yml`
+fetches, one per port group, each selected with
+`TOOLCHAIN_FOR_TARGET=<arch>-linux-`. Those toolchains run on Linux hosts
 alone, so on other systems the GCC builds and checks may be left out.
 
 ## Including CONTRIBUTING.md

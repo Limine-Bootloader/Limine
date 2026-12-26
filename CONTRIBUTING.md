@@ -43,9 +43,8 @@ linter, at the commit that Limine uses, and reports what the work tree brings
 since `origin/trunk`, or since the revision that `LINT_SINCE` gives (e.g.
 `make lint LINT_SINCE=HEAD~1`): anything on the lines that changed, and what a
 change causes elsewhere, such as an include that it leaves unused. It needs
-Git, Clang with its Python bindings, `llvm-mc`, GCC, and Python 3.13 or later,
-and `configure` says which of them it did not find. CI runs it on every push
-and pull request, and fails where it finds anything.
+Git, Clang with its Python bindings, `llvm-mc`, GCC, and Python 3.13 or later.
+CI runs it on every push and pull request, and fails where it finds anything.
 
 Some older code predates the guides. New or modified code follows them
 regardless.
