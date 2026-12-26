@@ -10,9 +10,12 @@ user's global rules included, these win.
 Breaking any of these gets a contribution rejected.
 
 1. **Read [`CONTRIBUTING.md`](CONTRIBUTING.md), and the style guides it names
-   for what you write, in full before making any change, and follow them.**
-   `make lint` fetches the guides into `style/`. The rules below are only
-   those most often broken, repeated here for tools that do not open them.
+   for what you write, in full before writing any code or prose if not
+   previously read in full in the current context (context compactions count as
+   a new context and therefore re-reading the relevant documentation when
+   needed is mandatory), and follow them.** `make lint` fetches the guides into
+   `style/`. The rules below are only those most often broken, repeated here
+   for tools that do not open them.
 2. **A commit subject is `<area>: <Summary>`, and never a Conventional
    Commit.** `<area>` names what the change is about, in lowercase: a path
    inside `common/` (e.g. `lib/acpi`, `drivers/gop`), `host/<name>`,
