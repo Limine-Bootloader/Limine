@@ -13,6 +13,8 @@ smp_trampoline_start:
     o32 lidt [cs:(invalid_idt - smp_trampoline_start)]
     o32 lgdt [cs:(passed_info.gdtr - smp_trampoline_start)]
 
+    xor ebp, ebp
+
     lea eax, [ebx + (.mode32 - smp_trampoline_start)]
     mov [cs:(.farjmp_off - smp_trampoline_start)], eax
 
@@ -36,8 +38,7 @@ smp_trampoline_start:
     xor eax, eax
     lldt ax
 
-    xor eax, eax
-    mov cr4, eax
+    mov cr4, ebp
 
     ; init_protected_ap() does what the host emulates.
     mov esp, [ebx + (passed_info.temp_stack - smp_trampoline_start)]
@@ -89,6 +90,11 @@ smp_trampoline_start:
     bts eax, 5
     mov cr4, eax
 
+    ; A TD has EFER.LME and EFER.NXE set for good. Intel TDX Module Base
+    ; Specification 348549-009, Table 11.6.
+    test dword [ebx + (passed_info.target_mode - smp_trampoline_start)], (1 << 6)
+    jnz .efer_set
+
     ; Set EFER (LME + NX if available), all other bits cleared
     mov ecx, 0xc0000080
     xor edx, edx
@@ -98,6 +104,7 @@ smp_trampoline_start:
     or eax, 1 << 11
   .no_nx:
     wrmsr
+  .efer_set:
 
     test dword [ebx + (passed_info.target_mode - smp_trampoline_start)], (1 << 1)
     jz .no5lv
@@ -307,5 +314,7 @@ smp_trampoline_end:
 global smp_trampoline_size
 smp_trampoline_size dq smp_trampoline_end - smp_trampoline_start
 
+global smp_trampoline_mode32
+smp_trampoline_mode32 dq smp_trampoline_start.mode32 - smp_trampoline_start
 global smp_trampoline_mode64
 smp_trampoline_mode64 dq smp_trampoline_start.mode64 - smp_trampoline_start

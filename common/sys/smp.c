@@ -13,6 +13,9 @@
 #include <sys/smp.h>
 #include <sys/lapic.h>
 #include <sys/gdt.h>
+#if defined(__x86_64__) || defined(__i386__)
+#   include <sys/idt.h>
+#endif
 #include <mm/vmm.h>
 #include <mm/pmm.h>
 #include <mm/mtrr.h>
@@ -29,9 +32,12 @@ extern symbol smp_trampoline_start;
 extern size_t smp_trampoline_size;
 
 #if defined(UEFI) && defined(__x86_64__)
+extern size_t smp_trampoline_mode32;
 extern size_t smp_trampoline_mode64;
 extern symbol smp_gate_start;
 extern size_t smp_gate_size;
+extern size_t smp_gate_tdx;
+extern size_t smp_gate_tdx_32;
 #endif
 
 #if defined(UEFI) && !defined(__i386__)
@@ -97,6 +103,14 @@ struct gate_info {
     uint32_t awaited;
     uint16_t trampoline_ip;
     uint16_t trampoline_cs;
+    uint32_t trampoline;
+    uint32_t mode32;
+    struct gdtr gdtr;
+    struct idtr idtr;
+    struct gdtr own_gdtr;
+    uint32_t own_code_offset;
+    uint16_t own_code_selector;
+    struct gdt_desc own_gdt[5];
 } __attribute__((packed));
 
 // No APIC ID, in gate_info::awaited
@@ -107,6 +121,9 @@ struct gate_info {
 
 // After this, INIT and SIPIs are sent again.
 #define ES_AP_RETRY_US 100000
+
+// Between the entries for a TD's processors
+#define GATE_TDX_STRIDE 10
 
 static uintptr_t gate = 0;
 static struct gate_info *gate_info = NULL;
@@ -173,6 +190,9 @@ static void init_protected_ap(void) {
 
     // limine_spinup_32 does the same.
     wrmsr(0x277, 0x010500070406);
+    if (cc_guest() == CC_GUEST_TDX) {
+        wrmsr(0xc0000080, kernel_efer());
+    }
 
     uint64_t old_base = rdmsr(0x1b);
     uint64_t new_base = (passed_info->smp_tpl_bsp_apic_addr_msr & ~((uint64_t)1 << 8)) | 1 << 11;
@@ -217,6 +237,80 @@ static bool wait_at_gate(uint32_t lapic_id, size_t timeout_us, uint32_t left_as)
     // It runs, so this is only a matter of time.
     while (locked_read(&passed_info->smp_tpl_booted_flag) == 0) {
         asm volatile ("pause" ::: "memory");
+    }
+    return true;
+}
+
+// ACPI 6.6, Table 5.45
+struct wakeup_structure {
+    struct madt_header header;
+    uint16_t mailbox_version;
+    uint32_t reserved;
+    uint64_t mailbox;
+} __attribute__((packed));
+
+// ACPI 6.6, Table 5.46
+struct wakeup_mailbox {
+    uint16_t command;
+    uint16_t reserved;
+    uint32_t apic_id;
+    uint64_t vector;
+};
+
+#define WAKEUP_COMMAND_NONE 0
+#define WAKEUP_COMMAND_WAKEUP 1
+
+static volatile struct wakeup_mailbox *find_wakeup_mailbox(void) {
+    struct madt *madt = acpi_get_table("APIC", 0);
+    uintptr_t top = (uintptr_t)madt + madt->header.length;
+    uintptr_t entry = (uintptr_t)madt->madt_entries_begin;
+
+    while (entry + sizeof(struct wakeup_structure) <= top) {
+        const struct wakeup_structure *wakeup = (const void *)entry;
+        size_t length = wakeup->header.length;
+        if (length < sizeof(struct madt_header)) {
+            break;
+        }
+        if (wakeup->header.type == 0x10 && length >= sizeof(struct wakeup_structure)) {
+            // The host gives the address, and must not have other memory
+            // written to by it.
+            bool allowed = cc_is_page_of_type(wakeup->mailbox, EFI_ACPI_MEMORY_NVS);
+            return allowed ? (volatile void *)(uintptr_t)wakeup->mailbox : NULL;
+        }
+        entry += length;
+    }
+
+    return NULL;
+}
+
+static bool start_tdx_ap(uint32_t lapic_id) {
+    static volatile struct wakeup_mailbox *mailbox = NULL;
+    if (mailbox == NULL) {
+        mailbox = find_wakeup_mailbox();
+    }
+    if (gate == 0 || mailbox == NULL) {
+        return false;
+    }
+
+    passed_info->smp_tpl_target_mode |= 1 << 6;
+    gate_info->awaited = lapic_id & 0xff;
+    gate_info->trampoline = (uint32_t)(uintptr_t)trampoline;
+    gate_info->mode32 = (uint32_t)((uintptr_t)trampoline + smp_trampoline_mode32);
+    gate_info->gdtr = passed_info->smp_tpl_gdt;
+    memcpy(gate_info->own_gdt, (const void *)(uintptr_t)gdt.ptr, sizeof(gate_info->own_gdt));
+    gate_info->own_gdtr = (struct gdtr){
+        sizeof(gate_info->own_gdt) - 1, (uintptr_t)gate_info->own_gdt
+    };
+    gate_info->own_code_offset = (uint32_t)(gate + smp_gate_tdx_32);
+
+    mailbox->apic_id = lapic_id;
+    mailbox->vector = gate + smp_gate_tdx + (lapic_id & 0xff) * GATE_TDX_STRIDE;
+    asm volatile ("" ::: "memory");
+    mailbox->command = WAKEUP_COMMAND_WAKEUP;
+
+    if (!wait_at_gate(lapic_id, AP_START_TIMEOUT_US, GATE_CLOSED)) {
+        mailbox->command = WAKEUP_COMMAND_NONE;
+        return false;
     }
     return true;
 }
@@ -328,6 +422,9 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
 #if defined(UEFI) && defined(__x86_64__)
     if (cc_guest() == CC_GUEST_SEV_SNP) {
         return start_snp_ap(lapic_id);
+    }
+    if (cc_guest() == CC_GUEST_TDX) {
+        return start_tdx_ap(lapic_id);
     }
 
     // INIT and SIPIs start no processor whose registers the host cannot set

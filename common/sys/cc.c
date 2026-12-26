@@ -521,6 +521,7 @@ struct exception_frame {
 #define REGISTER_RCX 1
 #define REGISTER_RDX 2
 
+#define VECTOR_VE 20
 #define VECTOR_VC 29
 
 // Error codes of #VC (AMD APM 24593 rev. 3.46, appendix C; GHCB 56421 rev.
@@ -635,6 +636,61 @@ void cc_handle_vc(struct exception_frame *frame) {
     }
 }
 
+// Intel SDM 325462-093 Vol. 3D, appendix C; also functions of TDG.VP.VMCALL
+// (Intel GHCI 348552-007, 3.10 and 3.11)
+#define EXIT_REASON_RDMSR 31
+#define EXIT_REASON_WRMSR 32
+
+void cc_ve_entry(void);
+void cc_handle_ve(struct exception_frame *frame);
+
+// Calls the host by TDG.VP.VMCALL (Intel TDX Module ABI Specification
+// 348551-009, 5.6.26), and returns its answer, or 0 where it refuses.
+static uint64_t tdx_host_call(uint64_t function, uint64_t argument_1, uint64_t argument_2) {
+    uint64_t leaf = 0;
+    register uint64_t status asm ("r10") = 0;
+    register uint64_t answer asm ("r11") = function;
+    register uint64_t r12 asm ("r12") = argument_1;
+    register uint64_t r13 asm ("r13") = argument_2;
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [leaf] "+a"(leaf), [status] "+r"(status), [answer] "+r"(answer), [r12] "+r"(r12),
+          [r13] "+r"(r13)
+        // The host sees these registers.
+        : [shared] "c"((uint64_t)0xf << 10)
+        : "memory"
+    );
+    return leaf == 0 && status == 0 ? answer : 0;
+}
+
+void cc_handle_ve(struct exception_frame *frame) {
+    uint64_t *registers = frame->registers;
+    // This is TDG.VP.VEINFO.GET (Intel TDX Module ABI Specification
+    // 348551-009, 5.6.25).
+    uint64_t leaf = 3;
+    uint64_t reason;
+    register uint64_t length asm ("r10");
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [leaf] "+a"(leaf), [reason] "=c"(reason), [length] "=r"(length)
+        :
+        : "rdx", "r8", "r9", "r11", "memory"
+    );
+    uint64_t rip = frame->rip + (uint32_t)length;
+
+    if (leaf == 0 && reason == EXIT_REASON_RDMSR) {
+        uint64_t value = tdx_host_call(reason, (uint32_t)registers[REGISTER_RCX], 0);
+        registers[REGISTER_RAX] = (uint32_t)value;
+        registers[REGISTER_RDX] = value >> 32;
+    } else if (leaf == 0 && reason == EXIT_REASON_WRMSR) {
+        uint64_t value = registers[REGISTER_RDX] << 32 | (uint32_t)registers[REGISTER_RAX];
+        tdx_host_call(reason, (uint32_t)registers[REGISTER_RCX], value);
+    } else {
+        hang();
+    }
+    frame->rip = rip;
+}
+
 static void set_gate(struct idt_entry *gate, void (*entry)(void)) {
     uint16_t cs;
     asm volatile ("movw %%cs, %[cs]" : [cs] "=r"(cs) :: "memory");
@@ -649,9 +705,14 @@ static void set_gate(struct idt_entry *gate, void (*entry)(void)) {
 void cc_handle_exceptions(void) {
     // Limine runs at another address here than on the bootstrap processor.
     static struct idt_entry idt[VECTOR_VC + 1];
+    set_gate(&idt[VECTOR_VE], cc_ve_entry);
     set_gate(&idt[VECTOR_VC], cc_vc_entry);
     struct idtr idtr = { sizeof(idt) - 1, (uintptr_t)idt };
     asm volatile ("lidtq %[idtr]" :: [idtr] "m"(idtr) : "memory");
+
+    if (cc_guest() == CC_GUEST_TDX) {
+        return;
+    }
 
     memset((void *)ap_ghcb, 0, SIZE_4KIB);
     // Only the firmware tells which form of the address the host takes.

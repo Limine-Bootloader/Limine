@@ -1,6 +1,7 @@
 section .text
 
 extern cc_handle_vc
+extern cc_handle_ve
 
 ; Passes a struct exception_frame to a handler. The error code is already on
 ; the stack.
@@ -47,3 +48,8 @@ extern cc_handle_vc
 global cc_vc_entry
 cc_vc_entry:
     handle cc_handle_vc
+
+global cc_ve_entry
+cc_ve_entry:
+    push 0
+    handle cc_handle_ve

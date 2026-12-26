@@ -39,13 +39,78 @@ bits 16
     hlt
     jmp .stay
 
+bits 32
+  ; 5-level paging takes 32-bit mode with paging off. A TD cannot clear CR0.NE,
+  ; nor change CR4.MCE. Intel TDX Module Base Specification 348549-009, 11.9.
+  .tdx_32:
+    mov eax, 0x00000031
+    mov cr0, eax
+    jmp .paging_off
+  .paging_off:
+    mov ax, 0x20
+    mov ds, ax
+
+    mov eax, ebp
+    mov ecx, 0x101
+    lock cmpxchg [ebx + (gate_info.awaited - smp_gate_start)], ecx
+    jne .stay32
+
+    lgdt [ebx + (gate_info.gdtr - smp_gate_start)]
+    mov eax, [ebx + (gate_info.mode32 - smp_gate_start)]
+    mov ebx, [ebx + (gate_info.trampoline - smp_gate_start)]
+    mov ebp, cr4
+    and ebp, 1 << 6
+    jmp eax
+  .stay32:
+    pause
+    jmp .stay32
+
+bits 64
+  ; A TD's processors each have their own entry, as asking for the APIC ID
+  ; takes a handler.
+  .tdx:
+%assign id 0
+%rep 256
+    mov ebp, id
+    jmp near .tdx_64
+%assign id id + 1
+%endrep
+
+  ; Nothing but this page need be mapped. ACPI 6.6, Table 5.46.
+  .tdx_64:
+    lea ebx, [rel smp_gate_start]
+    lidt [rel gate_info.idtr]
+    lgdt [rel gate_info.own_gdtr]
+    jmp far dword [rel gate_info.own_code]
+
 align 16
 gate_info:
     .awaited dd 0
     .trampoline_ip dw 0
     .trampoline_cs dw 0
+    .trampoline dd 0
+    .mode32 dd 0
+    .gdtr:
+        dw 0
+        dq 0
+    .idtr:
+        dw 0
+        dq 0
+    .own_gdtr:
+        dw 0
+        dq 0
+    .own_code:
+        dd 0
+        dw 0x18
+    .own_gdt:
+        times 5 dq 0
 
 smp_gate_end:
 
 global smp_gate_size
 smp_gate_size dq smp_gate_end - smp_gate_start
+
+global smp_gate_tdx
+smp_gate_tdx dq smp_gate_start.tdx - smp_gate_start
+global smp_gate_tdx_32
+smp_gate_tdx_32 dq smp_gate_start.tdx_32 - smp_gate_start
