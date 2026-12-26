@@ -700,10 +700,82 @@ void efi_pt_map_all(void) {
     close_window();
 }
 
+// Page tables, by level, that map one device of a guest
+static alignas(0x1000) uint64_t device_tables[5][512];
+static uint64_t device_base;
+static uint64_t cr3_before_device = 0;
+
+void efi_pt_unmap_device(void) {
+    if (cr3_before_device != 0) {
+        write_cr("3", cr3_before_device);
+        cr3_before_device = 0;
+    }
+}
+
+// The host gives devices' addresses, and must not have the guest's own memory
+// shared or written to by them.
+static bool can_be_device(uint64_t base, uint64_t size) {
+    uint64_t page = ALIGN_DOWN(base, 0x1000);
+    uint64_t last = base + size - 1;
+    if (page != entry_address(base) || base >> 21 != last >> 21) {
+        return false;
+    }
+
+    while (page <= last && !cc_is_ram(page)) {
+        page += 0x1000;
+    }
+    return page > last;
+}
+
 void efi_pt_map_device(uint64_t base, uint64_t size) {
+    if (cc_guest() == CC_GUEST_NONE) {
+        open_window();
+        add_range(ALIGN_DOWN(base, 0x1000), base + size, PTE_P | PTE_RW, PAT_INDEX_UC, false);
+        close_window();
+        return;
+    }
+
+    // Application processors stop here, as the local APIC is mapped while they
+    // start.
+    if (cr3_before_device != 0 && base == device_base) {
+        return;
+    }
+
+    if (!can_be_device(base, size)) {
+        panic(false, "efi_pt: The host has a device at %X, where none can be", base);
+    }
+
+    efi_pt_unmap_device();
+    device_base = base;
+
     open_window();
-    add_range(ALIGN_DOWN(base, 0x1000), base + size, PTE_P | PTE_RW, PAT_INDEX_UC, false);
+    size_t levels = la57_enabled() ? 5 : 4;
+    uint64_t e = firmware_cr3 | PTE_P;
+    for (size_t lvl = levels; lvl > 0; lvl--) {
+        uint64_t *table = device_tables[lvl - 1];
+        if ((e & PTE_P) == 0) {
+            memset(table, 0, 0x1000);
+        } else if ((e & PTE_PS) != 0) {
+            split_leaf(table, e, lvl + 1);
+        } else {
+            memcpy(table, table_at(e, lvl), 0x1000);
+        }
+        if (lvl > 1) {
+            uint64_t *slot = &table[base >> (lvl * 9 + 3) & 511];
+            uint64_t next = (uintptr_t)device_tables[lvl - 2];
+            e = *slot;
+            *slot = next | PTE_P | PTE_RW | PTE_US | cc_private_bit();
+        }
+    }
     close_window();
+
+    for (uintptr_t page = ALIGN_DOWN(base, 0x1000); page < base + size; page += 0x1000) {
+        device_tables[0][page >> 12 & 511] = page | PTE_P | PTE_RW | PTE_PCD | PTE_PWT
+                                           | cc_shared_bit();
+    }
+
+    cr3_before_device = read_cr("3");
+    write_cr("3", (uintptr_t)device_tables[levels - 1] | (cr3_before_device & ~PT_ADDR_MASK));
 }
 
 // Returns whether the entry stays, as it maps memory that the firmware has

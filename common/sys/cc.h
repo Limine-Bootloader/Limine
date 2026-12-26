@@ -30,6 +30,12 @@ bool cc_is_ram(uint64_t address);
 
 uint64_t cc_memory_top(void);
 
+// Returns whether the host is kept out of the guest's registers, so that what
+// it emulates raises #VC or #VE.
+bool cc_state_protected(void);
+
+bool cc_x2apic_only(void);
+
 #endif
 
 #endif

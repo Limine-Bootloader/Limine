@@ -11,7 +11,7 @@ include = ["**/*.c", "**/*.h"]
 [build]
 flags = [
     "-ffreestanding", "-nostdinc", "-isystem", "../../freestanding-c-hdrs/include", "-I", "../../picoefi/include",
-    "-I", "../../limine-protocol/include"
+    "-I", "../../limine-protocol/include", "-I", "."
 ]
 targets = [
     "x86_64-unknown-none-elf",

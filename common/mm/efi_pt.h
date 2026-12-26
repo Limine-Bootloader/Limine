@@ -19,8 +19,11 @@ void efi_pt_map_all(void);
 void efi_pt_unmap_all(void);
 
 // Maps a device's registers, uncached, where nothing is mapped. Only for use
-// once boot services are gone.
+// once boot services are gone. In confidential computing guests, they are
+// mapped as shared memory until the next call, or efi_pt_unmap_device(), and
+// an address of RAM panics.
 void efi_pt_map_device(uint64_t base, uint64_t size);
+void efi_pt_unmap_device(void);
 
 void efi_pt_set_fb_wc(uint64_t base, uint64_t size);
 void efi_pt_restore(void);

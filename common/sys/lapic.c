@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <sys/lapic.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/misc.h>
 #include <lib/acpi.h>
@@ -327,14 +328,27 @@ bool lapic_check(void) {
     return true;
 }
 
+static uintptr_t xapic_base(void) {
+#if defined(UEFI) && defined(__x86_64__)
+    if (cc_guest() != CC_GUEST_NONE) {
+        // The host may give application processors another address.
+        static uintptr_t base = 0;
+        if (base == 0) {
+            base = rdmsr(0x1b) & 0xfffffffffffff000;
+        }
+        efi_pt_map_device(base, 0x1000);
+        return base;
+    }
+#endif
+    return (uintptr_t)(rdmsr(0x1b) & 0xfffffffffffff000);
+}
+
 uint32_t lapic_read(uint32_t reg) {
-    size_t lapic_mmio_base = (size_t)(rdmsr(0x1b) & 0xfffffffffffff000);
-    return mmind(lapic_mmio_base + reg);
+    return mmind(xapic_base() + reg);
 }
 
 void lapic_write(uint32_t reg, uint32_t data) {
-    size_t lapic_mmio_base = (size_t)(rdmsr(0x1b) & 0xfffffffffffff000);
-    mmoutd(lapic_mmio_base + reg, data);
+    mmoutd(xapic_base() + reg, data);
 }
 
 void lapic_icr_wait(void) {
@@ -401,6 +415,12 @@ bool x2apic_enable(void) {
 }
 
 bool x2apic_disable(void) {
+#if defined(UEFI) && defined(__x86_64__)
+    if (cc_x2apic_only()) {
+        return false;
+    }
+#endif
+
     uint64_t msr = rdmsr(0x1b);
     if (!(msr & (1 << 10)))
         return true;
@@ -452,6 +472,10 @@ bool x2apic_disable(void) {
     if (max_lvt >= 4) lapic_write(LAPIC_REG_LVT_PMC, saved_pmc);
     if (max_lvt >= 5) lapic_write(LAPIC_REG_LVT_THERMAL, saved_thermal);
     if (max_lvt >= 6) lapic_write(LAPIC_REG_LVT_CMCI, saved_cmci);
+
+#if defined(UEFI) && defined(__x86_64__)
+    efi_pt_unmap_device();
+#endif
 
     return true;
 }

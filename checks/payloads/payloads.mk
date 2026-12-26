@@ -223,10 +223,11 @@ override linux_stub = $(eval $(call program,linux/$(1)/$(2)/Image.elf,linux/$(1)
 $(foreach f,$(LINUX_FLAVOURS),$(call linux_stub,$(word 1,$(subst :, ,$(f))),$(word 2,$(subst :, ,$(f))),$(word 3,$(subst :, ,$(f)))))
 
 # The x86 bzImage stand-in: position independent 32-bit and 64-bit builds
-# behind the real-mode header. $(1) part, $(2) flag variable prefix, $(3) bits
+# behind the real-mode header. $(1) part, $(2) flag variable prefix, $(3) bits,
+# $(4) further sources
 override define x86_part
 $(call program,linux/x86/part_$(1).elf,linux/x86/part_$(1),$(2),$(PAYLOADS)/linux/x86_part.ld, \
-    $(addprefix $(PAYLOADS)/linux/,x86_entry$(3).asm x86_stub.c),,-fPIE,-pie -z text --defsym=PART_BASE=0)
+    $(addprefix $(PAYLOADS)/,linux/x86_entry$(3).asm linux/x86_stub.c $(4)),,-fPIE -I $(PAYLOADS),-pie -z text --defsym=PART_BASE=0)
 
 $$(OUT)/linux/x86/part_$(1).bin: $$(OUT)/linux/x86/part_$(1).elf \
     $$(call VARSFILES,OBJCOPY_FOR_TARGET)
@@ -236,7 +237,7 @@ $$(OUT)/linux/x86/part_$(1).bin: $$(OUT)/linux/x86/part_$(1).elf \
 endef
 
 $(eval $(call x86_part,a,TEST_I686,32))
-$(eval $(call x86_part,b,TEST_X86_64,64))
+$(eval $(call x86_part,b,TEST_X86_64,64,cc.c cc_entry.S))
 
 # $(1) image, $(2) source, $(3) macros
 override define x86_image
@@ -255,6 +256,7 @@ override X86_BZIMAGE_VARIANTS := \
     default:0x020f:0x21:0:1:0x1000000:0x37ffffff \
     nonreloc:0x020f:0x21:0:0:0x1000000:0x37ffffff \
     proto209:0x0209:0x21:0:0:0:0x37ffffff \
+    below4g:0x020f:0x21:1:1:0x1000000:0x37ffffff \
     above4g:0x020f:0x21:3:1:0x100000000:0x37ffffff \
     lowinitrd:0x020f:0x21:0:1:0x1000000:0x07ffffff \
     proto201:0x0201:0x21:0:1:0x1000000:0x37ffffff \

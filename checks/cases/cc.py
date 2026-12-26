@@ -1,8 +1,11 @@
+import re
+
 from harness.api import check
 from harness.report import Report
 from cases._common import entry, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
-from cases.linux import bzimage, hexint, x86_report
+from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page, hexint,
+                         versioned_bzimage, x86_report)
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
 # Limine in confidential computing guests.
@@ -21,6 +24,11 @@ CC_MARKS = {
 # Here, all but the framebuffer's mapping is left to a paravisor.
 PARAVISOR_KINDS = ('paravisor-snp', 'paravisor-tdx')
 PARAVISOR_SHARED_BIT = 1 << 47
+# Guests whose registers the host cannot see
+STATE_PROTECTED = ('sev-es', 'sev-snp', 'tdx')
+# SEV-SNP guests with Secure AVIC or Restricted Injection, and TDs, have no
+# xAPIC mode.
+X2APIC_ONLY = ('secure-avic', 'restricted-injection', 'tdx', 'tdx-52bit')
 # The EFI probe's command for page tables of that many levels, as the firmware
 # only uses 4, and the CPU that an SEV guest takes for it
 PAGING = {4: ('', None), 5: ('la57', 'EPYC-Genoa')}
@@ -186,3 +194,187 @@ def cc_efer_in_32bit_mode(t, kind):
     # An SEV-SNP guest finds EFER.SVME set, whatever it writes.
     expected = {'none': 0, 'paravisor-snp': 1 << 12, 'paravisor-tdx': 1 << 11}[kind]
     t.expect_eq(hexint(r, 'reg.efer'), expected, 'EFER')
+
+
+def numbers(values):
+    return [[int(v, 16) for v in value.split()] for value in values]
+
+
+def memory_maps(r):
+    """The entries of a kernel's e820 and EFI memory maps, as (type, base,
+    size)."""
+    e820 = [(entry, base, size) for base, size, entry in numbers(r.multi['e820'])]
+    efi = [(entry, base, pages * 4096) for entry, base, pages in numbers(r.multi['efi.mmap'])]
+    return e820, efi
+
+
+def legacy_range_types(entries):
+    """The types of the entries that reach into the legacy range."""
+    return {kind for kind, base, size in entries if base < 0x100000 and base + size > 0xa0000}
+
+
+def check_8259_ports(t, m, expected):
+    """The ports of 8259s that the EFI probe has seen Limine get to."""
+    text = m.stream('debugcon').text()
+    t.require('K hostports=0' in text, 'the EFI probe looks at ports')
+    t.expect_eq({int(port, 16) for port in re.findall(r'^K hostport=(\w+)', text, re.M)}, expected, 'ports')
+
+
+def check_refusal(t, m, message):
+    """A panic with the message, which then returns to the menu."""
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, message, 'panic')
+    m.press('ret')
+    t.wait_text(m, 'ARROWS')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': CC_KINDS, 'smp': (1, 4)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'],
+       each={'kind': ('vtom', 'secure-avic', 'restricted-injection', 'tdx-52bit', *PARAVISOR_KINDS), 'smp': (1,)})
+def cc_linux_handoff(t, kind, smp):
+    """A kernel gets all that it does outside of guests. State-protected guests
+    enter it at its 64-bit entry point, those without xAPIC mode stay in x2APIC
+    mode, and neither memory map gives away the legacy range, where a private
+    access stops a TD."""
+    modules = [('/initrd.img', b'initramfs contents ' * 100 + b'z')]
+    cmdline = 'console=ttyS0 root=/dev/sda2'
+    r = x86_report(t, boot_bzimage(t, 'below4g', cmdline=cmdline, modules=modules, cc=kind, smp=smp))
+    is_64bit = kind != 'sev' and kind not in PARAVISOR_KINDS
+    t.expect_eq(r['mode'], '64' if is_64bit else '32', 'the entry point taken')
+    check_flat_segments(t, r)
+    check_zero_page(t, r, cmdline, modules)
+    t.expect_eq(hexint(r, 'apic_base') >> 10 & 1, int(kind in X2APIC_ONLY), 'x2APIC mode')
+    if is_64bit:
+        for part in ('kernel', 'zero_page', 'cmdline'):
+            t.expect_eq(hexint(r, f'idmap.{part}'), 0xffffffffffffffff, f'{part} identity mapped')
+        check_page_tables(t, r)
+        # Reserved, or MMIO in the EFI map, which a kernel that is entered in
+        # 32-bit mode does not report
+        for name, allowed, entries in zip(('e820', 'EFI'), ({2}, {0, 11}), memory_maps(r)):
+            t.expect_eq(legacy_range_types(entries) - allowed, set(),
+                        f'other types of the legacy range in the {name} map')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu'],
+       each={'kind': ('tdx',), 'device': ('intel-iommu', 'amd-iommu'), 'kernel': ('3.9.0', '6.12.0')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu'],
+       each={'kind': ('none', 'sev', 'sev-es', 'sev-snp'), 'device': ('intel-iommu', 'amd-iommu')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu'],
+       each={'kind': ('sev',), 'device': ('intel-iommu',), 'levels': (5,)})
+def cc_linux_iommu(t, kind, device, kernel='3.9.0', levels=4):
+    """An IOMMU that is on when boot services are left is off at entry for a
+    kernel that is too old to take it over, whatever the firmware maps where
+    its registers are (UEFI 2.11 section 2.3.4). Queued invalidation stays on
+    in guests, where nothing is written to the queue that the host names."""
+    commands, cpu = PAGING[levels]
+    commands += ' ebsiommu' + ('' if kind == 'tdx' else ':unmapped')
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage',
+                                    cmdline='vtd' if device == 'intel-iommu' else 'amdvi')
+    image = versioned_bzimage(t, kernel, 'above4g' if kind in ('none', 'sev') else 'below4g')
+    m = probe_then_limine(t, commands, config, {'/bzImage': image}, cc=None if kind == 'none' else kind, cpu=cpu,
+                          memory='641M', machine_opts=['max-ram-below-4g=512M'], extra=['-device', device])
+    r = x86_report(t, m)
+    t.require('K ebsiommu=1' in m.stream('debugcon').text(), 'the IOMMU was on')
+    if device == 'amd-iommu':
+        # The IOMMU, its event log, and its command buffer
+        t.expect_eq(hexint(r, 'amdvi.control'), 0 if kernel == '3.9.0' else 0x1005, 'control register')
+        return
+    # Translation, queued invalidation, and interrupt remapping
+    on = [bit for bit in (31, 26, 25) if hexint(r, 'vtd.gsts') >> bit & 1]
+    stay_on = [31, 26, 25] if kernel != '3.9.0' else [26] * (kind != 'none')
+    t.expect_eq(on, stay_on, 'bits of the global status')
+    if kind != 'none':
+        t.expect_eq(hexint(r, 'vtd.queue'), 0, 'the queue')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu'],
+       each={'kind': ('tdx',), 'address': ('10000000', 'fffffff0')})
+def cc_linux_iommu_in_ram(t, kind, address):
+    """Limine does not share RAM that the host names as an IOMMU's registers,
+    nor go by an address from which they would reach past their page."""
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, f'iommuat:{address}', config, {'/bzImage': versioned_bzimage(t, '3.9.0', 'below4g')},
+                          cc=kind, extra=['-device', 'intel-iommu'])
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, f'efi_pt: The host has a device at 0x{address}, where none can be', 'panic')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'],
+       each={'kind': (*STATE_PROTECTED, 'secure-avic', 'restricted-injection')})
+def cc_linux_without_64bit_entry(t, kind):
+    """A kernel without a 64-bit entry point is refused in state-protected
+    guests, and a key then leads back to the menu."""
+    m = boot_bzimage(t, 'default', cc=kind)
+    check_refusal(t, m, 'linux: Kernel has no 64-bit entry point, which SEV-ES, SEV-SNP, and TDX guests need')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev-es', 'sev-snp')})
+def cc_linux_lapic_in_ram(t, kind):
+    """Limine does not write to RAM that the host names as the local APIC's
+    address."""
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, 'wrmsr:1b:fee00d00 hostmsr:1b:10000d00', config,
+                          {'/bzImage': bzimage(t, 'below4g')}, cc=kind)
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'efi_pt: The host has a device at 0x10000000, where none can be', 'panic')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev', 'sev-es', 'sev-snp')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev-es',), 'mapping': ('large-page',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev',), 'mapping': ('huge-page',)})
+def cc_linux_lapic_unmapped(t, kind, mapping='none'):
+    """The local APIC is taken out of x2APIC mode, and its state restored,
+    where the firmware maps nothing at its address, or private memory by a
+    large page (UEFI 2.11 section 2.3.4). What else such a page maps stays
+    mapped."""
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    suffix = {'none': '', 'large-page': ':large', 'huge-page': ':huge'}[mapping]
+    machine = {'machine': 'pc', 'memory': '3500M'} if mapping == 'huge-page' else {}
+    m = probe_then_limine(t, f'wrmsr:1b:fee00d00 ebsunmap:fee00000{suffix}', config,
+                          {'/bzImage': bzimage(t, 'below4g')}, cc=kind, **machine)
+    r = x86_report(t, m)
+    t.expect_eq(hexint(r, 'apic_base') >> 10 & 1, 0, 'x2APIC mode')
+    t.require('K ebsunmap=1' in m.stream('debugcon').text(), 'nothing was mapped')
+    if mapping == 'huge-page':
+        t.require(hexint(r, 'reg.esi') >= 3 << 30, f"Limine's memory above 3GiB, here the zero page: {r['reg.esi']}")
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'],
+       each={'kind': STATE_PROTECTED, 'machine': ('without-8259s',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev-es',), 'machine': ('with-8259s',)})
+def cc_linux_8259s(t, kind, machine):
+    """Limine leaves the ports of 8259s alone where the MADT says that there
+    are none, as firmware may stop a guest there, and else has them drop what
+    they hold."""
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, 'hostports', config, {'/bzImage': bzimage(t, 'below4g')}, cc=kind,
+                          machine_opts=['pic=off', 'i8042=off'] if machine == 'without-8259s' else None)
+    x86_report(t, m)
+    check_8259_ports(t, m, {0x20, 0xa0} if machine == 'with-8259s' else set())
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory', 'paging'],
+       each={'kind': (*CC_KINDS, 'vtom', 'tdx-52bit', *PARAVISOR_KINDS), 'beside': ('unmapfree', 'unmaptables')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory', 'paging'],
+       each={'kind': ('sev', 'tdx', 'paravisor-tdx'), 'beside': ('nothing',), 'levels': (5,)})
+def cc_linux_page_tables(t, kind, beside, levels=4):
+    """What Limine adds to the page tables of firmware that maps little is
+    marked as private memory, as kernels entered in 64-bit mode take it to be.
+    The firmware's GHCB stays shared, and as it is mapped, here as not
+    executable."""
+    commands, cpu = PAGING[levels]
+    if kind != 'sev':
+        cpu = None
+    variant = 'above4g' if kind == 'sev' or kind in PARAVISOR_KINDS else 'below4g'
+    commands = f'{commands} {UNMAP_HIGH}' + ('' if beside == 'nothing' else f' {beside}')
+    if kind in ('sev-es', 'sev-snp'):
+        commands += ' ghcbnx'
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, commands, config, {'/bzImage': bzimage(t, variant)}, cc=kind, cpu=cpu, memory='641M',
+                          machine_opts=['max-ram-below-4g=512M'])
+    r = x86_report(t, m)
+    t.require(any(base >= 1 << 32 for _, base, _ in memory_maps(r)[1]), 'memory above 4GiB')
+    check_page_tables(t, r, levels)
+    ghcb = re.findall(r'K ghcbnx=(\w+)', m.stream('debugcon').text())
+    t.expect_eq([int(a, 16) for a in r.multi.get('tables.shared_not_executable', [])], [int(a, 16) for a in ghcb],
+                'pages that are shared and not executable')

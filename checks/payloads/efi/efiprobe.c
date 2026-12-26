@@ -2421,7 +2421,9 @@ static void cmd_la57(void) {
 
 #define VECTOR_DB 1
 #define VECTOR_VC 29
+#define VECTOR_VE 20
 #define OPCODE_CPUID 0xa20f
+#define OPCODE_RDMSR 0x320f
 #define RFLAGS_TF ((uintptr_t)1 << 8)
 
 struct idtr {
@@ -2452,17 +2454,32 @@ struct host_leaf {
 static struct host_leaf host_leaves[8];
 static size_t host_leaf_count = 0;
 static bool host_was_asked;
+// What rdmsr gives for host_msr in the host's place
+static bool host_answers_msr;
+static uint32_t host_msr;
+static uint64_t host_value;
 // The firmware's own handlers, once they are replaced
 __attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_db;
 __attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_vc;
+__attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_ve;
 __attribute__((visibility("hidden"))) void efiprobe_db_entry(void);
 __attribute__((visibility("hidden"))) void efiprobe_vc_entry(void);
+__attribute__((visibility("hidden"))) void efiprobe_ve_entry(void);
 bool efiprobe_answer_db(struct saved_registers *registers, uintptr_t *rip);
 bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip);
+bool efiprobe_answer_ve(struct saved_registers *registers, uintptr_t *rip);
+static uint8_t skip_8259_write(const struct saved_registers *registers, uintptr_t *rip);
+static void tell_of_port(uint8_t port);
 
 // Answers the instruction that raised an exception in the host's place, or
 // returns false.
 bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip) {
+    uint8_t port = skip_8259_write(registers, rip);
+    if (port != 0) {
+        tell_of_port(port);
+        return true;
+    }
+
     const uint8_t *code = (const uint8_t *)*rip;
     int opcode = code[0] | code[1] << 8;
     size_t leaf = 0;
@@ -2476,6 +2493,10 @@ bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip) {
         registers->rcx = 0;
         registers->rdx = host_leaves[leaf].edx;
         host_was_asked = host_was_asked || leaf == host_leaf_count - 1;
+    } else if (opcode == OPCODE_RDMSR && host_answers_msr
+            && (uint32_t)registers->rcx == host_msr) {
+        registers->rax = (uint32_t)host_value;
+        registers->rdx = host_value >> 32;
     } else {
         return false;
     }
@@ -2489,6 +2510,27 @@ bool efiprobe_answer_db(struct saved_registers *registers, uintptr_t *rip) {
     if (efiprobe_answer_vc(registers, rip) && host_was_asked) {
         // RFLAGS lies past RIP and CS.
         rip[2] &= ~RFLAGS_TF;
+    }
+    return true;
+}
+
+// The next #VE is a #DF unless this one's information is taken (Intel TDX
+// Module Base Specification 348549-009, 11.14.3), by TDG.VP.VEINFO.GET.
+bool efiprobe_answer_ve(struct saved_registers *registers, uintptr_t *rip) {
+    uint8_t port = skip_8259_write(registers, rip);
+    if (port == 0 && !efiprobe_answer_vc(registers, rip)) {
+        return false;
+    }
+
+    uint64_t leaf = 3;
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [leaf] "+a"(leaf)
+        :
+        : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory"
+    );
+    if (port != 0) {
+        tell_of_port(port);
     }
     return true;
 }
@@ -2584,6 +2626,140 @@ static void puts_late(const char *s) {
         asm volatile ("outb %[c], $0xe9" :: [c] "a"(*s) : "memory");
     }
 }
+
+static efi_exit_boot_services host_real_exit_boot_services;
+
+EFI_API static efi_status host_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = host_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    host_answers_msr = true;
+    puts_late(read_msr(host_msr) == host_value ? "K hostmsr=1\n" : "K hostmsr=0\n");
+    return EFI_SUCCESS;
+}
+
+// hostmsr:MSR:VALUE has rdmsr give a value for an MSR (both hex) after boot
+// services, as a lying host would, and reports whether it does.
+static void cmd_hostmsr(const char *arg) {
+    const char *end;
+    host_msr = (uint32_t)parse_hex(arg, &end);
+    host_value = parse_hex(end + 1, NULL);
+    replace_handler(VECTOR_VC, efiprobe_vc_entry, &efiprobe_firmware_vc);
+    replace_handler(VECTOR_VE, efiprobe_ve_entry, &efiprobe_firmware_ve);
+
+    host_real_exit_boot_services = replace_exit_boot_services(host_exit_boot_services);
+}
+
+static bool skips_8259_writes;
+
+// Returns the port, or 0 where the instruction is another.
+static uint8_t skip_8259_write(const struct saved_registers *registers, uintptr_t *rip) {
+    const uint8_t *code = (const uint8_t *)*rip;
+    bool has_immediate = code[0] == 0xe6;
+    if (!skips_8259_writes || (!has_immediate && code[0] != 0xee)) {
+        return 0;
+    }
+
+    uint16_t port = has_immediate ? code[1] : (uint16_t)registers->rdx;
+    if (port != 0x20 && port != 0x21 && port != 0xa0 && port != 0xa1) {
+        return 0;
+    }
+    *rip += has_immediate ? 2 : 1;
+    return (uint8_t)port;
+}
+
+static void tell_of_port(uint8_t port) {
+    char line[] = "\n"
+                  "K hostport=00\n";
+    line[sizeof(line) - 4] = "0123456789abcdef"[port >> 4];
+    line[sizeof(line) - 3] = "0123456789abcdef"[port & 15];
+    puts_late(line);
+}
+
+static efi_exit_boot_services ports_real_exit_boot_services;
+
+EFI_API static efi_status ports_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = ports_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        skips_8259_writes = true;
+        puts_late("K hostports=0\n");
+    }
+    return status;
+}
+
+// Reports each write to a port of the 8259s after boot services, as
+// "K hostport=PORT", and skips it, in guests where it raises an exception:
+// hostports.
+static void cmd_hostports(void) {
+    replace_handler(VECTOR_VC, efiprobe_vc_entry, &efiprobe_firmware_vc);
+    replace_handler(VECTOR_VE, efiprobe_ve_entry, &efiprobe_firmware_ve);
+    ports_real_exit_boot_services = replace_exit_boot_services(ports_exit_boot_services);
+}
+
+// Unmaps the 2MiB around an address, or maps one large page of private memory
+// there, of that size or of 1GiB. Returns whether smaller pages were there.
+static bool unmap_around(uintptr_t address, uint64_t large_page_size) {
+    uint64_t cr0, cr3, cr4;
+    asm volatile ("movq %%cr0, %[cr0]" : [cr0] "=r"(cr0) :: "memory");
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    asm volatile ("movq %%cr4, %[cr4]" : [cr4] "=r"(cr4) :: "memory");
+    uint64_t entry = cr3;
+    uint64_t *slot = NULL;
+    // The first entry of the top-level table has the marks of private memory.
+    uint64_t flags = *(const uint64_t *)(uintptr_t)(cr3 & 0xfffffff000) & ~(uint64_t)0xfffffff000;
+    size_t last_level = large_page_size == (uint64_t)1 << 30 ? 3 : 2;
+    for (size_t level = (cr4 & (1 << 12)) != 0 ? 5 : 4; level >= last_level; level--) {
+        slot = (uint64_t *)(uintptr_t)(entry & 0xfffffff000);
+        slot += address >> (level * 9 + 3) & 511;
+        entry = *slot;
+        if ((entry & 1) == 0 || (level < 4 && level > last_level && (entry & (1 << 7)) != 0)) {
+            return false;
+        }
+    }
+
+    // The page tables may be write-protected.
+    asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0 & ~((uint64_t)1 << 16)) : "memory");
+    *slot = 0;
+    if (large_page_size != 0) {
+        *slot = (address & ~(large_page_size - 1)) | 1 << 7 | flags;
+    }
+    asm volatile ("movq %[cr0], %%cr0" :: [cr0] "r"(cr0) : "memory");
+    asm volatile ("movq %[cr3], %%cr3" :: [cr3] "r"(cr3) : "memory");
+    return true;
+}
+
+static efi_exit_boot_services unmapping_real_exit_boot_services;
+static uintptr_t unmapped_address;
+static uint64_t unmapped_large_page_size;
+
+EFI_API static efi_status unmapping_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = unmapping_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    // The firmware's interrupt handlers may need what goes.
+    asm volatile ("cli" ::: "memory");
+    bool done = unmap_around(unmapped_address, unmapped_large_page_size);
+    puts_late(done ? "K ebsunmap=1\n" : "K ebsunmap=0\n");
+    return EFI_SUCCESS;
+}
+
+// ebsunmap:ADDRESS[:large|:huge] has ExitBootServices() unmap the 2MiB around
+// an address (hex), or map one private page of 2MiB or 1GiB there, and report
+// whether it did.
+static void cmd_ebsunmap(const char *arg) {
+    const char *end;
+    unmapped_address = parse_hex(arg, &end);
+    if (sprefix(end, ":large")) {
+        unmapped_large_page_size = (uint64_t)1 << 21;
+    } else if (sprefix(end, ":huge")) {
+        unmapped_large_page_size = (uint64_t)1 << 30;
+    }
+    unmapping_real_exit_boot_services = replace_exit_boot_services(unmapping_exit_boot_services);
+}
 #endif
 
 static efi_exit_boot_services real_exit_boot_services;
@@ -2619,6 +2795,117 @@ static void cmd_ebsfail(char *arg) {
 }
 
 #if defined(__x86_64__)
+static efi_exit_boot_services iommu_real_exit_boot_services;
+static uintptr_t iommu_registers;
+// Two empty pages for the IOMMU to read
+static efi_physical_address iommu_pages = UINT32_MAX;
+static bool iommu_is_vtd, iommu_is_unmapped;
+
+// The firmware maps the IOMMUs as private memory in TDs, so the host is asked
+// by TDG.VP.VMCALL<#VE.RequestMMIO> (Intel GHCI 348552-007, 3.7), with the
+// SHARED bit, 47, in the address.
+static uint32_t iommu_access(size_t offset, uint64_t is_write, uint32_t value) {
+    uintptr_t address = iommu_registers + offset;
+    uint32_t eax = 0x21, ebx, ecx = 0, edx;
+    asm volatile (
+        "cpuid"
+        : [eax] "+a"(eax), [ebx] "=b"(ebx), [ecx] "+c"(ecx), [edx] "=d"(edx)
+        :
+        : "memory"
+    );
+    // These are "Inte" and "lTDX".
+    if (ebx != 0x65746e49 || edx != 0x5844546c) {
+        volatile uint32_t *reg = (volatile uint32_t *)address;
+        if (is_write != 0) {
+            *reg = value;
+            return value;
+        }
+        return *reg;
+    }
+
+    uint64_t leaf = 0;
+    uint64_t shared_address = (uint64_t)1 << 47 | address;
+    register uint64_t r10 asm ("r10") = 0;
+    register uint64_t r11 asm ("r11") = 48;
+    register uint64_t r12 asm ("r12") = 4;
+    register uint64_t r13 asm ("r13") = is_write;
+    register uint64_t r14 asm ("r14") = shared_address;
+    register uint64_t r15 asm ("r15") = value;
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [leaf] "+a"(leaf), [r10] "+r"(r10), [r11] "+r"(r11), [r12] "+r"(r12), [r13] "+r"(r13),
+          [r14] "+r"(r14), [r15] "+r"(r15)
+        : [shared] "c"(0xfc00)
+        : "memory"
+    );
+    return (uint32_t)r11;
+}
+
+static bool iommu_turn_on(void) {
+    uint32_t pages = (uint32_t)iommu_pages;
+
+    if (!iommu_is_vtd) {
+        // The command buffer and the event log, of 256 entries each, go on too
+        // (AMD IOMMU 3.11 section 3.4.1).
+        uint32_t control = 1 << 0 | 1 << 2 | 1 << 12;
+        iommu_access(0x08, 1, pages);
+        iommu_access(0x0c, 1, 8 << 24);
+        iommu_access(0x10, 1, pages + 4096);
+        iommu_access(0x14, 1, 8 << 24);
+        iommu_access(0x18, 1, control);
+        return (iommu_access(0x18, 0, 0) & control) == control;
+    }
+
+    // SRTP, QIE, SIRTP, IRE, and TE (Intel VT-d 5.20 section 11.4.4.1)
+    static const uint8_t commands[] = { 30, 26, 24, 25, 31 };
+    bool is_on = true;
+    iommu_access(0x90, 1, pages);
+    for (size_t i = 0; i < sizeof(commands); i++) {
+        uint32_t bit = (uint32_t)1 << commands[i];
+        iommu_access(0x18, 1, (iommu_access(0x1c, 0, 0) & 0x96ffffff) | bit);
+        is_on = is_on && (iommu_access(0x1c, 0, 0) & bit) != 0;
+    }
+    return is_on;
+}
+
+EFI_API static efi_status iommu_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = iommu_real_exit_boot_services(image, key);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+
+    bool done = iommu_turn_on() && (!iommu_is_unmapped || unmap_around(iommu_registers, 0));
+    puts_late(done ? "K ebsiommu=1\n" : "K ebsiommu=0\n");
+    return EFI_SUCCESS;
+}
+
+// ebsiommu[:unmapped] has ExitBootServices() leave the first IOMMU on, with
+// empty tables, and with ":unmapped", nothing mapped around it and the I/O
+// APIC.
+static void cmd_ebsiommu(const char *arg) {
+    const uint8_t *table = acpi_table("DMAR");
+    iommu_is_vtd = table != NULL;
+    if (table == NULL) {
+        table = acpi_table("IVRS");
+    }
+    efi_status status = EFI_NOT_FOUND;
+    if (table != NULL) {
+        status = bs->allocate_pages(
+            EFI_ALLOCATE_MAX_ADDRESS, EFI_RESERVED_MEMORY_TYPE, 2, &iommu_pages
+        );
+    }
+    if (status != EFI_SUCCESS) {
+        out("K error=no IOMMU, or no memory\n");
+        return;
+    }
+    memset((void *)(uintptr_t)iommu_pages, 0, 2 * 4096);
+    // This is the first unit's base address.
+    memcpy(&iommu_registers, table + 48 + 8, 8);
+    iommu_is_unmapped = sprefix(arg, ":unmapped");
+
+    iommu_real_exit_boot_services = replace_exit_boot_services(iommu_exit_boot_services);
+}
+
 #define VECTOR_PF 14
 #define PTE_P ((uint64_t)1 << 0)
 #define PTE_PS ((uint64_t)1 << 7)
@@ -2919,6 +3206,26 @@ static void cmd_unmapgop(void) {
     if (make_own_tables()) {
         change_mapping(fake_fb, fake_fb + 1280 * 1024 * 4, FORGET);
         out("K unmapgop=0\n");
+    }
+}
+
+static efi_exit_boot_services ghcbnx_real_exit_boot_services;
+
+EFI_API static efi_status ghcbnx_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = ghcbnx_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        uint64_t ghcb = read_msr(0xc0010130);
+        change_mapping(ghcb, ghcb + 0x1000, PTE_P | PTE_NX);
+    }
+    return status;
+}
+
+// Has the firmware's GHCB be mapped as not executable after boot services, in
+// SEV-ES and SEV-SNP guests: ghcbnx.
+static void cmd_ghcbnx(void) {
+    if (make_own_tables()) {
+        out("K ghcbnx=%x\n", read_msr(0xc0010130));
+        ghcbnx_real_exit_boot_services = replace_exit_boot_services(ghcbnx_exit_boot_services);
     }
 }
 
@@ -4168,6 +4475,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
 #if defined(__x86_64__)
         } else if (sprefix(tok, "mapentry:")) {
             cmd_mapentry(tok + 9);
+        } else if (sprefix(tok, "ghcbnx")) {
+            cmd_ghcbnx();
         } else if (sprefix(tok, "unmap:")) {
             cmd_unmap(tok + 6);
         } else if (sprefix(tok, "unmapgop")) {
@@ -4182,6 +4491,14 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_la57();
         } else if (sprefix(tok, "hostcpuid:")) {
             cmd_hostcpuid(tok + 10);
+        } else if (sprefix(tok, "hostports")) {
+            cmd_hostports();
+        } else if (sprefix(tok, "hostmsr:")) {
+            cmd_hostmsr(tok + 8);
+        } else if (sprefix(tok, "ebsunmap:")) {
+            cmd_ebsunmap(tok + 9);
+        } else if (sprefix(tok, "ebsiommu")) {
+            cmd_ebsiommu(tok + 8);
 #endif
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {

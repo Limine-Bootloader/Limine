@@ -287,6 +287,18 @@ def patched_bzimage(t, patches, variant='default'):
     return bytes(data)
 
 
+def versioned_bzimage(t, version, variant='default'):
+    """A bzImage of the version given, or without any for None."""
+    data = read(bzimage(t, variant).path)
+    if version is None:
+        return with_bytes(data, 0x20e, b'\0\0')
+    return with_bytes(data, 0x200 + struct.unpack_from('<H', data, 0x20e)[0], version.encode() + b'\0')
+
+
+def with_bytes(data, offset, new):
+    return data[:offset] + new + data[offset + len(new):]
+
+
 def boot_bzimage(t, variant='default', cmdline='console=ttyS0 root=/dev/sda1', modules=(), extra='',
                  files=None, **machine):
     tree = Tree()
