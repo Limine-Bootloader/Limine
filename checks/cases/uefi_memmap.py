@@ -40,3 +40,22 @@ def conventional_memory_attributes(t):
         want = {'usable'} if usable else {'reserved'}
         t.expect_eq(types, want, f'attributes {attributes:x}: the pages in the memory map')
         m.stop()
+
+
+@check(ports=['uefi-x86-64', 'uefi-riscv64', 'uefi-loongarch64'], tags=['limine-protocol', 'memory'],
+       each={'variant': ('rev1', 'rev3', 'full')})
+@check(ports=['uefi-aarch64'], tags=['limine-protocol', 'memory'], each={'variant': ('full',)})
+def unaccepted_memory_reserved(t, variant):
+    """Memory that the firmware leaves unaccepted (UEFI 2.11 section 7.2), and
+    that Limine has no way to accept, is reserved, and so in the HHDM at base
+    revision 0 alone [spec]. Above 4GiB, revisions 1 and 2 do not map
+    everything."""
+    from cases.chainload import probe_then_limine
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x')
+    m = probe_then_limine(t, 'memattr:f:f:100000000', config, {'/boot/kernel.elf': HostFile(kernel_file(t, variant))},
+                          memory='3584M')
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    found = re.search(r'K memattr=100000000 ([0-9a-f]+)\r?\n', m.stream(t.kernel_channel).text())
+    t.require(found is not None, 'the probe set no pages up')
+    t.expect_eq(memmap_types(r, 1 << 32, int(found.group(1), 16)), {'reserved'}, 'the pages in the memory map')

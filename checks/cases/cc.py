@@ -287,6 +287,25 @@ def cc_linux_iommu(t, kind, device, kernel='3.9.0', levels=4):
         t.expect_eq(hexint(r, 'vtd.queue'), 0, 'the queue')
 
 
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu', 'memory'], each={'kind': ('sev-snp', 'tdx')})
+def cc_linux_tables_unmapped(t, kind):
+    """Limine gets to the registers of devices, and to the firmware's GHCB,
+    where the firmware does not map its page tables."""
+    base, size = 1 << 32, 129 << 20
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline='vtd')
+    commands = 'ebsignore ' * (kind == 'sev-snp') + 'unmaptables ebsiommu'
+    m = probe_then_limine(t, commands, config, {'/bzImage': versioned_bzimage(t, '3.9.0', 'below4g')},
+                          cc=kind, memory='641M', machine_opts=['max-ram-below-4g=512M'],
+                          extra=['-device', 'intel-iommu'])
+    r = x86_report(t, m)
+    text = m.stream('debugcon').text()
+    t.require('K ebsiommu=1' in text and 'K unmaptables=0' in text, 'the IOMMU was on, and the tables unmapped')
+    t.expect_eq(re.findall(r'K unmapped.touched=\w+', text), [], 'what Limine got to that is not mapped')
+    t.expect_eq(hexint(r, 'vtd.gsts') >> 31, 0, 'translation')
+    e820, _ = memory_maps(r)
+    t.expect_eq(runs(types_of_pages(e820, base, size // 4096)), [(0, 1)], 'the memory in the e820 map')
+
+
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'iommu'],
        each={'kind': ('tdx',), 'address': ('10000000', 'fffffff0')})
 def cc_linux_iommu_in_ram(t, kind, address):
@@ -378,3 +397,79 @@ def cc_linux_page_tables(t, kind, beside, levels=4):
     ghcb = re.findall(r'K ghcbnx=(\w+)', m.stream('debugcon').text())
     t.expect_eq([int(a, 16) for a in r.multi.get('tables.shared_not_executable', [])], [int(a, 16) for a in ghcb],
                 'pages that are shared and not executable')
+
+
+def runs(types):
+    """The runs of like items in a list, as (start, item)."""
+    return [(i, item) for i, item in enumerate(types) if i == 0 or types[i - 1] != item]
+
+
+def types_of_pages(entries, base, count):
+    """The types of count pages from base on in a memory map of (type, base,
+    size), None where it has none."""
+    types = [None] * count
+    for memory_type, start, size in entries:
+        for page in range(max((start - base) // 4096, 0), min((start + size - base) // 4096, count)):
+            types[page] = memory_type
+    return types
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp', 'tdx', 'tdx-huge-pages'), 'accepted': ('none', 'one-page')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'kind': ('vtom',), 'accepted': ('one-page',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('vtom', 'vtom-bit-47'), 'accepted': ('one-page',), 'ghcb': ('shared-address',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp', 'vtom', 'vtom-bit-47'), 'accepted': ('none', 'one-page'),
+             'host': ('stops-often',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp',), 'accepted': ('few-pages',), 'host': ('stops-often',)})
+def cc_unaccepted_memory(t, kind, accepted, ghcb='address', host='plain'):
+    """A kernel gets the memory that the firmware leaves unaccepted, here above
+    4GiB, accepted and usable in both of its memory maps, also where a page of
+    it is accepted already, the firmware's GHCB is mapped by vTOM's bit alone,
+    or the host stops within a request, or for each page that it has assigned
+    already (AMD GHCB 56421 rev. 2.04, 4.1.6). The pages of 2MiB that the host
+    of a TD maps stay whole."""
+    base, size = 1 << 32, 129 << 20
+    commands = 'memmap'
+    if accepted != 'none' or host == 'stops-often':
+        commands += ' ebsignore'
+    # The last 1MiB is asked for by pages of 4KiB.
+    pages = {'none': (), 'one-page': (0,), 'few-pages': (0, 5, 6, 511, 1022, 128 * 256 + 3)}[accepted]
+    accept = 'tdaccept' if kind.startswith('tdx') else 'snpaccept'
+    commands += ''.join(f' {accept}:{base + page * 4096:x}' for page in pages)
+    if ghcb == 'shared-address':
+        commands += ' ebsghcb'
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline='highpages')
+    m = probe_then_limine(t, commands, config, {'/bzImage': bzimage(t, 'below4g')}, cc=kind, memory='641M',
+                          machine_opts=['max-ram-below-4g=512M'],
+                          cc_props=['page-state-debug=on'] if host == 'stops-often' else None)
+    r = x86_report(t, m)
+    firmware = probe_report(t, m)
+    t.require(f'f {base:x} {size // 4096:x}' in [' '.join(v.split()[:3]) for v in firmware.multi['memmap']],
+              'the firmware leaves the memory unaccepted')
+    t.require(('K ebsghcb=1' in m.stream('debugcon').text()) == (ghcb == 'shared-address'), 'the address of the GHCB')
+    for name, usable, entries in zip(('e820', 'EFI'), (1, 7), memory_maps(r)):
+        t.expect_eq(runs(types_of_pages(entries, base, size // 4096)), [(0, usable)], f'the memory in the {name} map')
+    t.expect_eq(hexint(r, 'e820.high_pages'), size // 4096, 'pages that work')
+    if kind == 'tdx-huge-pages':
+        t.expect_eq(hexint(r, 'e820.high_2mib_pages'), 64 if accepted == 'none' else 63, 'pages of 2MiB')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'kind': ('sev-snp',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp', 'vtom'), 'address': ('with-mark',)})
+def cc_ghcb_elsewhere(t, kind, address='plain'):
+    """Limine writes to no private memory that the host has the GHCB MSR name
+    (AMD APM 24593 rev. 3.46, 15.35.7), with whatever mark in its address, and
+    reserves the memory that it could only accept by the GHCB."""
+    base, size = 1 << 32, 128 << 20
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    mark = max(CC_MARKS[kind]) if address == 'with-mark' else 0
+    m = probe_then_limine(t, f'ebsignore hostghcb:{mark:x}', config, {'/bzImage': bzimage(t, 'below4g')}, cc=kind,
+                          memory='640M', machine_opts=['max-ram-below-4g=512M'])
+    m.wait_for('debugcon', '\n', 5, start=m.wait_for('debugcon', 'K hostghcb=', 60))
+    t.require('K hostghcb=1' in m.stream('debugcon').text(), 'Limine wrote to the page that the MSR named')
+    e820, _ = memory_maps(x86_report(t, m))
+    t.expect_eq([e for e in e820 if base <= e[1] < base + size], [(2, base, size)], 'the memory in the e820 map')

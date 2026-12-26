@@ -125,12 +125,14 @@ CC_GUESTS = {
     'sev-es': (_SEV_CPU, f'sev-guest,{_SEV_PROPS},policy=0x5'),
     'sev-snp': (_SEV_CPU, _SNP),
     'vtom': ('EPYC-Genoa,phys-bits=48', f'{_SNP},virtual-tom=0x400000000000'),
+    'vtom-bit-47': ('EPYC-Genoa,phys-bits=48', f'{_SNP},virtual-tom=0x800000000000'),
     'secure-avic': ('EPYC-Venice', f'{_SNP},secure-avic=on'),
     'restricted-injection': (_SEV_CPU, f'{_SNP},restricted-injection=on'),
     'tdx': ('SapphireRapids', _TDX),
     'paravisor-snp': (_SEV_CPU, 'paravisor-guest,id=cc0,isolation=sev-snp'),
     'paravisor-tdx': ('SapphireRapids', 'paravisor-guest,id=cc0,isolation=tdx'),
-    'tdx-52bit': ('SapphireRapids,phys-bits=52', _TDX)
+    'tdx-52bit': ('SapphireRapids,phys-bits=52', _TDX),
+    'tdx-huge-pages': ('SapphireRapids', f'{_TDX},huge-pages=on')
 }
 # QEMU stands in for their paravisor, and their firmware is that of ordinary
 # machines.
@@ -186,7 +188,7 @@ class MachineSpec:
                  machine_opts=None, display=True, display_dev=None, keyboard=True,
                  mouse=None, net=None, smbios=None, extra=None, no_reboot=True,
                  vars_file=None, code_file=None, tpm_socket=None, boot=None,
-                 debugcon=True, rng=False, cc=None):
+                 debugcon=True, rng=False, cc=None, cc_props=None):
         self.port = port
         self.drives = drives or []
         self.memory = memory or port.memory
@@ -208,8 +210,10 @@ class MachineSpec:
         self.boot = boot
         self.debugcon = debugcon
         self.rng = rng
-        # The kind of confidential computing guest, if any
+        # The kind of confidential computing guest, if any, and what else its
+        # object takes
         self.cc = cc
+        self.cc_props = cc_props or []
 
 
 def quoted(path):
@@ -277,7 +281,7 @@ def build_machine(env, spec, workdir, coverage=None):
     if spec.cc:
         _, cc_guest = CC_GUESTS[spec.cc]
         machine += ',' + CC_MACHINE_OPT
-        argv += ['-object', cc_guest]
+        argv += ['-object', ','.join([cc_guest, *spec.cc_props])]
     if spec.machine_opts:
         machine += ',' + ','.join(spec.machine_opts)
     argv += ['-M', machine, '-m', spec.memory, '-smp', str(spec.smp)]

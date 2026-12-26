@@ -16,6 +16,9 @@ void cc_init(uintptr_t (*map_shared)(uint64_t physical));
 extern uint64_t cc_private_bit;
 extern uint64_t cc_shared_bit;
 
+// Returns whether this is a TD whose host maps the memory there by 2MiB.
+bool cc_td_is_2mib_page(uint64_t physical);
+
 // The handlers know no other access to MMIO than this.
 static inline uint32_t cc_mmio_read(const volatile uint32_t *address, uint64_t physical) {
     uint32_t value;

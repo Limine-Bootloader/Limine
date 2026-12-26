@@ -53,10 +53,11 @@
 #define GHCB_USAGE ((size_t)0xffc)
 
 // TDCALL leaves (Intel TDX Module ABI Specification 348551-009, 5.6.21,
-// 5.6.25, and 5.6.26)
+// 5.6.25, 5.6.26, and 5.6.4)
 #define TDCALL_VMCALL 0
 #define TDCALL_INFO 1
 #define TDCALL_VEINFO_GET 3
+#define TDCALL_PAGE_ATTR_RD 23
 
 // Exit reasons, and functions of TDG.VP.VMCALL (Intel SDM 325462-093 Vol. 3D,
 // appendix C)
@@ -351,6 +352,22 @@ static uint64_t find_sev_status(uint64_t *c_bit) {
     }
     *c_bit = (uint64_t)1 << (values[1] & 0x3f);
     return rdmsr(MSR_SEV_STATUS);
+}
+
+bool cc_td_is_2mib_page(uint64_t physical) {
+    if (!is_td) {
+        return false;
+    }
+
+    uint64_t leaf = TDCALL_PAGE_ATTR_RD;
+    uint64_t mapping = physical;
+    asm volatile (
+        ".byte 0x66, 0x0f, 0x01, 0xcc"
+        : [leaf] "+a"(leaf), [mapping] "+c"(mapping)
+        :
+        : "rdx", "r8", "r9", "r10", "r11", "memory"
+    );
+    return leaf == 0 && (mapping & 7) == 1;
 }
 
 void cc_init(uintptr_t (*map_shared)(uint64_t physical)) {
