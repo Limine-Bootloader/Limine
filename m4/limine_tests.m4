@@ -14,7 +14,7 @@ AC_DEFUN([LIMINE_TESTS_QEMU], [
 # LIMINE_TESTS_LINT
 # Sets LINT_LACKS instead of failing, as make check does not need these tools.
 AC_DEFUN([LIMINE_TESTS_LINT], [
-    AC_MSG_CHECKING([for what make lint lacks])
+    AC_MSG_CHECKING([for missing requirements of make lint])
     LINT_LACKS=""
     AS_IF([$PYTHON -c 'import sys; sys.exit(sys.version_info < (3, 13))' >/dev/null 2>&1],
         [], [LINT_LACKS="$LINT_LACKS, Python 3.13 or later"])
@@ -25,7 +25,7 @@ AC_DEFUN([LIMINE_TESTS_LINT], [
             [LINT_LACKS="$LINT_LACKS, $limine_prog"])
     done
     LINT_LACKS="${LINT_LACKS#, }"
-    AC_MSG_RESULT([${LINT_LACKS:-nothing}])
+    AC_MSG_RESULT([${LINT_LACKS:-none}])
     AS_IF([test -n "$LINT_LACKS"],
         [AC_MSG_WARN([make lint will not run without $LINT_LACKS])])
     AC_SUBST([LINT_LACKS])
@@ -180,7 +180,7 @@ AC_DEFUN([LIMINE_TESTS], [
     AS_IF([$PYTHON -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1],
         [AC_MSG_RESULT([yes])],
         [AC_MSG_RESULT([no])
-         AC_MSG_ERROR([$PYTHON is not Python 3.8 or later, which make check needs, set PYTHON to one])])
+         AC_MSG_ERROR([Python 3.8 or later not found, install it or set PYTHON to it for make check])])
     AS_IF([test -n "$BUILD_BIOS" || test "x$BUILD_ANY_UEFI" = "xyes"], [
         LIMINE_MTOOLS([AC_MSG_ERROR([mtools 4.0.18 or later not found, install it for make check])])
     ])

@@ -320,7 +320,7 @@ override LINT_LACKS := @LINT_LACKS@
 # Each style_lint.toml describes the part of the tree that it is in.
 .PHONY: lint
 lint:
-	$(if $(LINT_LACKS),$(error make lint lacks $(LINT_LACKS): install what is missing and configure again))
+	$(if $(LINT_LACKS),$(error make lint needs $(LINT_LACKS): install what is missing and configure again))
 	test -d style || git clone https://github.com/Mintsuki/style.git style
 	cd style && { git cat-file -e $(STYLE_COMMIT) 2>/dev/null || git fetch; } && git checkout -q $(STYLE_COMMIT)
 	style="$$(pwd -P)/style" && cd '$(call SHESCAPE,$(SRCDIR))' && failed=false && \
