@@ -1,0 +1,31 @@
+#ifndef SYS__CC_H
+#define SYS__CC_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#if defined(UEFI) && defined(__x86_64__)
+
+// Kinds of confidential computing guest
+#define CC_GUEST_NONE 0
+#define CC_GUEST_TDX 1
+#define CC_GUEST_SEV 2
+#define CC_GUEST_SEV_ES 3
+#define CC_GUEST_SEV_SNP 4
+
+int cc_guest(void);
+
+// The bits of page table entries that mark private and shared memory, or 0
+uint64_t cc_private_bit(void);
+uint64_t cc_shared_bit(void);
+
+// As cc_shared_bit(), but also for guests under a paravisor.
+uint64_t cc_framebuffer_bit(uint64_t address);
+
+bool cc_is_ram(uint64_t address);
+
+uint64_t cc_memory_top(void);
+
+#endif
+
+#endif

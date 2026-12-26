@@ -89,7 +89,7 @@ class Stream:
         deadline = time.monotonic() + timeout
         with self.cond:
             while True:
-                exited = machine is not None and machine.exited()
+                ended = machine.ended() if machine is not None else None
                 self._drain()
                 if isinstance(pattern, bytes):
                     idx = self.data.find(pattern, start)
@@ -101,8 +101,8 @@ class Stream:
                         return m
                 if self.eof:
                     raise CheckTimeout(f'{self.name}: stream closed while waiting for {pattern!r}')
-                if exited:
-                    raise CheckTimeout(f'{self.name}: QEMU exited while waiting for {pattern!r}')
+                if ended is not None:
+                    raise CheckTimeout(f'{self.name}: {ended} while waiting for {pattern!r}')
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise CheckTimeout(f'{self.name}: timed out after {timeout}s waiting for {pattern!r}')
@@ -122,6 +122,8 @@ class Stream:
 
 # Seconds after which a QEMU that does not answer is taken to hang.
 QMP_TIMEOUT = 60
+# Seconds between asking QEMU whether it stopped the guest
+STOPPED_INTERVAL = 0.5
 
 
 class Qmp:
@@ -261,6 +263,10 @@ class Machine:
         self.keys_unseen = 0
         # Whether keys go to the serial line rather than the keyboard.
         self.keys_on_serial = False
+        # Whether QEMU may stop the guest without exiting, and when it was last
+        # asked
+        self.may_stop = False
+        self.stopped_asked = 0
 
     def start(self):
         os.makedirs(self.workdir, exist_ok=True)
@@ -317,6 +323,17 @@ class Machine:
 
     def exited(self):
         return self.proc is not None and self.proc.poll() is not None
+
+    def ended(self):
+        """What keeps the guest from ever running again, or None."""
+        if self.exited():
+            return 'QEMU exited'
+        if self.may_stop and time.monotonic() - self.stopped_asked >= STOPPED_INTERVAL:
+            self.stopped_asked = time.monotonic()
+            if self.qmp.cmd('query-status')['status'] == 'internal-error':
+                said = self._stderr_text().splitlines()
+                return f'QEMU stopped the guest ({said[-1] if said else "no reason given"})'
+        return None
 
     def stream(self, name):
         return self.streams[name]

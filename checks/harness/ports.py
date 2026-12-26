@@ -11,7 +11,7 @@ from harness.qemu import Machine
 EXIT_WITH_PARENT = ('-run-with', 'exit-with-parent=on')
 
 _qemu_versions = {}
-_qemu_takes = {}
+_qemu_refusals = {}
 
 
 def socket_dir():
@@ -32,13 +32,20 @@ def qemu_version(qemu):
     return _qemu_versions[qemu]
 
 
-def qemu_takes(qemu, *options):
-    if (qemu, options) not in _qemu_takes:
+def qemu_refusal(qemu, *options):
+    """What QEMU has against options, in a line, or None where it takes them."""
+    if (qemu, options) not in _qemu_refusals:
         res = subprocess.run([qemu, '-nodefaults', '-no-user-config', '-M', 'none', '-display', 'none',
                               '-monitor', 'stdio', *options], input=b'quit\n',
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        _qemu_takes[qemu, options] = res.returncode == 0
-    return _qemu_takes[qemu, options]
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        said = res.stderr.decode(errors='replace').splitlines()
+        refusal = next((line for line in said if line and ' warning: ' not in line), 'no reason given')
+        _qemu_refusals[qemu, options] = refusal if res.returncode != 0 else None
+    return _qemu_refusals[qemu, options]
+
+
+def qemu_takes(qemu, *options):
+    return qemu_refusal(qemu, *options) is None
 
 
 class Port:
@@ -104,6 +111,56 @@ UEFI_PORTS = [p for p in PORTS if PORTS[p].is_uefi]
 ALL_PORTS = list(PORTS)
 X86_PORTS = ['bios', 'uefi-ia32', 'uefi-x86-64']
 
+# The CPU that each kind of confidential computing guest runs on, and the
+# object that makes a machine one
+_SEV_CPU = 'EPYC-Milan'
+# The host stops a guest that uses memory as private or as shared without
+# having asked for it, rather than converting it.
+_STRICT = 'implicit-conversion=off'
+_SEV_PROPS = f'id=cc0,cbitpos=51,reduced-phys-bits=1,{_STRICT}'
+_SNP = f'sev-snp-guest,{_SEV_PROPS},policy=0x30000'
+_TDX = f'tdx-guest,id=cc0,{_STRICT}'
+CC_GUESTS = {
+    'sev': (_SEV_CPU, f'sev-guest,{_SEV_PROPS},policy=0x1'),
+    'sev-es': (_SEV_CPU, f'sev-guest,{_SEV_PROPS},policy=0x5'),
+    'sev-snp': (_SEV_CPU, _SNP),
+    'vtom': ('EPYC-Genoa,phys-bits=48', f'{_SNP},virtual-tom=0x400000000000'),
+    'tdx': ('SapphireRapids', _TDX),
+    'paravisor-snp': (_SEV_CPU, 'paravisor-guest,id=cc0,isolation=sev-snp'),
+    'paravisor-tdx': ('SapphireRapids', 'paravisor-guest,id=cc0,isolation=tdx'),
+    'tdx-52bit': ('SapphireRapids,phys-bits=52', _TDX)
+}
+# QEMU stands in for their paravisor, and their firmware is that of ordinary
+# machines.
+PARAVISOR_GUESTS = ('paravisor-snp', 'paravisor-tdx')
+CC_MACHINE_OPT = 'confidential-guest-support=cc0'
+
+
+def cc_qemu(port):
+    """The QEMU for confidential computing guests, which few can emulate. The
+    environment gives what stands for "qemu-system-" in its name."""
+    prefix = os.environ.get('LIMINE_CHECK_CC_QEMU')
+    return prefix + port.qemu[len('qemu-system-'):] if prefix else port.qemu
+
+
+def cc_firmware(env, port, workdir, vars_file=None, code_file=None):
+    """The options that give these guests their firmware: flash under a
+    paravisor, and else a ROM image, made in workdir."""
+    path = os.path.join(workdir, 'firmware.fd')
+    with open(path, 'wb') as rom:
+        for part in (vars_file or env.ovmf(port.vars), code_file or env.ovmf(port.code)):
+            with open(part, 'rb') as f:
+                shutil.copyfileobj(f, rom)
+    return ['-bios', path]
+
+
+def cc_refusal(port, kind, firmware):
+    """What QEMU has against a kind of confidential computing guest, or None.
+    That takes the firmware, in which QEMU looks for what the guest needs."""
+    cpu, guest = CC_GUESTS[kind]
+    return qemu_refusal(cc_qemu(port), '-M', f'{port.machine},{CC_MACHINE_OPT}', '-cpu', cpu,
+                        '-object', guest, *firmware)
+
 
 class Drive:
     """A disk attached to the machine. kind: ide, ahci, virtio, nvme, usb,
@@ -127,12 +184,12 @@ class MachineSpec:
                  machine_opts=None, display=True, display_dev=None, keyboard=True,
                  mouse=None, net=None, smbios=None, extra=None, no_reboot=True,
                  vars_file=None, code_file=None, tpm_socket=None, boot=None,
-                 debugcon=True, rng=False):
+                 debugcon=True, rng=False, cc=None):
         self.port = port
         self.drives = drives or []
         self.memory = memory or port.memory
         self.smp = smp
-        self.cpu = cpu or port.cpu
+        self.cpu = cpu or (CC_GUESTS[cc][0] if cc else port.cpu)
         self.machine = machine or port.machine
         self.machine_opts = machine_opts or []
         self.display = display
@@ -149,6 +206,8 @@ class MachineSpec:
         self.boot = boot
         self.debugcon = debugcon
         self.rng = rng
+        # The kind of confidential computing guest, if any
+        self.cc = cc
 
 
 def quoted(path):
@@ -206,12 +265,17 @@ def _drive_args(port, idx, d):
 def build_machine(env, spec, workdir, coverage=None):
     port = spec.port
     os.makedirs(workdir, exist_ok=True)
-    version = qemu_version(port.qemu)
-    argv = [port.qemu, '-S', '-nodefaults', '-no-user-config']
+    qemu = cc_qemu(port) if spec.cc else port.qemu
+    version = qemu_version(qemu)
+    argv = [qemu, '-S', '-nodefaults', '-no-user-config']
     # Dies with the harness, however that goes, rather than outliving it.
-    if qemu_takes(port.qemu, *EXIT_WITH_PARENT):
+    if qemu_takes(qemu, *EXIT_WITH_PARENT):
         argv += EXIT_WITH_PARENT
     machine = spec.machine
+    if spec.cc:
+        _, cc_guest = CC_GUESTS[spec.cc]
+        machine += ',' + CC_MACHINE_OPT
+        argv += ['-object', cc_guest]
     if spec.machine_opts:
         machine += ',' + ','.join(spec.machine_opts)
     argv += ['-M', machine, '-m', spec.memory, '-smp', str(spec.smp)]
@@ -241,11 +305,14 @@ def build_machine(env, spec, workdir, coverage=None):
         argv += ['-chardev', chardev('debugcon'), '-device', 'isa-debugcon,iobase=0xe9,chardev=debugcon']
     if port.is_uefi:
         code = spec.code_file or env.ovmf(port.code)
-        vars_path = os.path.join(workdir, 'vars.fd')
-        if not os.path.exists(vars_path):
-            shutil.copyfile(spec.vars_file or env.ovmf(port.vars), vars_path)
-        argv += ['-drive', f'if=pflash,unit=0,format=raw,file={quoted(code)},readonly=on',
-                 '-drive', f'if=pflash,unit=1,format=raw,file={quoted(vars_path)}']
+        if spec.cc and spec.cc not in PARAVISOR_GUESTS:
+            argv += cc_firmware(env, port, workdir, spec.vars_file, spec.code_file)
+        else:
+            vars_path = os.path.join(workdir, 'vars.fd')
+            if not os.path.exists(vars_path):
+                shutil.copyfile(spec.vars_file or env.ovmf(port.vars), vars_path)
+            argv += ['-drive', f'if=pflash,unit=0,format=raw,file={quoted(code)},readonly=on',
+                     '-drive', f'if=pflash,unit=1,format=raw,file={quoted(vars_path)}']
     usb = False
     if port.machine == 'virt':
         usb = True
@@ -295,6 +362,7 @@ def build_machine(env, spec, workdir, coverage=None):
     m = Machine(workdir, argv, chardevs, sockdir, timeout_scale=port.timeout_scale,
                 nudge=spec.tpm_socket is not None)
     m.firmware = code if port.is_uefi else None
+    m.may_stop = spec.cc is not None
     # edk2's USB keyboard driver repeats a key whose release it sees half a
     # second after its press, as a host stalling the guest has it do; its
     # terminal driver repeats nothing it takes in on the serial line.

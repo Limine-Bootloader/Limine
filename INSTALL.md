@@ -63,6 +63,11 @@ These are optional, and checks that need a missing one are skipped:
 - `swtpm`, for the TPM checks;
 - `openssl`, for the Secure Boot checks;
 - `b3sum`, for the BLAKE3 hash checks;
+- a QEMU that can emulate confidential computing guests, which a stock one
+  cannot, for the checks that boot them. The `LIMINE_CHECK_CC_QEMU`
+  environment variable, if set, takes the place of `qemu-system-` in the names
+  of its executables (e.g. `/opt/qemu/bin/qemu-system-`), and the checks of
+  guests that these cannot run then fail;
 - `git`, for the checks of commit messages and code style.
 
 `make check` also runs:

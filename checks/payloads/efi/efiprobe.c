@@ -2419,6 +2419,11 @@ static void cmd_la57(void) {
     out("K la57=%u\n", (uint64_t)(paging_levels() == 5));
 }
 
+#define VECTOR_DB 1
+#define VECTOR_VC 29
+#define OPCODE_CPUID 0xa20f
+#define RFLAGS_TF ((uintptr_t)1 << 8)
+
 struct idtr {
     uint16_t limit;
     uintptr_t base;
@@ -2439,6 +2444,55 @@ struct saved_registers {
     uint64_t r11, r10, r9, r8, rdi, rsi, rbx, rdx, rcx, rax;
 };
 
+// An answer to cpuid in the host's place
+struct host_leaf {
+    uint32_t leaf, eax, ebx, edx;
+};
+
+static struct host_leaf host_leaves[8];
+static size_t host_leaf_count = 0;
+static bool host_was_asked;
+// The firmware's own handlers, once they are replaced
+__attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_db;
+__attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_vc;
+__attribute__((visibility("hidden"))) void efiprobe_db_entry(void);
+__attribute__((visibility("hidden"))) void efiprobe_vc_entry(void);
+bool efiprobe_answer_db(struct saved_registers *registers, uintptr_t *rip);
+bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip);
+
+// Answers the instruction that raised an exception in the host's place, or
+// returns false.
+bool efiprobe_answer_vc(struct saved_registers *registers, uintptr_t *rip) {
+    const uint8_t *code = (const uint8_t *)*rip;
+    int opcode = code[0] | code[1] << 8;
+    size_t leaf = 0;
+    while (leaf < host_leaf_count && host_leaves[leaf].leaf != (uint32_t)registers->rax) {
+        leaf++;
+    }
+
+    if (opcode == OPCODE_CPUID && leaf < host_leaf_count) {
+        registers->rax = host_leaves[leaf].eax;
+        registers->rbx = host_leaves[leaf].ebx;
+        registers->rcx = 0;
+        registers->rdx = host_leaves[leaf].edx;
+        host_was_asked = host_was_asked || leaf == host_leaf_count - 1;
+    } else {
+        return false;
+    }
+
+    *rip += 2;
+    return true;
+}
+
+// The processor stops before each instruction until the last leaf is answered.
+bool efiprobe_answer_db(struct saved_registers *registers, uintptr_t *rip) {
+    if (efiprobe_answer_vc(registers, rip) && host_was_asked) {
+        // RFLAGS lies past RIP and CS.
+        rip[2] &= ~RFLAGS_TF;
+    }
+    return true;
+}
+
 static void replace_handler(uint8_t vector, void (*entry)(void), uintptr_t *firmware) {
     if (*firmware != 0) {
         return;
@@ -2453,6 +2507,68 @@ static void replace_handler(uint8_t vector, void (*entry)(void), uintptr_t *firm
     gate->offset_low = (uint16_t)address;
     gate->offset_middle = (uint16_t)(address >> 16);
     gate->offset_high = (uint32_t)(address >> 32);
+}
+
+static uint64_t read_msr(uint32_t msr) {
+    uint32_t low, high;
+    asm volatile ("rdmsr" : [low] "=a"(low), [high] "=d"(high) : [msr] "c"(msr) : "memory");
+    return (uint64_t)high << 32 | low;
+}
+
+static efi_get_memory_map host_real_get_memory_map;
+
+EFI_API static efi_status host_get_memory_map(
+    size_t *size,
+    struct efi_memory_descriptor *map,
+    size_t *key,
+    size_t *descriptor_size,
+    uint32_t *descriptor_version
+) {
+    efi_status status = host_real_get_memory_map(
+        size, map, key, descriptor_size, descriptor_version
+    );
+    if (status == EFI_SUCCESS && !host_was_asked) {
+        asm volatile (
+            "pushfq\n\t"
+            "orq %[trap], (%%rsp)\n\t"
+            "popfq"
+            :
+            : [trap] "r"(RFLAGS_TF)
+            : "cc", "memory"
+        );
+    }
+    return status;
+}
+
+// hostcpuid:LEAF:EAX:EBX[:EDX] has cpuid answer a leaf so (all hex), as a
+// lying host would. Of several, the last has to be the one that Limine asks
+// for last.
+static void cmd_hostcpuid(const char *arg) {
+    if (host_leaf_count == sizeof(host_leaves) / sizeof(struct host_leaf)) {
+        out("K error=too many leaves\n");
+        return;
+    }
+
+    const char *end;
+    struct host_leaf *answer = &host_leaves[host_leaf_count++];
+    answer->leaf = (uint32_t)parse_hex(arg, &end);
+    answer->eax = (uint32_t)parse_hex(end + 1, &end);
+    answer->ebx = (uint32_t)parse_hex(end + 1, &end);
+    answer->edx = *end == ':' ? (uint32_t)parse_hex(end + 1, NULL) : 0;
+    if (host_leaf_count > 1) {
+        return;
+    }
+    if ((read_msr(0xc0010131) & (1 << 1)) != 0) {
+        replace_handler(VECTOR_VC, efiprobe_vc_entry, &efiprobe_firmware_vc);
+        return;
+    }
+
+    // Without SEV-ES, cpuid raises no exception, so Limine is stepped through
+    // from the GetMemoryMap() on that comes before it looks for a guest.
+    replace_handler(VECTOR_DB, efiprobe_db_entry, &efiprobe_firmware_db);
+    host_real_get_memory_map = bs->get_memory_map;
+    bs->get_memory_map = host_get_memory_map;
+    update_checksum();
 }
 
 static efi_exit_boot_services replace_exit_boot_services(efi_exit_boot_services replacement) {
@@ -4064,6 +4180,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_fbmap(tok + 6);
         } else if (sprefix(tok, "la57")) {
             cmd_la57();
+        } else if (sprefix(tok, "hostcpuid:")) {
+            cmd_hostcpuid(tok + 10);
 #endif
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {

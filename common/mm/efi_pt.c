@@ -7,6 +7,7 @@
 #include <efi.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/libc.h>
 #include <lib/misc.h>
@@ -35,6 +36,10 @@
 // The entry that PTE_PCD and PTE_PWT select
 #define PAT_INDEX_UC ((size_t)3)
 
+static uintptr_t entry_address(uint64_t e) {
+    return e & PT_ADDR_MASK & ~(cc_private_bit() | cc_shared_bit());
+}
+
 static bool la57_enabled(void) {
     uint64_t cr4;
     asm volatile ("mov %%cr4, %0" : "=r"(cr4));
@@ -54,11 +59,16 @@ static alignas(0x1000) uint64_t window_table[512];
 static uint64_t firmware_cr3;
 static bool window_ints;
 
+// CR3 may have marks that a virtual address cannot.
+static const uint64_t *top_level_table(uintptr_t cr3) {
+    return (const uint64_t *)(cr3 & PT_ADDR_MASK & (((uint64_t)1 << 47) - 1));
+}
+
 static void open_window(void) {
     window_ints = disable_interrupts();
     firmware_cr3 = read_cr("3");
 
-    memcpy(window_top_level, (const void *)(firmware_cr3 & PT_ADDR_MASK), 0x1000);
+    memcpy(window_top_level, top_level_table(firmware_cr3), 0x1000);
     window_top_level[511] = (uintptr_t)window_table | PTE_P | PTE_RW;
     window_table[0] = window_top_level[511];
 
@@ -85,8 +95,10 @@ static void close_window(void) {
 
 // Valid until the next call for the same level.
 static uint64_t *table_at(uint64_t entry, size_t lvl) {
-    // The processor would set A and D, and the comparison fail.
-    uint64_t mapping = (entry & PT_ADDR_MASK) | PTE_P | PTE_RW | PTE_A | PTE_D;
+    // The processor would set A and D, and the comparison fail. Page tables
+    // are always private memory (AMD APM 24593 rev. 3.46, 15.34.5).
+    uint64_t flags = PTE_P | PTE_RW | PTE_A | PTE_D | cc_private_bit();
+    uint64_t mapping = (entry & PT_ADDR_MASK) | flags;
     uintptr_t window = la57_enabled() ? ~(uintptr_t)0 << 48 : ~(uintptr_t)0 << 39;
     uintptr_t table = window + lvl * 0x1000;
 
@@ -95,6 +107,66 @@ static uint64_t *table_at(uint64_t entry, size_t lvl) {
         asm volatile ("invlpg (%[table])" :: [table] "r"(table) : "memory");
     }
     return (uint64_t *)table;
+}
+
+static uint64_t find_leaf(uintptr_t address, uint64_t *size) {
+    open_window();
+    const uint64_t *table = window_top_level;
+    uint64_t e;
+
+    for (size_t lvl = la57_enabled() ? 5 : 4; ; lvl--) {
+        *size = (uint64_t)1 << ((lvl - 1) * 9 + 12);
+        e = table[address / *size % 512];
+        if ((e & PTE_P) == 0 || lvl == 1 || (lvl <= 3 && (e & PTE_PS) != 0)) {
+            break;
+        }
+        table = table_at(e, lvl - 1);
+    }
+
+    close_window();
+    return e;
+}
+
+// The host may name the wrong C-bit, or hide SEV (AMD GHCB 56421 rev. 2.04,
+// 2.4.1), which the firmware's own mapping of Limine gives away.
+void efi_pt_check_marks(void) {
+    uint64_t private_bit = cc_private_bit();
+    uint64_t bit = private_bit | cc_shared_bit();
+    uint64_t memory_top = cc_memory_top();
+
+    // Taking out a bit that memory's addresses have would lead to another
+    // page. vTOM need not even be a single bit.
+    if (cc_guest() != CC_GUEST_NONE && (memory_top > bit || (bit & (bit - 1)) != 0)) {
+        panic(
+            false,
+            "efi_pt: Memory is marked by %X, which is no single bit above all its addresses",
+            bit
+        );
+    }
+
+    // An entry beyond all memory has a mark that the host does not name, so
+    // the next table cannot be read.
+    uintptr_t address = (uintptr_t)&efi_pt_check_marks;
+    const uint64_t *top_level = top_level_table(read_cr("3"));
+    uint64_t e = top_level[address >> (la57_enabled() ? 48 : 39) & 511];
+    uint64_t mark = e & PT_ADDR_MASK & ~(((uint64_t)1 << 47) - 1);
+    if (entry_address(e) < memory_top) {
+        uint64_t size;
+        e = find_leaf(address, &size);
+        mark = (e ^ address) & PT_ADDR_MASK & ~(size - 1);
+    }
+
+    if (mark != private_bit) {
+        panic(
+            false, "efi_pt: The firmware's page tables mark private memory by %X, not %X",
+            mark, private_bit
+        );
+    }
+}
+
+static bool marks_shared(uint64_t e) {
+    uint64_t marks = cc_private_bit() | cc_shared_bit();
+    return marks != 0 && (e & marks) == cc_shared_bit();
 }
 
 struct saved_entry {
@@ -158,6 +230,20 @@ static void cache_on(uint64_t old_cr0) {
     asm volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
     asm volatile ("wbinvd" ::: "memory");
     asm volatile ("mov %0, %%cr0" :: "r"(old_cr0) : "memory");
+}
+
+static void write_pat(uint64_t pat) {
+    // A TD cannot turn its caches off (Intel TDX Module Base Specification
+    // 348549-009, Table 11.6), nor has to, as no mapping uses the slot.
+    if (cc_guest() == CC_GUEST_TDX) {
+        wrmsr(IA32_PAT_MSR, pat);
+        return;
+    }
+
+    uint64_t old_cr0;
+    cache_off(&old_cr0);
+    wrmsr(IA32_PAT_MSR, pat);
+    cache_on(old_cr0);
 }
 
 static int pte_pat_index(uint64_t e, bool leaf4k) {
@@ -243,10 +329,7 @@ static bool ensure_wc_pat_slot(void) {
     pat = (pat & ~((uint64_t)0xff << (slot * 8)))
         | ((uint64_t)PAT_TYPE_WC << (slot * 8));
 
-    uint64_t old_cr0;
-    cache_off(&old_cr0);
-    wrmsr(IA32_PAT_MSR, pat);
-    cache_on(old_cr0);
+    write_pat(pat);
 
     wc_pat_index = slot;
     return true;
@@ -264,9 +347,9 @@ static uint64_t pte_set_pat(uint64_t e, int idx, bool leaf4k) {
 // Children inherit the parent mapping so memory sharing the leaf keeps its type.
 static void split_leaf(uint64_t *t, uint64_t e, int lvl) {
     uint64_t leaf_sz = (uint64_t)1 << ((lvl - 1) * 9 + 12);
-    uint64_t phys_base = e & PT_ADDR_MASK & ~(leaf_sz - 1);
+    uint64_t phys_base = entry_address(e) & ~(leaf_sz - 1);
     int idx = pte_pat_index(e, false);
-    uint64_t flags = e & (PTE_P | PTE_RW | PTE_US | PTE_NX);
+    uint64_t flags = e & (PTE_P | PTE_RW | PTE_US | PTE_NX | cc_private_bit() | cc_shared_bit());
 
     int child_lvl = lvl - 1;
     uint64_t child_sz = (uint64_t)1 << ((child_lvl - 1) * 9 + 12);
@@ -332,11 +415,12 @@ static void wc_walk(
         if (fully && lvl <= 3 && (lvl < 3 || gib_supported)) {
             uint64_t leaf;
             if (present && is_leaf) {
-                leaf = (*e & PT_ADDR_MASK & ~(step - 1))
+                leaf = (entry_address(*e) & ~(step - 1))
                      | (*e & (PTE_P | PTE_RW | PTE_US | PTE_NX));
             } else {
                 leaf = va | PTE_P | PTE_RW;
             }
+            leaf |= cc_framebuffer_bit(va);
             if (lvl >= 2) {
                 leaf |= PTE_PS;
             }
@@ -359,7 +443,7 @@ static void wc_walk(
         if (present) {
             split_leaf(child, *e, lvl);
         }
-        *e = (uint64_t)child | PTE_P | PTE_RW | PTE_US;
+        *e = (uintptr_t)child | PTE_P | PTE_RW | PTE_US | cc_private_bit();
         wc_walk(*e, lvl - 1, va, base, end, false);
     }
 }
@@ -430,10 +514,7 @@ void efi_pt_restore(void) {
     }
 
     if (pat_modified) {
-        uint64_t old_cr0;
-        cache_off(&old_cr0);
-        wrmsr(IA32_PAT_MSR, saved_pat);
-        cache_on(old_cr0);
+        write_pat(saved_pat);
     }
 
     if (ints) {
@@ -457,7 +538,7 @@ static size_t find_pat_index(uint8_t type) {
 
 // Maps [base, end) at its own address, with these flags, where nothing is
 // mapped. Without PTE_P among them, only adds the page tables for that. With
-// make_rwx, makes all of it writable and executable, too.
+// make_rwx, makes all of it but shared memory writable and executable, too.
 static void add_range(
     uint64_t base,
     uint64_t end,
@@ -491,12 +572,12 @@ static void add_range(
                     *e = pte_set_pat(leaf, pat_index, lvl == 1);
                 } else {
                     uint64_t *next = new_table(DEVICE_TABLES_COUNT);
-                    *e = (uintptr_t)next | PTE_P | PTE_RW | PTE_ADDED;
+                    *e = (uintptr_t)next | PTE_P | PTE_RW | PTE_ADDED | cc_private_bit();
                 }
             }
 
             bool is_leaf = lvl == 1 || (lvl <= 3 && (*e & PTE_PS) != 0);
-            if (make_rwx) {
+            if (make_rwx && !(is_leaf && marks_shared(*e))) {
                 *e = (*e | PTE_RW) & ~PTE_NX;
             }
             if (is_leaf) {
@@ -605,14 +686,14 @@ void efi_pt_map_all(void) {
         if (pat_index != PAT_ENTRIES) {
             // What the firmware holds and does not map, such as a guard page,
             // stays so while there are boot services.
-            uint64_t flags = held ? 0 : PTE_P | PTE_RW;
+            uint64_t flags = held ? 0 : cc_private_bit() | PTE_P | PTE_RW;
             add_range(base, top, flags, pat_index, efi_boot_services_exited);
         }
         base = top;
     }
     // Unlike other devices, this one is used by all processors, so it is
-    // mapped before others start.
-    if (efi_boot_services_exited) {
+    // mapped before others start. A guest's is mapped when it is used.
+    if (efi_boot_services_exited && cc_guest() == CC_GUEST_NONE) {
         uint64_t lapic = rdmsr(0x1b) & PT_ADDR_MASK;
         add_range(lapic, lapic + 0x1000, PTE_P | PTE_RW, PAT_INDEX_UC, false);
     }
@@ -634,7 +715,7 @@ static bool remove_added(uint64_t *e, size_t lvl) {
 
     if (lvl == 1 || (lvl <= 3 && (*e & PTE_PS) != 0)) {
         uint64_t size = (uint64_t)1 << ((lvl - 1) * 9 + 12);
-        uintptr_t base = ALIGN_DOWN(*e & PT_ADDR_MASK, size);
+        uintptr_t base = ALIGN_DOWN(entry_address(*e), size);
         if (!pmm_is_free(base, base + size)) {
             return true;
         }
@@ -647,7 +728,7 @@ static bool remove_added(uint64_t *e, size_t lvl) {
         in_use = remove_added(&table_at(*e, lvl - 1)[i], lvl - 1) || in_use;
     }
     if (in_use && (*e & PTE_ADDED) != 0) {
-        uint64_t table = *e & PT_ADDR_MASK;
+        uintptr_t table = entry_address(*e);
         memmap_alloc_range_in(
             untouched_memmap, &untouched_memmap_entries, table, 0x1000, MEMMAP_EFI_RECLAIMABLE,
             MEMMAP_USABLE, true, false, false
