@@ -107,9 +107,9 @@ def build_relocator_unprotected(t):
     obj = os.path.join(builddir, 'picoefi', 'src', arch, 'reloc.o')
     with open(obj, 'rb') as f:
         symbols = ElfFile(f.read()).symbols()
-    t.require('picoefi_relocate' in symbols, f'the relocator found: {sorted(symbols)}')
+    t.require('picoefi_relocate' in symbols, f'no picoefi_relocate in the relocator: {sorted(symbols)}')
     t.expect_eq([name for name in symbols if name.startswith('__stack_chk')], [],
-                'what the relocator uses of the stack protector')
+                'stack protector symbols in the relocator')
 
 
 @check(tags=['build'])
