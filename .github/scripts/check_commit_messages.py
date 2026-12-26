@@ -50,7 +50,7 @@ URL_HOST = re.compile(r'(?i)\bhttps?://([a-z0-9.-]+)')
 # where their sessions are.
 AI_DOMAINS = ('aider.chat', 'anthropic.com', 'chatgpt.com', 'claude.ai', 'claude.com',
               'cursor.com', 'gemini.google.com', 'openai.com', 'opencode.ai')
-# The addresses of those that share their domain with people.
+# These domains also have addresses of people, so match the whole address.
 AI_ADDRESSES = {
     'agent@warp.dev', 'amp@ampcode.com', 'crush@charm.land', 'openhands@all-hands.dev',
     'qwen-coder@alibabacloud.com', 'roomote@roocode.com', 'vibe@mistral.ai'
@@ -65,8 +65,7 @@ CLAUDE = re.compile(r'(?i)claude(?: (?:code|fable|haiku|opus|sonnet)\b.*)?')
 AI_KEY_WORDS = {
     'ai', 'antigravity', 'chatgpt', 'claude', 'codex', 'copilot', 'gemini', 'llm', 'windsurf'
 }
-# Ordinary words, which a line of the body may begin with too, so that they
-# tell something in a trailer only.
+# A line of the body may begin with these, so they only count in a trailer.
 ORDINARY_KEY_WORDS = {'agent', 'cursor', 'session'}
 AGENT_MODEL = re.compile(r'(?i)(antigravity|chatgpt|claude|codex|copilot|cursor|gemini|windsurf)'
                          r'[\w .-]*:\S')

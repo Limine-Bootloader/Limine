@@ -18,7 +18,6 @@ jobs:
     container: archlinux:latest
     env:
       GCC_VERSION: 16.2.0
-      # What b2sum gives for the toolchains of that version.
       GCC_B2SUM_x86_64: 32d9a249b32456a2051e75206d393ebf94b14febca6be5eb80c3e7cbaae2ff5b29cd98fab175a31f85cb6055c5680f61fd802400bc3a557b0d6737e618611580
       GCC_B2SUM_aarch64: 96c5c213e1173e727e1661112616cc21ed47f6153cc66cc3075847e9951373087a26c5a02d84164e1dd55d6ced5f3bdc8cb583fc726a28af2b0b92ed3f0c933c
       GCC_B2SUM_riscv64: f96599e76bc84b33a825df94a6ca69bc19939c1b7d6d27e8683b793f8b4bdfcdba8f206bd077f58da32c3a4994b44dbbb2046cc9b54d8ac11372fc673c793b3a
