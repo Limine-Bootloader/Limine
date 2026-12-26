@@ -18,7 +18,8 @@
 
 void tpm_init(void);
 
-// True if a TCG2 protocol with a TPM present is available.
+// True if a TCG2 protocol with a TPM present, or else a CC measurement
+// protocol, is available.
 bool tpm_present(void);
 
 void tpm_measure(uint32_t pcr, uint32_t event_type,
@@ -32,10 +33,11 @@ void tpm_measure(uint32_t pcr, uint32_t event_type,
 void tpm_measure_path(uint32_t pcr, uint32_t event_type,
                       const char *desc_prefix, const char *path);
 
-// Capture the firmware TCG2 event log into bootloader-reclaimable memory
-// and expose the raw event stream. `format` receives the TCG event log
-// format identifier (1 = TCG 1.2, 2 = TCG 2.0 crypto-agile). Returns false
-// if no TPM is present or capture failed.
+// Capture the event log of the TPM or CC platform into bootloader-reclaimable
+// memory and expose the raw event stream. A CC platform's events hold the
+// indices of its measurement registers rather than PCRs. `format` receives the
+// TCG event log format identifier (1 = TCG 1.2, 2 = TCG 2.0 crypto-agile).
+// Returns false if there is neither or capture failed.
 bool tpm_get_event_log(uint32_t *format, void **address, size_t *size);
 
 // Append to the captured crypto-agile log the events the final events table
@@ -53,8 +55,8 @@ void tpm_release_event_log(void);
 // that is unknown, or if no log has been captured.
 size_t tpm_get_final_events_preboot_size(void);
 
-// Locate the firmware's final-events table (EFI_TCG2_FINAL_EVENTS_TABLE_GUID).
-// Returns NULL if no TPM is present or the table isn't.
+// Locate the final events table of the protocol measured through, both kinds
+// having the same layout. Returns NULL if there is no such protocol or table.
 void *tpm_get_final_events_table(void);
 
 #endif

@@ -59,10 +59,11 @@ those of the firmware itself.
 Measured boot is opt-in. Limine performs measurements only when the
 `measured_boot` config option is set to `yes` (also forced on under UEFI
 Secure Boot) **and** the firmware exposes `EFI_TCG2_PROTOCOL` with a TPM
-present. With either condition unmet, no PCR is extended by the bootloader;
-firmware's pre-boot event log is still captured and relayed if a TPM is
-present, since it carries useful PCR 0-7 information regardless of what Limine
-does.
+present, or, on confidential computing platforms without one,
+`EFI_CC_MEASUREMENT_PROTOCOL`. With either condition unmet, no PCR is extended
+by the bootloader; firmware's pre-boot event log is still captured and relayed
+if a TPM or the CC protocol is present, since it carries useful PCR 0-7
+information regardless of what Limine does.
 
 When measured boot is active, Limine extends the platform PCRs with the
 artifacts it loads, following the GRUB convention from the
@@ -90,6 +91,11 @@ measured: `cmdline: <cmdline>` for command lines, `path: <kernel_path>` for
 the kernel image, `module_path: <module_path>` for modules and initrds,
 `dtb_path: <dtb_path>` for a DTB loaded from a file, `efi_dtb` for the
 firmware-provided DTB, and `limine_cfg` for the configuration.
+
+With `EFI_CC_MEASUREMENT_PROTOCOL`, the event log holds the index of the
+measurement register that `MapPcrToMrIndex` gives for a PCR in place of the
+PCR's (e.g. on Intel TDX, 3, for RTMR[2], for both PCR 8 and PCR 9). The rest
+of this section applies unchanged.
 
 The captured TCG event log is published to the operating system via the
 `LINUX_EFI_TPM_EVENT_LOG` configuration table (for the Linux protocol), or
