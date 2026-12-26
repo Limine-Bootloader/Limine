@@ -150,8 +150,8 @@ Miscellaneous:
   "Loading kernel" and "Loading module") when booting any entry. The menu and
   any error or panic messages remain unaffected. Defaults to `no`.
 * `measured_boot` - If set to `yes`, measure the boot when the firmware
-  exposes a TPM through TCG2. UEFI Secure Boot enables measurements even
-  when this option is absent or set to `no`. See
+  exposes a TPM through TCG2, or a CC measurement protocol. UEFI Secure Boot
+  enables measurements even when this option is absent or set to `no`. See
   [Measured Boot](USAGE.md#measured-boot).
 * `firmware_logo` - If set to `yes`, restore the OEM firmware boot logo upon
   handoff to the OS, instead of leaving a blank screen, by clearing the

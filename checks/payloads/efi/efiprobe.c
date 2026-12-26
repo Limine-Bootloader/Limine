@@ -1120,6 +1120,211 @@ static void install_faketcg2(void) {
     out("K faketcg2=%x\n", (uint64_t)bs->install_protocol_interface(&h, &g, EFI_NATIVE_INTERFACE, &faketcg2));
 }
 
+// A CC measurement protocol over no hardware, reporting each call, that maps
+// PCRs to MRs as Intel TDX does. Flags: 1 has MapPcrToMrIndex() fail, 2
+// HashLogExtendEvent(), 4 GetEventLog(); 8 has HashLogExtendEvent() report the
+// event log full; 10 no SHA-2, 20 no TCG 2.0 log, 100 failed query, 200 keeps
+// an event log, 800 old protocol.
+static uint32_t fakecc_flags;
+
+#define FAKECC_KEEPS_LOG 0x200
+
+// For the log, and for the final events table
+#define FAKECC_LOG_PAGES ((size_t)4)
+
+// A record of the log, up to the event's data (TCG EFI Protocol Specification
+// Level 00 Revision 00.13, section 5.2). The digest stays 0.
+struct fakecc_record {
+    uint32_t mr_index;
+    uint32_t event_type;
+    uint32_t digest_count;
+    uint16_t algorithm;
+    uint8_t digest[48];
+    uint32_t event_size;
+} __attribute__((packed));
+
+static uint8_t *fakecc_log, *fakecc_log_last, *fakecc_log_end;
+// It has every event but the log's header, as where the log was asked for
+// early on (UEFI 2.11 section 38.3).
+static struct efi_cc_final_events_table *fakecc_final;
+static uint8_t *fakecc_final_end;
+static efi_exit_boot_services fakecc_real_exit_boot_services;
+
+static uint8_t *fakecc_write_record(
+    uint8_t *to,
+    uint32_t mr_index,
+    uint32_t event_type,
+    const void *data,
+    size_t size
+) {
+    struct fakecc_record record = {
+        .mr_index = mr_index, .event_type = event_type, .digest_count = 1, .algorithm = 0x000c,
+        .event_size = size
+    };
+    memcpy(to, &record, sizeof(struct fakecc_record));
+    memcpy(to + sizeof(struct fakecc_record), data, size);
+    return to + sizeof(struct fakecc_record) + size;
+}
+
+// Firmware ends boot services with an event that is too late for the log.
+EFI_API static efi_status fakecc_exit_boot_services(efi_handle image, size_t key) {
+    static const char action[] = "boot services are left";
+    efi_status status = fakecc_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        fakecc_final_end = fakecc_write_record(
+            fakecc_final_end, 2, 0x80000007, action, sizeof(action) - 1
+        );
+        fakecc_final->number_of_events++;
+    }
+    return status;
+}
+
+static bool fakecc_start_log(void) {
+    // This EV_NO_ACTION gives the digest's size (TCG EFI Protocol
+    // Specification Level 00 Revision 00.13, section 5.3).
+    static const uint8_t header[65] = {
+        [4] = 3, [28] = 33, [32] = 'S', 'p', 'e', 'c', ' ', 'I', 'D', ' ', 'E', 'v', 'e', 'n', 't',
+        '0', '3', [53] = 2, [55] = 2, [56] = 1, [60] = 0x0c, [62] = 48
+    };
+    struct efi_guid guid = EFI_CC_FINAL_EVENTS_TABLE_GUID;
+    efi_physical_address memory = UINT32_MAX;
+    efi_status status = bs->allocate_pages(
+        EFI_ALLOCATE_MAX_ADDRESS, EFI_ACPI_MEMORY_NVS, 2 * FAKECC_LOG_PAGES, &memory
+    );
+    if (status != EFI_SUCCESS) {
+        return false;
+    }
+    memset((void *)(uintptr_t)memory, 0, 2 * FAKECC_LOG_PAGES * 4096);
+    fakecc_log = fakecc_log_last = (uint8_t *)(uintptr_t)memory;
+    memcpy(fakecc_log, header, sizeof(header));
+    fakecc_log_end = fakecc_log + sizeof(header);
+    fakecc_final = (void *)(fakecc_log + FAKECC_LOG_PAGES * 4096);
+    fakecc_final->version = 1;
+    fakecc_final_end = (uint8_t *)(fakecc_final + 1);
+
+    fakecc_real_exit_boot_services = bs->exit_boot_services;
+    bs->exit_boot_services = fakecc_exit_boot_services;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+    return bs->install_configuration_table(&guid, fakecc_final) == EFI_SUCCESS;
+}
+
+EFI_API static efi_status fakecc_capability(
+    struct efi_cc_measurement_protocol *this,
+    struct efi_cc_boot_service_capability *cap
+) {
+    (void)this;
+    if ((fakecc_flags & 0x100) != 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    cap->structure_version = (struct efi_cc_version){ 1, 0 };
+    cap->protocol_version = (struct efi_cc_version){ (fakecc_flags & 0x800) == 0, 0 };
+    cap->hash_algorithm_bitmap = (fakecc_flags & 0x10) == 0 ? EFI_CC_BOOT_HASH_ALG_SHA384 : 0;
+    cap->supported_event_logs = (fakecc_flags & 0x20) == 0 ? EFI_CC_EVENT_LOG_FORMAT_TCG_2 : 0;
+    cap->cc_type = (struct efi_cc_type){ EFI_CC_TYPE_INTEL_TDX, 0 };
+    return EFI_SUCCESS;
+}
+
+EFI_API static efi_status fakecc_event_log(
+    struct efi_cc_measurement_protocol *this,
+    efi_cc_event_log_format format,
+    efi_physical_address *location,
+    efi_physical_address *last,
+    bool *truncated
+) {
+    (void)this;
+    out("K cc.event_log=%x\n", (uint64_t)format);
+    if ((fakecc_flags & 4) != 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    *location = (uintptr_t)fakecc_log;
+    *last = (uintptr_t)fakecc_log_last;
+    *truncated = false;
+    return EFI_SUCCESS;
+}
+
+EFI_API static efi_status fakecc_extend(
+    struct efi_cc_measurement_protocol *this,
+    uint64_t flags,
+    efi_physical_address data,
+    uint64_t len,
+    struct efi_cc_event *event
+) {
+    (void)this;
+    uint64_t hash = fnv1a((const uint8_t *)(uintptr_t)data, len);
+    out(
+        "K cc.extend=%u %x %x %x %u %e\n",
+        (uint64_t)event->header.mr_index, (uint64_t)event->header.event_type, flags, hash, len,
+        (const char *)event->event
+    );
+    if ((fakecc_flags & 2) != 0) {
+        return EFI_DEVICE_ERROR;
+    }
+    if (fakecc_log == NULL) {
+        return (fakecc_flags & 8) != 0 ? EFI_VOLUME_FULL : EFI_SUCCESS;
+    }
+
+    uint32_t mr_index = event->header.mr_index;
+    uint32_t event_type = event->header.event_type;
+    size_t size = event->size - offsetof(struct efi_cc_event, event);
+    // The last page is left for the records' headers.
+    uint8_t *final_top = (uint8_t *)fakecc_final + (FAKECC_LOG_PAGES - 1) * 4096;
+    if (size > (size_t)(final_top - fakecc_final_end)) {
+        return EFI_VOLUME_FULL;
+    }
+    fakecc_log_last = fakecc_log_end;
+    fakecc_log_end = fakecc_write_record(fakecc_log_end, mr_index, event_type, event->event, size);
+    fakecc_final_end = fakecc_write_record(
+        fakecc_final_end, mr_index, event_type, event->event, size
+    );
+    fakecc_final->number_of_events++;
+    return EFI_SUCCESS;
+}
+
+EFI_API static efi_status fakecc_map(
+    struct efi_cc_measurement_protocol *this,
+    efi_tcg_pcrindex pcr,
+    efi_cc_mr_index *mr
+) {
+    (void)this;
+    out("K cc.map=%u\n", (uint64_t)pcr);
+    if ((fakecc_flags & 1) != 0 || pcr > 15) {
+        return EFI_INVALID_PARAMETER;
+    }
+    if (pcr == 0) {
+        *mr = 0;
+    } else if (pcr == 1 || pcr == 7) {
+        *mr = 1;
+    } else {
+        *mr = pcr <= 6 ? 2 : 3;
+    }
+    return EFI_SUCCESS;
+}
+
+static struct efi_cc_measurement_protocol fakecc = {
+    fakecc_capability, fakecc_event_log, fakecc_extend, fakecc_map
+};
+static bool fakecc_pending;
+
+// Installed by chain, as the TCG2 protocol is.
+static void cmd_fakecc(char *arg) {
+    fakecc_flags = (uint32_t)parse_hex(arg, NULL);
+    fakecc_pending = true;
+}
+
+static void install_fakecc(void) {
+    if ((fakecc_flags & FAKECC_KEEPS_LOG) != 0 && !fakecc_start_log()) {
+        out("K error=no event log\n");
+        return;
+    }
+    struct efi_guid g = EFI_CC_MEASUREMENT_PROTOCOL_GUID;
+    efi_handle h = NULL;
+    efi_status s = bs->install_protocol_interface(&h, &g, EFI_NATIVE_INTERFACE, &fakecc);
+    out("K fakecc=%x\n", (uint64_t)s);
+}
+
 static bool nolow = false;
 static struct { efi_physical_address base; size_t pages; } low_held[256];
 static size_t low_held_count = 0;
@@ -1501,6 +1706,9 @@ static void cmd_chain(char *arg) {
     }
     if (faketcg2_pending) {
         install_faketcg2();
+    }
+    if (fakecc_pending) {
+        install_fakecc();
     }
 #if defined(__x86_64__)
     if (unmaps_free) {
@@ -3813,6 +4021,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_lateacpi();
         } else if (sprefix(tok, "faketcg2:")) {
             cmd_faketcg2(tok + 9);
+        } else if (sprefix(tok, "fakecc:")) {
+            cmd_fakecc(tok + 7);
         } else if (sprefix(tok, "fakedisk:")) {
             cmd_fakedisk(tok + 9);
 #if defined(__aarch64__)

@@ -195,6 +195,108 @@ def tcg2_boot(t, flags, config, files):
     return probe_then_limine(t, f'name:tcg2 faketcg2:{flags:x}', config, files)
 
 
+CC_CALL = re.compile(r'K cc\.(map|extend)=([^\r\n]*)')
+
+
+def cc_extends(text):
+    """(PCR, MR, type, fnv1a, length, description) of each extend the probe's
+    CC protocol saw, the PCR the one Limine mapped just before it."""
+    out, pcr = [], None
+    for call, value in CC_CALL.findall(text):
+        if call == 'map':
+            pcr = int(value)
+        else:
+            mr, kind, _, digest, length, desc = value.split(' ', 5)
+            out.append((pcr, int(mr), int(kind, 16), int(digest, 16), int(length), unescape(desc)))
+    return out
+
+
+def cc_boot(t, flags, config, files, commands=''):
+    from cases.chainload import probe_then_limine
+    return probe_then_limine(t, f'name:cc {commands}fakecc:{flags:x}', config, files)
+
+
+@check(ports=UEFI_PORTS, tags=['tpm', 'hostile'])
+def tpm_cc_measurements(t):
+    """With no TPM but a CC measurement protocol, the same events go to the MR
+    each PCR maps to (USAGE.md) [spec]. An MR that cannot be had, or an extend
+    that fails, stops the boot to ask whether to go on unmeasured, any key but
+    Y panicking [intent]."""
+    kernel = read(kernel_file(t, 'full'))
+    mod = b'measured module\n'
+    kpath, mpath = 'boot():/boot/kernel.elf', 'boot():/boot/m.bin'
+    config = 'timeout: 0\nserial: yes\nmeasured_boot: yes\n' + entry(
+        'Test', path=kpath, cmdline='cc cmdline', modules=[(mpath, 'mod')])
+    files = {'/boot/kernel.elf': kernel, '/boot/m.bin': mod}
+    m = cc_boot(t, 0, config, files)
+    r = t.kernel_report(m)
+    # Firmware measures into the PCRs below 8 for itself.
+    evs = [e for e in cc_extends(m.stream(t.kernel_channel).text()) if e[0] >= 8]
+    want = [(8, b'cc cmdline', 'cmdline: cc cmdline'), (8, kpath.encode(), f'path: {kpath}'),
+            (8, mpath.encode(), f'module_path: {mpath}'), (9, config.encode(), 'limine_cfg'),
+            (9, kernel, f'path: {kpath}'), (9, mod, f'module_path: {mpath}')]
+    t.expect_eq(sorted(evs, key=lambda e: e[0]),
+                [(pcr, 3, EV_IPL, int(fnv1a(data), 16), len(data), desc) for pcr, data, desc in want],
+                '[spec] PCR 8 and 9 events, in RTMR[2], the MR they map to')
+    t.check(not r.flag('tpm_event_log.response'), 'no event log from a protocol that gives none')
+    m.stop()
+    config = 'timeout: 0\nserial: yes\nmeasured_boot: yes\n' + entry('Test', path=kpath, cmdline='x')
+    for flags, call in ((1, 'MapPcrToMrIndex'), (2, 'HashLogExtendEvent')):
+        warning = f'WARNING: tpm: {call} for PCR 8 failed'
+        m = cc_boot(t, flags, config, files)
+        shown = answer_prompts(t, m, 'y', lambda: 'E DONE' in m.stream(t.kernel_channel).text(), 4)
+        t.expect_eq(shown, 4, f'flags {flags}: a prompt for each of the four measurements')
+        t.check(warning in ESCAPES.sub('', m.stream('serial').text()), f'flags {flags}: {warning!r}')
+        m.stop()
+    m = cc_boot(t, 1, config, files)
+    answer_prompts(t, m, 'n', lambda: UNMEASURED_PROMPT in ESCAPES.sub('', m.stream('serial').text()), 1)
+    m.press('n')
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'tpm: refusing to boot with an unmeasured component', 'any other key panics')
+
+
+@check(ports=UEFI_PORTS, tags=['tpm', 'linux'])
+def tpm_cc_event_log(t):
+    """A kernel gets the event log of a CC measurement protocol, with what
+    Limine measured in it, by the index of the MR. The Limine protocol also
+    gives it the event that boot services end with, which only the final events
+    table has, and Linux is told how much of the log that table repeats (UEFI
+    2.11 section 38.3), here all but its header."""
+    from cases.linux import bzimage, stub, stub_report, x86_report
+    path = 'boot():/kernel'
+    config = 'timeout: 0\nmeasured_boot: yes\n' + entry('Test', path=path, cmdline='logged')
+    m = cc_boot(t, 0x200, config, {'/kernel': HostFile(kernel_file(t, 'full'))})
+    r = t.kernel_report(m)
+    t.require(r.flag('tpm_event_log.response'), '[spec] an event log passed on')
+    evs = events(r)
+    # Firmware measures into the MRs of the PCRs below 8 for itself.
+    t.expect_eq([(mr, data) for mr, kind, _, data in evs if kind == EV_IPL],
+                [(3, 'limine_cfg'), (3, 'cmdline: logged'), (3, f'path: {path}'), (3, f'path: {path}')],
+                "[spec] Limine's events, by the MR that PCR 8 and 9 map to")
+    t.expect_eq(evs[-1:], [(2, 0x80000007, '-', 'boot services are left')], '[spec] the last event')
+    m.stop()
+    config = 'timeout: 0\nmeasured_boot: yes\n' + entry('Linux', protocol='linux', path=path, cmdline='logged')
+    m = cc_boot(t, 0x200, config, {'/kernel': bzimage(t) if t.port.is_x86 else stub(t)})
+    r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+    t.require('tpm_log.size' in r, '[spec] the TPM event log table installed')
+    size, preboot = int(r['tpm_log.size'], 16), int(r['tpm_log.final_events_preboot_size'], 16)
+    t.expect_eq((unescape(r['tpm_log.first_event']), size - preboot), ('Spec ID Event03', 65),
+                '[spec] the header, and the size of what the final events table does not repeat')
+
+
+@check(ports=UEFI_PORTS, tags=['tpm'])
+def tpm_cc_yields_to_tcg2(t):
+    """Where firmware offers both a TPM and a CC measurement protocol, which
+    UEFI 2.11 section 38 has it not do, only the TPM is extended [intent]."""
+    config = 'timeout: 0\nmeasured_boot: yes\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='both')
+    files = {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}
+    m = cc_boot(t, 0, config, files, commands='faketcg2:0 ')
+    t.kernel_report(m)
+    text = m.stream(t.kernel_channel).text()
+    t.expect_eq(sorted(e[0] for e in tcg2_extends(text) if e[0] >= 8), [8, 8, 9, 9], 'the TPM extended')
+    t.expect_eq([e for e in cc_extends(text) if e[0] >= 8], [], 'no MR extended')
+
+
 @check(ports=UEFI_PORTS, tags=['tpm', 'hostile'])
 def tpm_extend_failed(t):
     """An extend that fails, here one of a TCG2 protocol the EFI probe
@@ -218,52 +320,55 @@ def tpm_extend_failed(t):
 
 @check(ports=UEFI_PORTS, tags=['tpm', 'hostile'])
 def tpm_event_log_full(t):
-    """EFI_VOLUME_FULL from HashLogExtendEvent() says the extend took place
-    and only its event went unlogged (TCG EFI Protocol Specification Level 00
-    Revision 00.13, Table 12) [spec]. Under a TCG2 protocol the EFI probe
-    installs, the boot goes on unasked, with one warning however many extends
-    report it [user]."""
+    """EFI_VOLUME_FULL from HashLogExtendEvent() says the extend took place and
+    only its event went unlogged (TCG EFI Protocol Specification Level 00
+    Revision 00.13, Table 12; UEFI 2.11 section 38.2.4) [spec]. Under a TCG2
+    protocol and a CC one the EFI probe installs, the boot goes on unasked,
+    with one warning however many extends report it [user]."""
     kernel = read(kernel_file(t, 'full'))
     mod = b'measured module\n'
     kpath, mpath = 'boot():/boot/kernel.elf', 'boot():/boot/m.bin'
     config = 'timeout: 0\nserial: yes\nmeasured_boot: yes\n' + entry('Test', path=kpath, cmdline='full log',
                                                                       modules=[(mpath, 'mod')])
     files = {'/boot/kernel.elf': kernel, '/boot/m.bin': mod}
-    m = tcg2_boot(t, 8, config, files)
-    t.kernel_report(m)
-    pcrs = sorted(e[0] for e in tcg2_extends(m.stream(t.kernel_channel).text()) if e[0] >= 8)
-    t.expect_eq(pcrs, [8, 8, 8, 9, 9, 9], 'all six measurements extended')
-    serial = ESCAPES.sub('', m.stream('serial').text())
-    t.expect_eq(serial.count(LOG_FULL_WARNING), 1, 'one warning')
-    t.check(UNMEASURED_PROMPT not in serial, 'no prompt to go on unmeasured')
-    m.stop()
+    for name, boot, extends in (('TCG2', tcg2_boot, tcg2_extends), ('CC', cc_boot, cc_extends)):
+        m = boot(t, 8, config, files)
+        t.kernel_report(m)
+        pcrs = sorted(e[0] for e in extends(m.stream(t.kernel_channel).text()) if e[0] >= 8)
+        t.expect_eq(pcrs, [8, 8, 8, 9, 9, 9], f'{name}: all six measurements extended')
+        serial = ESCAPES.sub('', m.stream('serial').text())
+        t.expect_eq(serial.count(LOG_FULL_WARNING), 1, f'{name}: one warning')
+        t.check(UNMEASURED_PROMPT not in serial, f'{name}: no prompt to go on unmeasured')
+        m.stop()
 
 
 @check(ports=UEFI_PORTS, tags=['tpm', 'linux'])
 def tpm_linux_measurements(t):
     """A Linux kernel is measured as USAGE.md has it: command line and paths
-    into PCR 8, the config, the kernel image as read from disk and the
-    initrd into PCR 9 [spec]. With GetEventLog() failing, here that of a
-    TCG2 protocol the EFI probe installs, there is no log to pass on, and no
+    into PCR 8, the config, the kernel image as read from disk and the initrd
+    into PCR 9 [spec]. With GetEventLog() failing, here that of a TCG2 protocol
+    and of a CC one the EFI probe installs, there is no log to pass on, and no
     TPM event log table [intent]."""
     from cases.linux import bzimage, stub, stub_report, x86_report
     image = bzimage(t) if t.port.is_x86 else stub(t)
     path, kernel = ('/bzImage' if t.port.is_x86 else '/Image'), read(image.path)
     initrd, second = b'measured initrd\n' * 9, b'the second module'
     config = 'timeout: 0\nmeasured_boot: yes\n' + entry('Linux', protocol='linux', path=f'boot():{path}',
-                                                         cmdline='tcg2 linux',
+                                                         cmdline='measured linux',
                                                          modules=[('boot():/initrd', None), ('boot():/second', None)])
-    m = tcg2_boot(t, 4, config, {path: kernel, '/initrd': initrd, '/second': second})
-    r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
-    text = m.stream(t.kernel_channel).text()
-    evs = [e for e in tcg2_extends(text) if e[0] >= 8]
-    want = [(8, b'tcg2 linux', 'cmdline: tcg2 linux'), (8, f'boot():{path}'.encode(), f'path: boot():{path}'),
+    want = [(8, b'measured linux', 'cmdline: measured linux'), (8, f'boot():{path}'.encode(), f'path: boot():{path}'),
             (8, b'boot():/initrd', 'module_path: boot():/initrd'),
             (8, b'boot():/second', 'module_path: boot():/second'), (9, config.encode(), 'limine_cfg'),
             (9, kernel, f'path: boot():{path}'), (9, initrd, 'module_path: boot():/initrd'),
             (9, second, 'module_path: boot():/second')]
-    t.expect_eq(sorted(evs, key=lambda e: e[0]),
-                [(pcr, EV_IPL, int(fnv1a(data), 16), len(data), desc) for pcr, data, desc in want],
-                '[spec] PCR 8 and 9 events')
-    t.check('K tcg2.event_log=2' in text, 'the TCG 2 log asked for')
-    t.check('tpm_log.size' not in r, 'no TPM event log table')
+    for name, boot, extends in (('tcg2', tcg2_boot, tcg2_extends), ('cc', cc_boot, cc_extends)):
+        m = boot(t, 4, config, {path: kernel, '/initrd': initrd, '/second': second})
+        r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+        text = m.stream(t.kernel_channel).text()
+        evs = [(e[0], *e[-4:]) for e in extends(text) if e[0] >= 8]
+        t.expect_eq(sorted(evs, key=lambda e: e[0]),
+                    [(pcr, EV_IPL, int(fnv1a(data), 16), len(data), desc) for pcr, data, desc in want],
+                    f'[spec] {name}: PCR 8 and 9 events')
+        t.check(f'K {name}.event_log=2' in text, f'{name}: the TCG 2 log asked for')
+        t.check('tpm_log.size' not in r, f'{name}: no TPM event log table')
+        m.stop()

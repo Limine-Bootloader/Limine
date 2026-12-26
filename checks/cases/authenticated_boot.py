@@ -8,8 +8,8 @@ from harness import authenticode, efivars, secureboot
 from cases._common import entry, kernel_file, read, screen_text, wait_panic
 from cases.chainload import EFI_ARCH, check_chainload_return, probe, probe_report
 from cases.secureboot import b2, limine_efi
-from cases.tpm import (ESCAPES, EV_IPL, LOG_FULL_WARNING, UNMEASURED_PROMPT, by_pcr, events,
-                       sha256, tcg2_extends, tpm_firmware)
+from cases.tpm import (ESCAPES, EV_IPL, LOG_FULL_WARNING, UNMEASURED_PROMPT, by_pcr, cc_extends,
+                       events, sha256, tcg2_extends, tpm_firmware)
 
 
 TAGS = ['authenticated-boot', 'secureboot', 'tpm']
@@ -474,6 +474,39 @@ def authenticated_measurement_errors(t):
         m = authenticated_boot(t, efi_config(), tpm=False, commands=f'faketcg2:{flags:x}')
         message, screen = wait_panic(t, m)
         t.check(message.startswith(expected), f'faketcg2:{flags:x}: {message}')
+        t.check(UNMEASURED_PROMPT not in screen_text(screen), 'no prompt to continue')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_cc_capabilities(t):
+    config = 'measured_boot: no\nquiet: yes\n' + efi_config('name:cc info')
+    child = signed_probe(t)
+    for flags, reason in ((0, None), (0x10, 'No SHA-2 measurement registers reported'),
+                          (0x20, 'No TCG 2.0 event log'),
+                          (0x800, 'Old CC measurement protocol version')):
+        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False,
+                               commands=f'fakecc:{flags:x}')
+        m.wait_for(t.kernel_channel, 'K name=cc', 120)
+        serial = ESCAPES.sub('', m.stream('serial').text())
+        t.expect_eq(serial.count('WARNING: tpm:'), 1 if reason else 0, f'fakecc:{flags:x}')
+        if reason:
+            t.check(f'WARNING: tpm: {reason}. Continuing measurements.' in serial, reason)
+        t.check(UNMEASURED_PROMPT not in serial, 'no prompt')
+        evs = cc_extends(m.stream(t.kernel_channel).text())
+        t.expect_eq([(p, mr, h, n) for p, mr, k, h, n, _ in evs if k == EV_IPL],
+                    [(9, 3, int(fnv1a(config.encode()), 16), len(config))], f'extended despite {flags:x}')
+        m.stop()
+
+
+@check(ports=UEFI_PORTS, tags=TAGS)
+def authenticated_cc_errors(t):
+    for flags, expected in ((0x100, 'tpm: Failed to query CC measurement capabilities'),
+                            (1, 'tpm: authenticated boot measurement failed'),
+                            (2, 'tpm: authenticated boot measurement failed')):
+        m = authenticated_boot(t, efi_config(), tpm=False, commands=f'fakecc:{flags:x}')
+        message, screen = wait_panic(t, m)
+        t.check(message.startswith(expected), f'fakecc:{flags:x}: {message}')
         t.check(UNMEASURED_PROMPT not in screen_text(screen), 'no prompt to continue')
         m.stop()
 

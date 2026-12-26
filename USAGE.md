@@ -66,10 +66,11 @@ compressed EFI image also requires a hash on the compressed file. The
 ## Measured Boot
 
 Limine measures when UEFI Secure Boot is active or `measured_boot: yes` is
-set, provided the firmware exposes a TPM through TCG2. With Secure Boot
-active, a missing TPM produces a warning. An old TCG2 interface, missing bank
-information, no reported active SHA-2 bank, or no TCG 2.0 log also produces a
-warning, and Limine continues measuring if a TPM is present. A failed
+set, provided the firmware exposes a TPM through TCG2, or, on confidential
+computing platforms without one, `EFI_CC_MEASUREMENT_PROTOCOL`. With Secure
+Boot active, the lack of both produces a warning. An old interface, missing
+bank information, no reported active SHA-2 bank, or no TCG 2.0 log also
+produces a warning, and Limine continues measuring if it can. A failed
 measurement halts the boot under Secure Boot. If the event log fills up, the
 PCR still changes. Limine warns once and does not repeat the measurement.
 
@@ -104,6 +105,11 @@ measured: `cmdline: <cmdline>` for command lines, `path: <kernel_path>` for
 the kernel image, `module_path: <module_path>` for modules and initrds,
 `dtb_path: <dtb_path>` for a DTB loaded from a file, `efi_dtb` for the
 firmware-provided DTB, and `limine_cfg` for the configuration.
+
+With `EFI_CC_MEASUREMENT_PROTOCOL`, the event log holds the index of the
+measurement register that `MapPcrToMrIndex` gives for a PCR in place of the
+PCR's (e.g. on Intel TDX, 3, for RTMR[2], for both PCR 8 and PCR 9). The rest
+of this section applies unchanged.
 
 The captured TCG event log is published to the operating system via the
 `LINUX_EFI_TPM_EVENT_LOG` configuration table (for the Linux protocol), or

@@ -26,7 +26,8 @@
 // TPMs have a handful of PCR banks; the cap keeps record parsing cheap.
 #define TCG_LOG_MAX_ALGORITHMS 16
 
-// TCG EFI Protocol section 7.
+// TCG EFI Protocol Specification Level 00 Revision 00.13, section 7; UEFI 2.11
+// section 38.3.
 #define TCG_FINAL_EVENTS_TABLE_VERSION 1
 
 // Section 5.1, without the trailing event data.
@@ -66,7 +67,10 @@ struct tcg_digest_sizes {
     struct tcg_efi_spec_id_event_algorithm_size algorithms[TCG_LOG_MAX_ALGORITHMS];
 };
 
+// At most one is not NULL. Firmware with a virtual TPM offers no CC protocol
+// (UEFI 2.11 section 38).
 static struct efi_tcg2_protocol *tcg2 = NULL;
+static struct efi_cc_measurement_protocol *cc = NULL;
 static efi_tcg2_event_log_bitmap supported_event_logs;
 static const char *capability_warning;
 
@@ -134,15 +138,74 @@ static struct efi_tcg2_protocol *locate_tcg2(void) {
     return proto;
 }
 
+// UEFI 2.11 section 38.2.2 only defines the bit of SHA-384, but edk2 those of
+// SHA-256 and SHA-512 too.
+static const char *check_cc_capabilities(const struct efi_cc_boot_service_capability *cap) {
+    if (cap->structure_version.major == 0 || cap->protocol_version.major == 0) {
+        return "Old CC measurement protocol version";
+    }
+    if ((cap->hash_algorithm_bitmap & TPM_STRONG_PCR_BANKS) == 0) {
+        return "No SHA-2 measurement registers reported";
+    }
+    if ((cap->supported_event_logs & EFI_CC_EVENT_LOG_FORMAT_TCG_2) == 0) {
+        return "No TCG 2.0 event log";
+    }
+    return NULL;
+}
+
+static struct efi_cc_measurement_protocol *locate_cc(void) {
+    struct efi_guid guid = EFI_CC_MEASUREMENT_PROTOCOL_GUID;
+    struct efi_cc_measurement_protocol *proto = NULL;
+    efi_status status = gBS->locate_protocol(&guid, NULL, (void **)&proto);
+    if (status != EFI_SUCCESS) {
+        if (misc_firmware_secure_boot && status != EFI_NOT_FOUND) {
+            panic(
+                false, "tpm: Failed to locate EFI_CC_MEASUREMENT_PROTOCOL (%X)",
+                (uint64_t)status
+            );
+        }
+        return NULL;
+    }
+    if (proto == NULL || proto->get_capability == NULL || proto->get_event_log == NULL
+     || proto->hash_log_extend_event == NULL || proto->map_pcr_to_mr_index == NULL) {
+        if (misc_firmware_secure_boot) {
+            panic(false, "tpm: Incomplete EFI_CC_MEASUREMENT_PROTOCOL");
+        }
+        return NULL;
+    }
+    struct efi_cc_boot_service_capability cap = {
+        .size = sizeof(struct efi_cc_boot_service_capability)
+    };
+    status = proto->get_capability(proto, &cap);
+    if (status != EFI_SUCCESS) {
+        if (misc_firmware_secure_boot) {
+            panic(
+                false, "tpm: Failed to query CC measurement capabilities (%X)",
+                (uint64_t)status
+            );
+        }
+        return NULL;
+    }
+    supported_event_logs = cap.supported_event_logs;
+    if (misc_firmware_secure_boot) {
+        capability_warning = check_cc_capabilities(&cap);
+    }
+    printv("tpm: CC measurement protocol located (CC type %u)\n", (uint32_t)cap.cc_type.type);
+    return proto;
+}
+
 void tpm_init(void) {
     tcg2 = locate_tcg2();
+    if (tcg2 == NULL) {
+        cc = locate_cc();
+    }
     if (misc_firmware_secure_boot) {
         measured_boot = tpm_present();
     }
 }
 
 bool tpm_present(void) {
-    return tcg2 != NULL;
+    return tcg2 != NULL || cc != NULL;
 }
 
 void tpm_warn_capabilities(void) {
@@ -157,8 +220,8 @@ void tpm_warn_capabilities(void) {
 }
 
 // EFI_VOLUME_FULL has the PCR extended and only the event left out of the log
-// (TCG EFI Protocol Specification Level 00 Revision 00.13, Table 12), so the
-// component stands measured.
+// (TCG EFI Protocol Specification Level 00 Revision 00.13, Table 12; UEFI 2.11
+// section 38.2.4), so the component stands measured.
 static void tpm_log_full(void) {
     static bool warned = false;
 
@@ -171,7 +234,17 @@ static void tpm_log_full(void) {
     }
 }
 
-static void tpm_extend_failed(void) {
+static void tpm_extend_failed(const char *what, uint32_t pcr, efi_status status) {
+    if (misc_firmware_secure_boot) {
+        panic(false, "tpm: authenticated boot measurement failed (%X)", (uint64_t)status);
+    }
+
+    quiet = false;
+    print(
+        "WARNING: tpm: %s for PCR %u failed: %X\n"
+        "         This component has not been measured.\n",
+        what, pcr, (uint64_t)status
+    );
     print("         Press Y to continue, press any other key to panic...");
 
     char ch = getchar();
@@ -180,6 +253,16 @@ static void tpm_extend_failed(void) {
         panic(false, "tpm: refusing to boot with an unmeasured component");
     }
 }
+
+_Static_assert(
+    sizeof(struct efi_tcg2_event) == sizeof(struct efi_cc_event)
+ && offsetof(struct efi_tcg2_event, event) == offsetof(struct efi_cc_event, event)
+ && offsetof(struct efi_tcg2_event_header, pcr_index)
+     == offsetof(struct efi_cc_event_header, mr_index)
+ && offsetof(struct efi_tcg2_event_header, event_type)
+     == offsetof(struct efi_cc_event_header, event_type),
+    "The TCG2 and CC event layouts differ."
+);
 
 static void *allocate_event(size_t event_size) {
     void *event = NULL;
@@ -213,48 +296,53 @@ void tpm_measure(
     );
     desc_len = CHECKED_ADD(desc_len, 1, panic(false, "tpm: event description size overflow"));
 
-    if (tcg2 != NULL) {
-        size_t event_size = CHECKED_ADD(
-            offsetof(struct efi_tcg2_event, event), desc_len,
-            panic(false, "tpm: event size overflow")
-        );
-        if (event_size > UINT32_MAX) {
-            panic(false, "tpm: event is too large");
+    // CC platforms have measurement registers in place of PCRs.
+    uint32_t index = pcr;
+    if (cc != NULL) {
+        efi_status status = cc->map_pcr_to_mr_index(cc, pcr, &index);
+        if (status != EFI_SUCCESS) {
+            tpm_extend_failed("MapPcrToMrIndex", pcr, status);
+            return;
         }
+    }
 
-        struct efi_tcg2_event *event = allocate_event(event_size);
-        event->size = (uint32_t)event_size;
-        event->header.header_size = sizeof(struct efi_tcg2_event_header);
-        event->header.header_version = 1;
-        event->header.pcr_index = pcr;
-        event->header.event_type = event_type;
-        if (prefix_len > 0) {
-            memcpy(event->event, desc_prefix, prefix_len);
-        }
-        if (value_len > 0) {
-            memcpy(event->event + prefix_len, desc_value, value_len);
-        }
+    size_t event_size = CHECKED_ADD(
+        offsetof(struct efi_tcg2_event, event), desc_len, panic(false, "tpm: event size overflow")
+    );
+    if (event_size > UINT32_MAX) {
+        panic(false, "tpm: event is too large");
+    }
 
-        efi_status status = tcg2->hash_log_extend_event(
-            tcg2, 0,
-            (efi_physical_address)(uintptr_t)data, (uint64_t)data_size,
-            event);
-        efi_status free_status = gBS->free_pool(event);
-        if (free_status != EFI_SUCCESS && misc_firmware_secure_boot) {
-            panic(false, "tpm: Failed to free event buffer (%X)", (uint64_t)free_status);
-        }
-        if (status == EFI_VOLUME_FULL) {
-            tpm_log_full();
-        } else if (status != EFI_SUCCESS) {
-            if (misc_firmware_secure_boot) {
-                panic(false, "tpm: authenticated boot measurement failed (%X)", (uint64_t)status);
-            }
-            quiet = false;
-            print("WARNING: tpm: HashLogExtendEvent for PCR %u failed: %X\n"
-                  "         This component has not been measured.\n",
-                  pcr, (uint64_t)status);
-            tpm_extend_failed();
-        }
+    struct efi_tcg2_event *event = allocate_event(event_size);
+    event->size = (uint32_t)event_size;
+    event->header.header_size = sizeof(struct efi_tcg2_event_header);
+    event->header.header_version = 1;
+    event->header.pcr_index = index;
+    event->header.event_type = event_type;
+    if (prefix_len > 0) {
+        memcpy(event->event, desc_prefix, prefix_len);
+    }
+    if (value_len > 0) {
+        memcpy(event->event + prefix_len, desc_value, value_len);
+    }
+
+    efi_physical_address address = (uintptr_t)data;
+    efi_status status;
+    if (cc != NULL) {
+        struct efi_cc_event *cc_event = (struct efi_cc_event *)event;
+        status = cc->hash_log_extend_event(cc, 0, address, data_size, cc_event);
+    } else {
+        status = tcg2->hash_log_extend_event(tcg2, 0, address, data_size, event);
+    }
+
+    efi_status free_status = gBS->free_pool(event);
+    if (free_status != EFI_SUCCESS && misc_firmware_secure_boot) {
+        panic(false, "tpm: Failed to free event buffer (%X)", (uint64_t)free_status);
+    }
+    if (status == EFI_VOLUME_FULL) {
+        tpm_log_full();
+    } else if (status != EFI_SUCCESS) {
+        tpm_extend_failed("HashLogExtendEvent", pcr, status);
     }
 }
 
@@ -469,10 +557,11 @@ static bool final_events_reader(struct log_reader *r, uint64_t *count) {
 }
 
 // The final events table repeats every event logged since the first
-// GetEventLog call (TCG EFI Protocol section 7), so the events it holds at
-// capture are the newest ones of the captured log. Gives their number and
-// size, unless that cannot be established: an OS then replays them all, and a
-// duplicated event does less harm than a lost one.
+// GetEventLog call (TCG EFI Protocol Specification Level 00 Revision 00.13,
+// section 7; UEFI 2.11 section 38.3), so the events it holds at capture are
+// the newest ones of the captured log. Gives their number and size, unless
+// that cannot be established: an OS then replays them all, and a duplicated
+// event does less harm than a lost one.
 static bool tcg_final_events_preboot(const uint8_t *log_data, size_t log_size,
     const struct tcg_digest_sizes *sizes, uint64_t *count, size_t *total_size) {
     struct log_reader r;
@@ -554,6 +643,15 @@ static bool event_log_capture(void) {
     if (tcg2 != NULL) {
         if (!tcg2_get_event_log(&format, &location, &last_entry, &truncated)) {
             printv("tpm: unable to retrieve the event log\n");
+            return false;
+        }
+    } else if (cc != NULL && (supported_event_logs & EFI_CC_EVENT_LOG_FORMAT_TCG_2) != 0) {
+        format = EFI_TCG2_EVENT_LOG_FORMAT_TCG_2;
+        efi_status status = cc->get_event_log(
+            cc, EFI_CC_EVENT_LOG_FORMAT_TCG_2, &location, &last_entry, &truncated
+        );
+        if (status != EFI_SUCCESS) {
+            printv("tpm: CC GetEventLog failed: %X\n", (uint64_t)status);
             return false;
         }
     } else {
@@ -689,11 +787,14 @@ void tpm_release_event_log(void) {
 }
 
 void *tpm_get_final_events_table(void) {
-    if (tcg2 == NULL) {
+    if (!tpm_present()) {
         return NULL;
     }
 
     struct efi_guid guid = EFI_TCG2_FINAL_EVENTS_TABLE_GUID;
+    if (cc != NULL) {
+        guid = (struct efi_guid)EFI_CC_FINAL_EVENTS_TABLE_GUID;
+    }
 
     for (size_t i = 0; i < gST->number_of_table_entries; i++) {
         if (memcmp(&gST->configuration_table[i].vendor_guid,
