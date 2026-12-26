@@ -47,13 +47,13 @@ def selection_mistakes(t):
     for args, mistake in ((('-p', 'bois'), 'bois'),
                           (('-k', 'suite.*', '-k', 'siute.*'), "no check matches 'siute.*'"),
                           (('-t', 'suite', '-t', 'siute'), "no check has the tag 'siute'"),
-                          (('-k', 'suite.*', '-t', 'dtb'), 'no check has both')):
+                          (('-k', 'suite.*', '-t', 'dtb'), 'no check matches both')):
         code, out = listed(*args)
         t.expect_eq(code, 2, f'{args} refused: {out}')
         t.check(mistake in out, f'{args}: the mistake named: {out}')
-    t.expect_eq(listed('-p', 'uefi-ia32', '-k', 'suite.selection_mistakes'), (0, ''), 'none on another port')
+    t.expect_eq(listed('-p', 'uefi-ia32', '-k', 'suite.selection_mistakes'), (0, ''), 'nothing listed on another port')
     t.expect_eq(listed('-p', 'bios', '-k', 'suite.selection_mistakes'), (0, 'suite.selection_mistakes[bios]\n'),
-                'one selected')
+                'one check listed')
 
 
 @check(ports=['bios'], tags=['suite'])
@@ -73,7 +73,7 @@ def firmware_fetched_where_needed(t):
                              env=dict(os.environ, MAKE=make), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         t.require(res.returncode == 1, f'{args}: run-checks stopped: {res.stdout.decode()}')
         with open(log) as f:
-            t.expect_eq('edk2-ovmf-bins' in f.read(), wanted, f'{args}: whether the firmware is asked for')
+            t.expect_eq('edk2-ovmf-bins' in f.read(), wanted, f'{args}: whether the firmware is fetched')
 
 
 @check(ports=['bios'], tags=['suite'])

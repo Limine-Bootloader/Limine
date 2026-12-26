@@ -153,7 +153,7 @@ def select(checks, patterns, tags):
     selected = [c for c in checks if (not patterns or any(named(c, p) for p in patterns))
                 and (not tags or set(tags) & set(c.tags))]
     if not selected:
-        raise ValueError('no check has both a name and a tag asked for')
+        raise ValueError('no check matches both -k and -t')
     return selected
 
 

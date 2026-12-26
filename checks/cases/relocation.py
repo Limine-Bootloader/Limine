@@ -72,7 +72,7 @@ def kaslr_needs_relocatable(t):
 def relocatable_relr(t):
     """DT_RELR relocations (ELF gABI 4.3) are applied, slid or not."""
     if not os.path.exists(kernel_file(t, 'pierelr')):
-        t.skip('the linker that builds the executables does not pack relative relocations')
+        t.skip('the linker cannot pack relative relocations')
     t.require('.relr.dyn' in ElfFile(read(kernel_file(t, 'pierelr'))).sections, 'relative relocations packed')
     for options in ('', 'kaslr: yes'):
         base, _ = layout(t, 'pierelr', options)
