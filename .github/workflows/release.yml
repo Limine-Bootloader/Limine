@@ -211,7 +211,7 @@ jobs:
           EOF
           sed -i "s/@SIGNING_KEY_FPR@/$SIGNING_KEY_FPR/g" rel_notes.txt
 
-      - name: List what the release needs
+      - name: Checksum the release artifacts
         run: b2sum dist/* rel_notes.txt > b2sums.txt
 
       # Anyone can download these, so nothing secret may be among them.
@@ -241,7 +241,7 @@ jobs:
         with:
           name: signed-release-artifacts
 
-      - name: Check that nothing is missing
+      - name: Verify the release artifacts
         run: b2sum -c b2sums.txt
 
       - name: Release
