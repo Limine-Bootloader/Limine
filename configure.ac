@@ -213,7 +213,7 @@ AS_IF([test "x$BUILD_UEFI_CD" != "xno"], [
 ])
 AC_SUBST([BUILD_UEFI_CD])
 
-LIMINE_ENABLE([tests], [TESTS], [enable make check and make lint, which --enable-all leaves out], ["no"])
+LIMINE_ENABLE([tests], [TESTS], [enable make check and make lint (not in --enable-all)], ["no"])
 AC_SUBST([BUILD_TESTS])
 
 BORROWED_CFLAGS=""
