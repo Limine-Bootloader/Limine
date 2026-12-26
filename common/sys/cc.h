@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <mm/vmm.h>
+#include <sys/gdt.h>
 
 #if defined(UEFI) && (defined(__x86_64__) || defined(__aarch64__))
 
@@ -68,6 +69,18 @@ void cc_map_ap_memory(pagemap_t pagemap, bool shared);
 // Has the next processor of an SEV-ES guest start at a page below 1MiB on a
 // SIPI, or returns false.
 bool cc_set_ap_vector(uintptr_t page);
+
+// What cc_snp_start_ap() starts a processor with
+struct cc_ap_state {
+    uint64_t rip, rsp, rbx;
+    uint64_t cr0, cr3, cr4, efer;
+    struct gdtr gdt;
+};
+
+bool cc_snp_start_ap(uint32_t lapic_id, const struct cc_ap_state *state);
+
+// Panics where the host may still run the processor.
+void cc_snp_stop_ap(uint32_t lapic_id);
 
 // Handles the exceptions of MSRs, mmind(), and mmoutd() on the last processor
 // started. Only for use on the page tables of cc_map_ap_memory().

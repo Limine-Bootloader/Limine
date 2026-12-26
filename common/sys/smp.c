@@ -29,6 +29,7 @@ extern symbol smp_trampoline_start;
 extern size_t smp_trampoline_size;
 
 #if defined(UEFI) && defined(__x86_64__)
+extern size_t smp_trampoline_mode64;
 extern symbol smp_gate_start;
 extern size_t smp_gate_size;
 #endif
@@ -161,6 +162,11 @@ void smp_reserve_memory(void) {
     gate_info = (void *)(gate + smp_gate_size - sizeof(struct gate_info));
 }
 
+static uint64_t kernel_efer(void) {
+    bool nx = (passed_info->smp_tpl_target_mode & (1 << 3)) != 0;
+    return 1 << 10 | 1 << 8 | (nx ? 1 << 11 : 0);
+}
+
 // Does what the trampoline leaves out, as the host emulates it.
 static void init_protected_ap(void) {
     cc_handle_exceptions();
@@ -213,6 +219,33 @@ static bool wait_at_gate(uint32_t lapic_id, size_t timeout_us, uint32_t left_as)
         asm volatile ("pause" ::: "memory");
     }
     return true;
+}
+
+static bool start_snp_ap(uint32_t lapic_id) {
+    bool la57 = (passed_info->smp_tpl_target_mode & (1 << 1)) != 0;
+    bool wp = (passed_info->smp_tpl_target_mode & (1 << 4)) != 0;
+    struct cc_ap_state state = {
+        .rip = (uintptr_t)trampoline + smp_trampoline_mode64,
+        .rsp = passed_info->smp_tpl_temp_stack,
+        .rbx = (uintptr_t)trampoline,
+        .cr0 = (uint32_t)1 << 31 | (wp ? 1 << 16 : 0) | 0x11,
+        .cr3 = passed_info->smp_tpl_pagemap,
+        .cr4 = 1 << 5 | (la57 ? 1 << 12 : 0),
+        .efer = kernel_efer(),
+        .gdt = passed_info->smp_tpl_gdt
+    };
+
+    if (!cc_snp_start_ap(lapic_id, &state)) {
+        return false;
+    }
+    for (size_t i = 0; i < AP_START_TIMEOUT_US / AP_START_STALL_US; i++) {
+        if (locked_read(&passed_info->smp_tpl_booted_flag) == 1) {
+            return true;
+        }
+        stall(AP_START_STALL_US);
+    }
+    cc_snp_stop_ap(lapic_id);
+    return false;
 }
 
 // A SIPI that comes before the firmware's AP Reset Hold is lost without a
@@ -293,6 +326,10 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
     asm volatile ("" ::: "memory");
 
 #if defined(UEFI) && defined(__x86_64__)
+    if (cc_guest() == CC_GUEST_SEV_SNP) {
+        return start_snp_ap(lapic_id);
+    }
+
     // INIT and SIPIs start no processor whose registers the host cannot set
     // (AMD GHCB 56421 rev. 2.04, 4.3.1).
     if (cc_state_protected()) {

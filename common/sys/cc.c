@@ -290,6 +290,9 @@ struct ghcb {
     uint32_t usage;
 };
 
+// Whether the firmware gave the host its GHCB's address with the shared bit
+static bool ghcb_has_shared_bit = false;
+
 // The host can change the MSR (AMD APM 24593 rev. 3.46, 15.35.7), and must not
 // have private memory written to by it.
 static volatile struct ghcb *firmware_ghcb(void) {
@@ -299,6 +302,7 @@ static volatile struct ghcb *firmware_ghcb(void) {
         return NULL;
     }
 
+    ghcb_has_shared_bit = (address & shared_bit) != 0;
     volatile struct ghcb *ghcb = (volatile struct ghcb *)mapping;
     ghcb->valid_bitmap[0] = 0;
     ghcb->valid_bitmap[1] = 0;
@@ -340,6 +344,7 @@ static bool ghcb_exit(
 #define EXIT_CODE_PAGE_STATE 0x80000010
 #define PAGE_STATE_ENTRIES 253
 #define PAGE_STATE_PRIVATE ((uint64_t)1 << 52)
+#define PAGE_STATE_SHARED ((uint64_t)2 << 52)
 #define PAGE_STATE_2MIB ((uint64_t)1 << 56)
 #define PAGE_STATE_CURRENT_PAGE ((uint64_t)0xfff)
 #define PAGE_STATE_UNCHANGED ((uint64_t)3 << 32 | 1)
@@ -525,6 +530,22 @@ struct exception_frame {
 #define EXIT_CODE_MMIO_READ 0x80000001
 #define EXIT_CODE_MMIO_WRITE 0x80000002
 
+// AMD GHCB 56421 rev. 2.04, 2.3.1
+#define GHCB_MSR_REGISTER 0x012
+#define GHCB_MSR_REGISTER_RESPONSE 0x013
+#define GHCB_MSR_PAGE_STATE 0x014
+#define GHCB_MSR_PAGE_STATE_RESPONSE 0x015
+#define GHCB_MSR_FEATURES 0x080
+
+static uint64_t ghcb_msr_request(uint64_t request) {
+    uint64_t ghcb = rdmsr(MSR_GHCB);
+    wrmsr(MSR_GHCB, request);
+    asm volatile (".byte 0xf3, 0x0f, 0x01, 0xd9" ::: "memory");
+    uint64_t response = rdmsr(MSR_GHCB);
+    wrmsr(MSR_GHCB, ghcb);
+    return response;
+}
+
 void cc_vc_entry(void);
 void cc_handle_vc(struct exception_frame *frame);
 
@@ -632,8 +653,13 @@ void cc_handle_exceptions(void) {
     struct idtr idtr = { sizeof(idt) - 1, (uintptr_t)idt };
     asm volatile ("lidtq %[idtr]" :: [idtr] "m"(idtr) : "memory");
 
-    uintptr_t ghcb = (uintptr_t)ap_ghcb;
-    memset((void *)ghcb, 0, SIZE_4KIB);
+    memset((void *)ap_ghcb, 0, SIZE_4KIB);
+    // Only the firmware tells which form of the address the host takes.
+    uint64_t ghcb = (uintptr_t)ap_ghcb | (ghcb_has_shared_bit ? shared_bit : 0);
+    if (cc_guest() == CC_GUEST_SEV_SNP
+     && ghcb_msr_request(ghcb | GHCB_MSR_REGISTER) != (ghcb | GHCB_MSR_REGISTER_RESPONSE)) {
+        hang();
+    }
     wrmsr(MSR_GHCB, ghcb);
 }
 
@@ -659,6 +685,12 @@ void cc_reserve_ap_memory(size_t count) {
         return;
     }
 
+    if (cc_guest() == CC_GUEST_SEV_SNP) {
+        // The page after each is its processor's VMSA, which so never starts
+        // at a 2MiB boundary (AMD Revision Guides 56683 rev. 1.08 and 57095
+        // rev. 1.05, erratum 1467).
+        ap_ghcb_stride = 2 * SIZE_4KIB;
+    }
     ap_ghcbs = reserve_blocks(count, ap_ghcb_stride);
     ap_ghcb_count = ap_ghcbs != 0 ? count : 0;
 }
@@ -669,6 +701,13 @@ void cc_map_ap_memory(pagemap_t pagemap, bool shared) {
         uintptr_t ghcb = ap_ghcbs + i * ap_ghcb_stride;
         map_pages(pagemap, ghcb, ghcb, flags, SIZE_4KIB);
     }
+}
+
+// Gives a page to the host (AMD GHCB 56421 rev. 2.04, 4.1.6).
+static bool snp_share_page(uintptr_t page) {
+    uint64_t request = PAGE_STATE_SHARED | page | GHCB_MSR_PAGE_STATE;
+    return pvalidate(page, false, false) == 0
+        && ghcb_msr_request(request) == GHCB_MSR_PAGE_STATE_RESPONSE;
 }
 
 static bool take_ghcb(void) {
@@ -684,6 +723,10 @@ static bool take_ghcb(void) {
         asm volatile ("clflush (%[line])" :: [line] "r"(line) : "memory");
     }
     asm volatile ("mfence" ::: "memory");
+
+    if (cc_guest() == CC_GUEST_SEV_SNP && !snp_share_page(ghcb)) {
+        return false;
+    }
 
     ap_ghcb = (volatile struct ghcb *)ghcb;
     return true;
@@ -708,6 +751,147 @@ bool cc_set_ap_vector(uintptr_t page) {
     }
     *(volatile uint32_t *)table = (uint32_t)(page / 16) << 16;
     return true;
+}
+
+struct vmsa_segment {
+    uint16_t selector;
+    uint16_t attributes;
+    uint32_t limit;
+    uint64_t base;
+};
+
+// AMD APM 24593 rev. 3.46, Table B-4
+struct vmsa {
+    struct vmsa_segment es, cs, ss, ds, fs, gs, gdtr, ldtr, idtr, tr;
+    uint8_t reserved_0[0x2a];
+    uint8_t vmpl;
+    uint8_t cpl;
+    uint32_t reserved_1;
+    uint64_t efer;
+    uint8_t reserved_2[0x70];
+    uint64_t cr4, cr3, cr0, dr7, dr6, rflags, rip;
+    uint8_t reserved_3[0x58];
+    uint64_t rsp;
+    uint8_t reserved_4[0x88];
+    uint64_t pat;
+    uint8_t reserved_5[0xa8];
+    uint64_t rbx;
+    uint8_t reserved_6[0x90];
+    uint64_t sev_features;
+    uint8_t reserved_7[0x10];
+    uint64_t virtual_tom;
+    uint8_t reserved_8[0x18];
+    uint64_t xcr0;
+    uint8_t reserved_9[0x18];
+    uint32_t mxcsr;
+    uint16_t x87_ftw, x87_fsw, x87_fcw;
+};
+
+_Static_assert(offsetof(struct vmsa, rip) == 0x178, "The VMSA has RIP at 0x178.");
+_Static_assert(offsetof(struct vmsa, sev_features) == 0x3b0, "The VMSA has these at 0x3b0.");
+_Static_assert(offsetof(struct vmsa, virtual_tom) == 0x3c8, "The VMSA has vTOM at 0x3c8.");
+_Static_assert(offsetof(struct vmsa, x87_fcw) == 0x410, "The VMSA has the FCW at 0x410.");
+
+#define RMPADJUST_VMSA ((uint64_t)1 << 16)
+// A processor still runs on the page (AMD APM 24593 rev. 3.46, 15.36.12).
+#define RMP_IN_USE 3
+
+// AMD GHCB 56421 rev. 2.04, 4.1.9
+#define EXIT_CODE_AP_CREATION 0x80000013
+#define AP_CREATE_NOW 1
+#define AP_DESTROY 2
+// AMD GHCB 56421 rev. 2.04, Table 1
+#define HOST_FEATURE_AP_CREATION ((uint64_t)1 << 1)
+
+// ReflectVC, RestrictedInjection, AlternateInjection, SecureTSC, SecureAvic,
+// and EnhSmtProtection need more of a VMSA than this gives.
+#define FEATURES_REFUSED ((uint64_t)0x3021c)
+
+static void delete_vmsa(uintptr_t page) {
+    uint32_t result;
+
+    // The host may not have taken the processor off it yet.
+    do {
+        result = rmpadjust(page, 1);
+    } while (result == RMP_IN_USE);
+
+    if (result != 0) {
+        panic(false, "cc: Could not delete the VMSA at %X (%x)", (uint64_t)page, result);
+    }
+}
+
+static bool create_vmsa(uintptr_t page) {
+    // This fails outside of VMPL 0, where pvalidate would fault.
+    if (rmpadjust(page, 1 | RMPADJUST_VMSA) != 0) {
+        return false;
+    }
+    if (!take_ghcb()) {
+        delete_vmsa(page);
+        return false;
+    }
+    return true;
+}
+
+bool cc_snp_start_ap(uint32_t lapic_id, const struct cc_ap_state *state) {
+    // These start at bit 2 (AMD APM 24593 rev. 3.46, Table 15-32).
+    uint64_t features = rdmsr(MSR_SEV_STATUS) >> 2;
+    size_t index = ap_ghcbs_used;
+
+    if ((features & FEATURES_REFUSED) != 0 || index == ap_ghcb_count
+     || (ghcb_msr_request(GHCB_MSR_FEATURES) >> 12 & HOST_FEATURE_AP_CREATION) == 0) {
+        return false;
+    }
+
+    // EFER.SVME has to be set (AMD APM 24593 rev. 3.46, 15.5.1). The segments
+    // are the GDT's, and the rest is as after a reset (Table 14-1).
+    struct vmsa *vmsa = (struct vmsa *)(ap_ghcbs + index * ap_ghcb_stride + SIZE_4KIB);
+    struct vmsa_segment data = { 0x30, 0x093, 0, 0 };
+    memset(vmsa, 0, SIZE_4KIB);
+    vmsa->cs = (struct vmsa_segment){ 0x28, 0x29b, 0, 0 };
+    vmsa->ds = vmsa->es = vmsa->fs = vmsa->gs = vmsa->ss = data;
+    vmsa->tr = (struct vmsa_segment){ 0x38, 0x08b, 0, 0 };
+    vmsa->gdtr.limit = state->gdt.limit;
+    vmsa->gdtr.base = state->gdt.ptr;
+    vmsa->efer = state->efer | 1 << 12;
+    vmsa->cr0 = state->cr0;
+    vmsa->cr3 = state->cr3;
+    vmsa->cr4 = state->cr4;
+    vmsa->dr6 = 0xffff0ff0;
+    vmsa->dr7 = 0x400;
+    vmsa->rflags = 2;
+    vmsa->rip = state->rip;
+    vmsa->rsp = state->rsp;
+    vmsa->rbx = state->rbx;
+    vmsa->pat = 0x010500070406;
+    vmsa->sev_features = features;
+    // This is ignored without vTOM.
+    vmsa->virtual_tom = shared_bit;
+    vmsa->xcr0 = 1;
+    vmsa->mxcsr = 0x1f80;
+    vmsa->x87_ftw = 0x5555;
+    vmsa->x87_fcw = 0x40;
+
+    volatile struct ghcb *ghcb = firmware_ghcb();
+    if (ghcb == NULL || !create_vmsa((uintptr_t)vmsa)) {
+        return false;
+    }
+    ghcb_set(ghcb, offsetof(struct ghcb, rax), features);
+    uint64_t request = (uint64_t)lapic_id << 32 | AP_CREATE_NOW;
+    if (ghcb_exit(ghcb, EXIT_CODE_AP_CREATION, request, (uintptr_t)vmsa)) {
+        return true;
+    }
+    delete_vmsa((uintptr_t)vmsa);
+    return false;
+}
+
+void cc_snp_stop_ap(uint32_t lapic_id) {
+    volatile struct ghcb *ghcb = firmware_ghcb();
+    uint64_t request = (uint64_t)lapic_id << 32 | AP_DESTROY;
+    // A processor that still starts would run in memory that the kernel gets.
+    if (ghcb == NULL || !ghcb_exit(ghcb, EXIT_CODE_AP_CREATION, request, 0)) {
+        panic(false, "cc: The host refused to stop the processor with APIC ID %u", lapic_id);
+    }
+    delete_vmsa((uintptr_t)ap_ghcb + SIZE_4KIB);
 }
 
 #elif defined(__aarch64__)
