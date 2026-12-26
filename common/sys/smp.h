@@ -12,6 +12,12 @@
 
 extern bool smp_configure_apic;
 
+#if defined(UEFI) && defined(__x86_64__)
+// Reserves what init_smp() needs for good. Only for use before boot services
+// are left.
+void smp_reserve_memory(void);
+#endif
+
 struct limine_mp_info *init_smp(size_t   *cpu_count,
                                  uint32_t *_bsp_lapic_id,
                                  int       paging_mode,

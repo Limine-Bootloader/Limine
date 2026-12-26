@@ -1834,6 +1834,12 @@ FEAT_END
 #endif
 #endif
 
+#if defined(UEFI) && defined(__x86_64__)
+    if (have_request(LIMINE_MP_REQUEST_ID)) {
+        smp_reserve_memory();
+    }
+#endif
+
 #if defined(__aarch64__)
     // Find the most restrictive caching mode from all framebuffers to use
     uint64_t fb_attr = (uint64_t)-1;

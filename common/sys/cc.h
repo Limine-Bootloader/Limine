@@ -2,7 +2,9 @@
 #define SYS__CC_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <mm/vmm.h>
 
 #if defined(UEFI) && (defined(__x86_64__) || defined(__aarch64__))
 
@@ -42,6 +44,10 @@ bool cc_is_ram(uint64_t address);
 
 uint64_t cc_memory_top(void);
 
+// Returns whether the address is that of a page of a UEFI memory type. Only
+// for use once boot services are gone.
+bool cc_is_page_of_type(uint64_t address, uint32_t type);
+
 // Returns whether the host is kept out of the guest's registers, so that what
 // it emulates raises #VC or #VE.
 bool cc_state_protected(void);
@@ -51,6 +57,21 @@ bool cc_x2apic_only(void);
 // Accepts memory, aligned to 4KiB, or returns false where the guest cannot.
 // Only for use once boot services are gone.
 bool cc_accept_memory(uint64_t base, uint64_t top);
+
+// Reserves what count application processors need for good. Only for use
+// before boot services are left.
+void cc_reserve_ap_memory(size_t count);
+
+// Maps the processors' GHCBs as shared or as private memory.
+void cc_map_ap_memory(pagemap_t pagemap, bool shared);
+
+// Has the next processor of an SEV-ES guest start at a page below 1MiB on a
+// SIPI, or returns false.
+bool cc_set_ap_vector(uintptr_t page);
+
+// Handles the exceptions of MSRs, mmind(), and mmoutd() on the last processor
+// started. Only for use on the page tables of cc_map_ap_memory().
+void cc_handle_exceptions(void);
 
 #endif
 

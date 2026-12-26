@@ -430,9 +430,35 @@ static void lapic_snapshot(volatile uint32_t *out) {
     }
 }
 
+// Returns 0 without MTRRs.
+static uint64_t digest_mtrrs(void) {
+    static const uint32_t fixed[] = {
+        0x250, 0x258, 0x259, 0x268, 0x269, 0x26a, 0x26b, 0x26c, 0x26d, 0x26e, 0x26f
+    };
+    uint32_t r[4];
+    cpuid(1, 0, r);
+    if ((r[3] & (1 << 12)) == 0) {
+        return 0;
+    }
+    uint64_t capabilities = rdmsr(0xfe);
+    uint64_t digest = rdmsr(0x2ff);
+    if ((capabilities & (1 << 8)) != 0) {
+        for (size_t i = 0; i < sizeof(fixed) / sizeof(uint32_t); i++) {
+            digest = digest * 31 + rdmsr(fixed[i]);
+        }
+    }
+    for (size_t i = 0; i < (capabilities & 0xff) * 2; i++) {
+        digest = digest * 31 + rdmsr(0x200 + (uint32_t)i);
+    }
+    return digest;
+}
+
+static uint64_t bsp_mtrrs;
+static volatile uint64_t ap_mtrrs[MAX_APS];
 static volatile bool ap_x2apic[MAX_APS];
 
 void arch_prepare_aps(void) {
+    bsp_mtrrs = digest_mtrrs();
     if (have_hhdm && !x2apic_mode() && xapic == NULL) {
         xapic = map_phys(bsp_state[ST_APIC_BASE] & 0xfffff000, 4096);
     }
@@ -440,6 +466,7 @@ void arch_prepare_aps(void) {
 
 void arch_ap_hook(unsigned slot) {
     if (slot < MAX_APS) {
+        ap_mtrrs[slot] = digest_mtrrs();
         ap_x2apic[slot] = x2apic_mode();
     }
     if (slot < MAX_APS && (x2apic_mode() || xapic != NULL)) {
@@ -458,6 +485,7 @@ void arch_check_ap(int base_rev, unsigned slot, struct limine_mp_info *info) {
     check(st[ST_CR3] == bsp_state[ST_CR3], "x86.ap.cr3", "AP %u cr3 %lx, BSP %lx", slot,
           st[ST_CR3], bsp_state[ST_CR3]);
     check(memcmp(&st[ST_GDTR], &bsp_state[ST_GDTR], 10) == 0, "x86.ap.gdtr", "AP %u GDTR differs", slot);
+    check(ap_mtrrs[slot] == bsp_mtrrs, "x86.ap.mtrrs", "AP %u has other MTRRs than the BSP", slot);
     check(ap_x2apic[slot] == x2apic_mode(), "x86.ap.apic_mode", "AP %u has another mode", slot);
     volatile uint32_t *l = ap_lapic[slot];
     if (ap_lapic_taken[slot]) {

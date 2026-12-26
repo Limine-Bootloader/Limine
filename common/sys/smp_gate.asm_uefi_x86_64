@@ -1,0 +1,51 @@
+section .rodata
+
+; Where the firmware sends processors whose registers the host does not see.
+; One that was given up on stays here for good, as the kernel gets all other
+; memory.
+global smp_gate_start
+smp_gate_start:
+
+bits 16
+    cli
+
+    ; All processors of an SEV-ES guest come here, so each asks the host for
+    ; its APIC ID by the GHCB MSR. AMD GHCB 56421 rev. 2.04, 2.3.1.
+    mov ecx, 0xc0010130
+  .ask:
+    mov eax, (1 << 30) | 0x004
+    mov edx, 1
+    wrmsr
+    ; Older nasm lacks vmgexit.
+    db 0xf3, 0x0f, 0x01, 0xd9
+    rdmsr
+    mov eax, edx
+    shr eax, 24
+    mov ebx, eax
+    mov edx, 0x101
+    lock cmpxchg [cs:(gate_info.awaited - smp_gate_start)], edx
+    je .pass
+
+    ; While held, the processor keeps exiting to the host, so that an INIT on
+    ; its way reaches it before it passes.
+    or ebx, 0x200
+    cmp eax, ebx
+    jne .stay
+    pause
+    jmp .ask
+  .pass:
+    jmp far [cs:(gate_info.trampoline_ip - smp_gate_start)]
+  .stay:
+    hlt
+    jmp .stay
+
+align 16
+gate_info:
+    .awaited dd 0
+    .trampoline_ip dw 0
+    .trampoline_cs dw 0
+
+smp_gate_end:
+
+global smp_gate_size
+smp_gate_size dq smp_gate_end - smp_gate_start

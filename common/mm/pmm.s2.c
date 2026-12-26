@@ -753,6 +753,29 @@ void pmm_leave_firmware_allocations(void) {
     }
 }
 
+#if defined(__x86_64__)
+bool pmm_give_to_firmware(void *ptr, uint64_t length, uint32_t type) {
+    efi_physical_address base = (uintptr_t)ptr;
+    size_t pages = (size_t)(length / PAGE_SIZE);
+
+    if (gBS->free_pages(base, pages) != EFI_SUCCESS) {
+        return false;
+    }
+
+    memmap_alloc_range_in(
+        untouched_memmap, &untouched_memmap_entries, base, length, MEMMAP_EFI_RECLAIMABLE,
+        MEMMAP_USABLE, true, false, false
+    );
+    memmap_alloc_range_in(
+        memmap, &memmap_entries, base, length, MEMMAP_RESERVED, MEMMAP_BOOTLOADER_RECLAIMABLE,
+        true, false, false
+    );
+
+    efi_status status = gBS->allocate_pages(EFI_ALLOCATE_ADDRESS, type, pages, &base);
+    return status == EFI_SUCCESS;
+}
+#endif
+
 // Some firmware, edk2 for RISC-V among it, describes part of the stack it runs
 // us on as conventional memory. Claimed, it would be freed back before
 // chainloading and the firmware would clobber live frames, so the 128KiB of

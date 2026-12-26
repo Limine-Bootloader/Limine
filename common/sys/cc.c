@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdnoreturn.h>
 #include <efi.h>
 #include <libfdt.h>
 #include <sys/cc.h>
@@ -11,7 +12,9 @@
 #include <lib/misc.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
+#include <mm/vmm.h>
 #include <sys/cpu.h>
+#include <sys/idt.h>
 
 #if defined(__x86_64__)
 
@@ -217,6 +220,12 @@ uint64_t cc_framebuffer_bit(uint64_t address) {
     // The host can make this up, and must not get at the guest's memory by it.
     uint64_t bit = hyperv_shared_bit(isolation);
     return bit != 0 && bit >= cc_memory_top() && !cc_is_ram(address) ? bit : 0;
+}
+
+bool cc_is_page_of_type(uint64_t address, uint32_t type) {
+    uint64_t top = UINT64_MAX;
+    const struct efi_memory_descriptor *entry = pmm_find_uefi_memory(address, &top);
+    return address % SIZE_4KIB == 0 && entry != NULL && entry->type == type;
 }
 
 bool cc_state_protected(void) {
@@ -492,6 +501,213 @@ bool cc_accept_memory(uint64_t base, uint64_t top) {
             return false;
         }
     }
+}
+
+// What cc_exception.asm_uefi_x86_64 leaves on the stack
+struct exception_frame {
+    // In the order of their encodings; %rsp is meaningless
+    uint64_t registers[16];
+    uint64_t error;
+    uintptr_t rip;
+    uint64_t cs, rflags, rsp, ss;
+};
+
+#define REGISTER_RAX 0
+#define REGISTER_RCX 1
+#define REGISTER_RDX 2
+
+#define VECTOR_VC 29
+
+// Error codes of #VC (AMD APM 24593 rev. 3.46, appendix C; GHCB 56421 rev.
+// 2.04, Table 7)
+#define EXIT_CODE_MSR 0x7c
+#define EXIT_CODE_NPF 0x400
+#define EXIT_CODE_MMIO_READ 0x80000001
+#define EXIT_CODE_MMIO_WRITE 0x80000002
+
+void cc_vc_entry(void);
+void cc_handle_vc(struct exception_frame *frame);
+
+// Of the last application processor started
+static volatile struct ghcb *ap_ghcb = NULL;
+
+static noreturn void hang(void) {
+    for (;;) {
+        asm volatile ("pause" ::: "memory");
+    }
+}
+
+static void emulate_msr(struct exception_frame *frame) {
+    uint64_t *registers = frame->registers;
+    // wrmsr is 0x0f 0x30, and rdmsr 0x0f 0x32.
+    bool is_write = ((const uint8_t *)frame->rip)[1] == 0x30;
+
+    ghcb_set(ap_ghcb, offsetof(struct ghcb, rax), registers[REGISTER_RAX]);
+    ghcb_set(ap_ghcb, offsetof(struct ghcb, rcx), registers[REGISTER_RCX]);
+    ghcb_set(ap_ghcb, offsetof(struct ghcb, rdx), registers[REGISTER_RDX]);
+    // An MSR that the host does not have reads as 0.
+    bool taken = ghcb_exit(ap_ghcb, EXIT_CODE_MSR, is_write ? 1 : 0, 0);
+    if (!is_write) {
+        registers[REGISTER_RAX] = taken ? (uint32_t)ap_ghcb->rax : 0;
+        registers[REGISTER_RDX] = taken ? (uint32_t)ap_ghcb->rdx : 0;
+    }
+    frame->rip += 2;
+}
+
+// mmind() and mmoutd() are a movl with the address in a register alone.
+static void emulate_mmio(struct exception_frame *frame) {
+    const uint8_t *code = (const uint8_t *)frame->rip;
+    uint8_t rex = (*code & 0xf0) == 0x40 ? *code++ : 0;
+    uint8_t opcode = *code++;
+    uint8_t modrm = *code++;
+    size_t source = (modrm >> 3 & 7) | (rex & 4) << 1;
+    size_t base = (modrm & 7) | (rex & 1) << 3;
+    volatile uint32_t *buffer = (volatile uint32_t *)ap_ghcb->shared_buffer;
+
+    // %r12 takes a SIB byte, and %rbp and %r13 a displacement.
+    if ((modrm & 7) == 4) {
+        code++;
+    }
+    if (modrm >> 6 == 1) {
+        code++;
+    }
+
+    switch (opcode) {
+        case 0x8b: {
+            ghcb_exit(ap_ghcb, EXIT_CODE_MMIO_READ, frame->registers[base], 4);
+            frame->registers[source] = *buffer;
+            break;
+        }
+        case 0x89: {
+            *buffer = (uint32_t)frame->registers[source];
+            ghcb_exit(ap_ghcb, EXIT_CODE_MMIO_WRITE, frame->registers[base], 4);
+            break;
+        }
+        case 0xc7: {
+            uint32_t immediate;
+            memcpy(&immediate, code, sizeof(uint32_t));
+            code += sizeof(uint32_t);
+            *buffer = immediate;
+            ghcb_exit(ap_ghcb, EXIT_CODE_MMIO_WRITE, frame->registers[base], 4);
+            break;
+        }
+        default: {
+            hang();
+        }
+    }
+    frame->rip = (uintptr_t)code;
+}
+
+void cc_handle_vc(struct exception_frame *frame) {
+    switch (frame->error) {
+        case EXIT_CODE_MSR: {
+            emulate_msr(frame);
+            break;
+        }
+        case EXIT_CODE_NPF: {
+            emulate_mmio(frame);
+            break;
+        }
+        default: {
+            hang();
+        }
+    }
+}
+
+static void set_gate(struct idt_entry *gate, void (*entry)(void)) {
+    uint16_t cs;
+    asm volatile ("movw %%cs, %[cs]" : [cs] "=r"(cs) :: "memory");
+
+    gate->offset_lo = (uint16_t)(uintptr_t)entry;
+    gate->selector = cs;
+    gate->type_attr = 0x8e;
+    gate->offset_mid = (uint16_t)((uintptr_t)entry >> 16);
+    gate->offset_hi = (uint32_t)((uintptr_t)entry >> 32);
+}
+
+void cc_handle_exceptions(void) {
+    // Limine runs at another address here than on the bootstrap processor.
+    static struct idt_entry idt[VECTOR_VC + 1];
+    set_gate(&idt[VECTOR_VC], cc_vc_entry);
+    struct idtr idtr = { sizeof(idt) - 1, (uintptr_t)idt };
+    asm volatile ("lidtq %[idtr]" :: [idtr] "m"(idtr) : "memory");
+
+    uintptr_t ghcb = (uintptr_t)ap_ghcb;
+    memset((void *)ghcb, 0, SIZE_4KIB);
+    wrmsr(MSR_GHCB, ghcb);
+}
+
+static uintptr_t ap_ghcbs = 0;
+static size_t ap_ghcb_count = 0;
+static size_t ap_ghcbs_used = 0;
+static size_t ap_ghcb_stride = SIZE_4KIB;
+
+// Returns blocks aligned to their size that every memory map reserves, or 0.
+static uintptr_t reserve_blocks(size_t count, size_t block_size) {
+    uint64_t size = count * block_size;
+    void *pages = ext_mem_alloc_type_aligned(size, MEMMAP_BOOTLOADER_RECLAIMABLE, block_size);
+
+    // Loaders must not allocate EfiReservedMemoryType (UEFI 2.11 section
+    // 7.2.1).
+    bool reserved = pmm_give_to_firmware(pages, size, EFI_RUNTIME_SERVICES_DATA);
+    return reserved ? (uintptr_t)pages : 0;
+}
+
+void cc_reserve_ap_memory(size_t count) {
+    // The host of a TD takes its requests in registers.
+    if (cc_guest() == CC_GUEST_TDX) {
+        return;
+    }
+
+    ap_ghcbs = reserve_blocks(count, ap_ghcb_stride);
+    ap_ghcb_count = ap_ghcbs != 0 ? count : 0;
+}
+
+void cc_map_ap_memory(pagemap_t pagemap, bool shared) {
+    uint64_t flags = VMM_FLAG_WRITE | (shared ? shared_bit : private_bit);
+    for (size_t i = 0; i < ap_ghcb_count; i++) {
+        uintptr_t ghcb = ap_ghcbs + i * ap_ghcb_stride;
+        map_pages(pagemap, ghcb, ghcb, flags, SIZE_4KIB);
+    }
+}
+
+static bool take_ghcb(void) {
+    if (ap_ghcbs_used == ap_ghcb_count) {
+        return false;
+    }
+
+    uintptr_t ghcb = ap_ghcbs + ap_ghcbs_used++ * ap_ghcb_stride;
+
+    // The private and shared mappings of a page need not be coherent (AMD APM
+    // 24593 rev. 3.46, 15.34.7).
+    for (uintptr_t line = ghcb; line < ghcb + SIZE_4KIB; line += 64) {
+        asm volatile ("clflush (%[line])" :: [line] "r"(line) : "memory");
+    }
+    asm volatile ("mfence" ::: "memory");
+
+    ap_ghcb = (volatile struct ghcb *)ghcb;
+    return true;
+}
+
+// AMD GHCB 56421 rev. 2.04, Table 7
+#define EXIT_CODE_AP_JUMP_TABLE 0x80000005
+#define AP_JUMP_TABLE_GET 1
+
+bool cc_set_ap_vector(uintptr_t page) {
+    volatile struct ghcb *ghcb = cc_guest() == CC_GUEST_SEV_ES ? firmware_ghcb() : NULL;
+    if (ghcb == NULL || !ghcb_exit(ghcb, EXIT_CODE_AP_JUMP_TABLE, AP_JUMP_TABLE_GET, 0)) {
+        return false;
+    }
+
+    // The table holds the IP and CS that a SIPI sends a processor to. The host
+    // gives its address, and must not have other memory written to by it (AMD
+    // GHCB 56421 rev. 2.04, 4.3.1.1).
+    uintptr_t table = ghcb->exit_info_2;
+    if (table == 0 || !cc_is_page_of_type(table, EFI_RESERVED_MEMORY_TYPE) || !take_ghcb()) {
+        return false;
+    }
+    *(volatile uint32_t *)table = (uint32_t)(page / 16) << 16;
+    return true;
 }
 
 #elif defined(__aarch64__)

@@ -1,6 +1,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#if defined(UEFI)
+#   include <efi.h>
+#endif
 #include <lib/libc.h>
 #include <lib/acpi.h>
 #include <sys/cc.h>
@@ -25,7 +28,12 @@
 extern symbol smp_trampoline_start;
 extern size_t smp_trampoline_size;
 
-#if !defined(__x86_64__) && !defined(__i386__)
+#if defined(UEFI) && defined(__x86_64__)
+extern symbol smp_gate_start;
+extern size_t smp_gate_size;
+#endif
+
+#if defined(UEFI) && !defined(__i386__)
 #define AP_START_TIMEOUT_US 5000000
 #define AP_START_STALL_US 100
 #endif
@@ -47,13 +55,203 @@ struct trampoline_passed_info {
 
 bool smp_configure_apic = false;
 
+static void *trampoline = NULL;
+static struct trampoline_passed_info *passed_info = NULL;
+
+// Intel SDM 325462-093 Vol. 3A, 11.4.4.1
+static void send_init_and_sipis(uint32_t lapic_id, bool x2apic) {
+    uint32_t init = 0x4500;
+    uint32_t sipi = 0x4600 | (uint32_t)((uintptr_t)trampoline / 4096);
+
+    if (x2apic) {
+        x2apic_write(LAPIC_REG_ICR0, ((uint64_t)lapic_id << 32) | init);
+    } else {
+        lapic_icr_wait();
+        lapic_write(LAPIC_REG_ICR1, lapic_id << 24);
+        lapic_write(LAPIC_REG_ICR0, init);
+    }
+    stall(10000);
+
+    for (size_t i = 0; i < 2; i++) {
+        if (x2apic) {
+            x2apic_write(LAPIC_REG_ICR0, ((uint64_t)lapic_id << 32) | sipi);
+        } else {
+            lapic_icr_wait();
+            lapic_write(LAPIC_REG_ICR1, lapic_id << 24);
+            lapic_write(LAPIC_REG_ICR0, sipi);
+        }
+        if (i == 0) {
+            stall(200);
+        }
+    }
+
+    if (!x2apic) {
+        lapic_icr_wait();
+    }
+}
+
+#if defined(UEFI) && defined(__x86_64__)
+// What smp_gate.asm_uefi_x86_64 ends with
+struct gate_info {
+    uint32_t awaited;
+    uint16_t trampoline_ip;
+    uint16_t trampoline_cs;
+} __attribute__((packed));
+
+// No APIC ID, in gate_info::awaited
+#define GATE_CLOSED ((uint32_t)0x100)
+#define GATE_PASSED ((uint32_t)0x101)
+// With an APIC ID, has that processor wait
+#define GATE_HELD ((uint32_t)0x200)
+
+// After this, INIT and SIPIs are sent again.
+#define ES_AP_RETRY_US 100000
+
+static uintptr_t gate = 0;
+static struct gate_info *gate_info = NULL;
+
+static size_t count_processors(struct madt *madt) {
+    uintptr_t top = (uintptr_t)madt + madt->header.length;
+    uintptr_t entry = (uintptr_t)madt->madt_entries_begin;
+    size_t count = 0;
+
+    while (entry + sizeof(struct madt_header) <= top) {
+        const struct madt_header *header = (const void *)entry;
+        if (header->length < sizeof(struct madt_header) || entry + header->length > top) {
+            break;
+        }
+        if (header->type == 0 && header->length >= sizeof(struct madt_lapic)) {
+            const struct madt_lapic *lapic = (const void *)entry;
+            count += (lapic->flags & MADT_LAPIC_ENABLED) != 0 ? 1 : 0;
+        } else if (header->type == 9 && header->length >= sizeof(struct madt_x2apic)) {
+            const struct madt_x2apic *x2apic = (const void *)entry;
+            count += (x2apic->flags & MADT_LAPIC_ENABLED) != 0 ? 1 : 0;
+        }
+        entry += header->length;
+    }
+
+    return count;
+}
+
+void smp_reserve_memory(void) {
+    if (!cc_state_protected()) {
+        return;
+    }
+
+    struct madt *madt = acpi_get_table("APIC", 0);
+    size_t count = madt != NULL ? count_processors(madt) : 0;
+    if (count < 2) {
+        return;
+    }
+
+    cc_reserve_ap_memory(count - 1);
+
+    // SEV-SNP starts processors at any address, and can stop them.
+    if (cc_guest() == CC_GUEST_SEV_SNP) {
+        return;
+    }
+
+    size_t size = ALIGN_UP(smp_gate_size, (size_t)4096, return);
+    void *memory = conv_mem_alloc(size);
+    if (!pmm_give_to_firmware(memory, size, EFI_RUNTIME_SERVICES_CODE)) {
+        return;
+    }
+    memcpy(memory, smp_gate_start, smp_gate_size);
+    gate = (uintptr_t)memory;
+    gate_info = (void *)(gate + smp_gate_size - sizeof(struct gate_info));
+}
+
+// Does what the trampoline leaves out, as the host emulates it.
+static void init_protected_ap(void) {
+    cc_handle_exceptions();
+
+    // limine_spinup_32 does the same.
+    wrmsr(0x277, 0x010500070406);
+
+    uint64_t old_base = rdmsr(0x1b);
+    uint64_t new_base = (passed_info->smp_tpl_bsp_apic_addr_msr & ~((uint64_t)1 << 8)) | 1 << 11;
+    if (!cc_x2apic_only() && old_base != new_base) {
+        // x2APIC mode is only left through the disabled state.
+        if ((old_base & (1 << 10)) != 0 && (new_base & (1 << 10)) == 0) {
+            wrmsr(0x1b, old_base & ~((uint64_t)3 << 10));
+        }
+        wrmsr(0x1b, new_base);
+    }
+    if ((passed_info->smp_tpl_target_mode & (1 << 5)) != 0) {
+        lapic_enable_ext_apic_id();
+    }
+
+    mtrr_restore();
+    if (smp_configure_apic) {
+        lapic_configure_handoff_state();
+    }
+}
+
+// If the processor does not come in time, the gate is left as left_as.
+static bool wait_at_gate(uint32_t lapic_id, size_t timeout_us, uint32_t left_as) {
+    volatile uint32_t *awaited = (volatile void *)gate_info;
+    uint32_t id = lapic_id & 0xff;
+
+    size_t stalls = timeout_us / AP_START_STALL_US;
+    for (size_t i = 0; i < stalls && *awaited == id; i++) {
+        stall(AP_START_STALL_US);
+    }
+
+    uint32_t found = id;
+    asm volatile (
+        "lock cmpxchgl %[left_as], %[awaited]"
+        : [found] "+a"(found), [awaited] "+m"(*awaited)
+        : [left_as] "r"(left_as)
+        : "cc", "memory"
+    );
+    if (found == id) {
+        return false;
+    }
+
+    // It runs, so this is only a matter of time.
+    while (locked_read(&passed_info->smp_tpl_booted_flag) == 0) {
+        asm volatile ("pause" ::: "memory");
+    }
+    return true;
+}
+
+// A SIPI that comes before the firmware's AP Reset Hold is lost without a
+// trace (AMD GHCB 56421 rev. 2.04, 4.3.1), so INIT and SIPIs are sent until
+// the processor passes the gate.
+static bool start_es_ap(uint32_t lapic_id, bool x2apic) {
+    if (gate == 0) {
+        return false;
+    }
+
+    // An INIT resets the local APIC, so the gate stays shut while one is on
+    // its way.
+    volatile uint32_t *awaited = (volatile void *)gate_info;
+    uint32_t id = lapic_id & 0xff;
+    *awaited = id | GATE_HELD;
+    gate_info->trampoline_ip = 0;
+    gate_info->trampoline_cs = (uint16_t)((uintptr_t)trampoline / 16);
+    if (!cc_set_ap_vector(gate)) {
+        return false;
+    }
+
+    for (size_t i = 0; i < AP_START_TIMEOUT_US / ES_AP_RETRY_US; i++) {
+        send_init_and_sipis(lapic_id, x2apic);
+        *awaited = id;
+        if (wait_at_gate(lapic_id, ES_AP_RETRY_US, id | GATE_HELD)) {
+            return true;
+        }
+    }
+    *awaited = GATE_CLOSED;
+    return false;
+}
+#endif
+
 static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
                          struct limine_mp_info *info_struct,
                          int paging_mode, uint32_t pagemap,
                          bool x2apic, bool nx, uint64_t hhdm, bool wp,
                          bool ext_apic_id) {
     // Prepare the trampoline
-    static void *trampoline = NULL;
     if (trampoline == NULL) {
         trampoline = conv_mem_alloc(smp_trampoline_size);
 
@@ -65,7 +263,6 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
         temp_stack = ext_mem_alloc(8192);
     }
 
-    static struct trampoline_passed_info *passed_info = NULL;
     if (passed_info == NULL) {
         passed_info = (void *)(((uintptr_t)trampoline + smp_trampoline_size)
                                - sizeof(struct trampoline_passed_info));
@@ -85,6 +282,13 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
     passed_info->smp_tpl_temp_stack = (uint64_t)(uintptr_t)temp_stack + 8192;
     passed_info->smp_tpl_lapic_setup = smp_configure_apic
         ? (uint64_t)(uintptr_t)lapic_configure_handoff_state : 0;
+#if defined(UEFI) && defined(__x86_64__)
+    if (cc_state_protected()) {
+        passed_info->smp_tpl_target_mode |= 1 << 7;
+        passed_info->smp_tpl_mtrr_restore = (uintptr_t)init_protected_ap;
+        passed_info->smp_tpl_lapic_setup = 0;
+    }
+#endif
 
     asm volatile ("" ::: "memory");
 
@@ -92,38 +296,11 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
     // INIT and SIPIs start no processor whose registers the host cannot set
     // (AMD GHCB 56421 rev. 2.04, 4.3.1).
     if (cc_state_protected()) {
-        return false;
+        return start_es_ap(lapic_id, x2apic);
     }
 #endif
 
-    // Send the INIT IPI
-    if (x2apic) {
-        x2apic_write(LAPIC_REG_ICR0, ((uint64_t)lapic_id << 32) | 0x4500);
-    } else {
-        lapic_icr_wait();
-        lapic_write(LAPIC_REG_ICR1, lapic_id << 24);
-        lapic_write(LAPIC_REG_ICR0, 0x4500);
-    }
-    stall(10000);
-
-    // Send two Startup IPIs per Intel SDM recommendation (Vol 3, 8.4.4.1)
-    for (int j = 0; j < 2; j++) {
-        if (x2apic) {
-            x2apic_write(LAPIC_REG_ICR0, ((uint64_t)lapic_id << 32) |
-                                         ((size_t)trampoline / 4096) | 0x4600);
-        } else {
-            lapic_icr_wait();
-            lapic_write(LAPIC_REG_ICR1, lapic_id << 24);
-            lapic_write(LAPIC_REG_ICR0, ((size_t)trampoline / 4096) | 0x4600);
-        }
-        if (j == 0) {
-            stall(200);
-        }
-    }
-
-    if (!x2apic) {
-        lapic_icr_wait();
-    }
+    send_init_and_sipis(lapic_id, x2apic);
 
     for (int i = 0; i < 100; i++) {
         if (locked_read(&passed_info->smp_tpl_booted_flag) == 1) {
@@ -293,6 +470,9 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
 
     // Try to start all APs
     mtrr_save();
+#if defined(UEFI) && defined(__x86_64__)
+    cc_map_ap_memory(pagemap, true);
+#endif
 
     for (uint8_t *madt_ptr = (uint8_t *)madt->madt_entries_begin;
       (uintptr_t)madt_ptr + 1 < (uintptr_t)madt + madt->header.length;
@@ -416,6 +596,10 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
             }
         }
     }
+
+#if defined(UEFI) && defined(__x86_64__)
+    cc_map_ap_memory(pagemap, false);
+#endif
 
     if (*cpu_count == 0) {
         pmm_free(ret, max_cpus * sizeof(struct limine_mp_info));

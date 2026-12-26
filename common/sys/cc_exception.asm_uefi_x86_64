@@ -1,0 +1,49 @@
+section .text
+
+extern cc_handle_vc
+
+; Passes a struct exception_frame to a handler. The error code is already on
+; the stack.
+%macro handle 1
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rdi
+    push rsi
+    push rbp
+    push rsp
+    push rbx
+    push rdx
+    push rcx
+    push rax
+    cld
+    mov rdi, rsp
+    call %1
+    pop rax
+    pop rcx
+    pop rdx
+    pop rbx
+    add rsp, 8
+    pop rbp
+    pop rsi
+    pop rdi
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    add rsp, 8
+    iretq
+%endmacro
+
+global cc_vc_entry
+cc_vc_entry:
+    handle cc_handle_vc

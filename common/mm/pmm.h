@@ -88,6 +88,10 @@ const struct efi_memory_descriptor *pmm_find_uefi_memory(uint64_t address, uint6
 // Returns whether, by that map, a range is free, unaccepted, or given back by
 // pmm_release_uefi_mem().
 bool pmm_is_free(uint64_t base, uint64_t top);
+
+// Gives whole pages below 4GiB to the firmware as memory of a type that every
+// memory map reserves. Only for use before boot services are left.
+bool pmm_give_to_firmware(void *ptr, uint64_t length, uint32_t type);
 #endif
 #endif
 

@@ -39,6 +39,11 @@ smp_trampoline_start:
     xor eax, eax
     mov cr4, eax
 
+    ; init_protected_ap() does what the host emulates.
+    mov esp, [ebx + (passed_info.temp_stack - smp_trampoline_start)]
+    test dword [ebx + (passed_info.target_mode - smp_trampoline_start)], (1 << 7)
+    jnz .no_ext_apic_id
+
     mov esi, ebx
     mov eax, 1
     xor ecx, ecx
@@ -72,7 +77,6 @@ smp_trampoline_start:
     bts eax, 11
     btr eax, 8
     wrmsr
-    mov esp, [ebx + (passed_info.temp_stack - smp_trampoline_start)]
 
     ; 8-bit APIC IDs before the next AP's INIT and SIPIs.
     test dword [ebx + (passed_info.target_mode - smp_trampoline_start)], (1 << 5)
@@ -190,13 +194,21 @@ parking64:
     add rax, [rbx + (passed_info.hhdm - smp_trampoline_start)]
     call rax
   .skip_lapic_setup64:
+
+    ; init_protected_ap() loads an IDT.
+    lidt [rbx + (invalid_idt - smp_trampoline_start)]
 %endif
 
     mov edi, dword [rbx + (passed_info.smp_info_struct - smp_trampoline_start)]
     add rdi, qword [rbx + (passed_info.hhdm - smp_trampoline_start)]
 
+    ; The host may emulate cpuid, monitor, and mwait. This is read before the
+    ; flag is set, after which the bootstrap processor may unmap the lower
+    ; half.
+    test byte [rbx + (passed_info.target_mode - smp_trampoline_start)], (1 << 7)
     mov eax, 1
     xchg byte [rbx + (passed_info.booted_flag - smp_trampoline_start)], al
+    jnz .loop
 
     ; Check for MONITOR/MWAIT support
     mov eax, 1

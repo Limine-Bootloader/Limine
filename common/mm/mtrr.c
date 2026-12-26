@@ -2,8 +2,10 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <mm/mtrr.h>
 #include <mm/pmm.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/print.h>
 #include <lib/misc.h>
@@ -34,6 +36,9 @@ static void flush_tlb(void) {
 }
 
 uint64_t *saved_mtrrs = NULL;
+// A host may answer otherwise when asked again.
+static uint8_t saved_var_count = 0;
+static bool saved_fixed = false;
 
 void mtrr_save(void) {
     if (saved_mtrrs != NULL) {
@@ -50,6 +55,8 @@ void mtrr_save(void) {
     uint8_t var_reg_count = ia32_mtrrcap & 0xff;
     bool fix_supported = !!(ia32_mtrrcap & ((uint64_t)1 << 8));
 
+    saved_var_count = var_reg_count;
+    saved_fixed = fix_supported;
     saved_mtrrs = ext_mem_alloc((
         (var_reg_count * 2) /* variable MTRRs, 2 MSRs each */
       + 11                  /* 11 fixed MTRRs */
@@ -86,32 +93,34 @@ void mtrr_save(void) {
 }
 
 void mtrr_restore(void) {
-    if (!mtrr_supported()) {
-        return;
-    }
-
-    uint64_t ia32_mtrrcap = rdmsr(0xfe);
-
-    uint8_t var_reg_count = ia32_mtrrcap & 0xff;
-    bool fix_supported = !!(ia32_mtrrcap & ((uint64_t)1 << 8));
-
     if (saved_mtrrs == NULL) {
         return;
     }
+
+    uint8_t var_reg_count = saved_var_count;
+    bool fix_supported = saved_fixed;
 
     bool ints = disable_interrupts();
 
     /* according to the Intel SDM 12.11.7.2 "MemTypeSet() Function",
        we need to follow this procedure before changing MTRR set up */
 
+    bool caches_off = true;
+#if defined(UEFI) && defined(__x86_64__)
+    // A guest's MTRRs change no memory type (AMD APM 24593 rev. 3.46,
+    // 15.25.9), and a TD cannot turn its caches off (Intel TDX Module Base
+    // Specification 348549-009, Table 11.6).
+    caches_off = !cc_state_protected();
+#endif
+
     /* save old cr0 and then enable the CD flag and disable the NW flag */
     uintptr_t old_cr0;
     asm volatile ("mov %%cr0, %0" : "=r"(old_cr0) :: "memory");
-    uintptr_t new_cr0 = (old_cr0 | (1 << 30)) & ~((uintptr_t)1 << 29);
-    asm volatile ("mov %0, %%cr0" :: "r"(new_cr0) : "memory");
-
-    /* then invalidate the caches */
-    asm volatile ("wbinvd" ::: "memory");
+    if (caches_off) {
+        uintptr_t new_cr0 = (old_cr0 | (1 << 30)) & ~((uintptr_t)1 << 29);
+        write_cr("0", new_cr0);
+        asm volatile ("wbinvd" ::: "memory");
+    }
 
     /* flush the TLB */
     flush_tlb();
@@ -150,11 +159,10 @@ void mtrr_restore(void) {
     /* flush the TLB */
     flush_tlb();
 
-    /* then invalidate the caches */
-    asm volatile ("wbinvd" ::: "memory");
-
-    /* restore old value of cr0 */
-    asm volatile ("mov %0, %%cr0" :: "r"(old_cr0) : "memory");
+    if (caches_off) {
+        asm volatile ("wbinvd" ::: "memory");
+        write_cr("0", old_cr0);
+    }
 
     if (ints) {
         enable_interrupts();
