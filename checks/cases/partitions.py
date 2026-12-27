@@ -253,21 +253,21 @@ def gpt_entry_past_disk_end(t):
                 'partition 1 opened, partition 2 not found')
 
 
-def mbr_image(t, label):
-    """An image whose MBR counts 512-byte sectors, with a primary and a
-    logical partition, numbers 1 and 5: FAT volumes, each with its label,
+def mbr_image(t, label, unit=512):
+    """An image whose MBR counts units of that many bytes, with a primary and
+    a logical partition, numbers 1 and 5: FAT volumes, each with its label,
     label and that number, in /m.bin."""
     path = t.path(f'{label}.img')
-    primary = 2048
-    extended = primary + 8192
-    image = bytearray((extended + 10240) * 512)
-    put_record(image, 0, [mbr_entry(0x0e, primary, 8192), mbr_entry(0x05, extended, 10240)])
-    put_record(image, extended, [mbr_entry(0x0e, 2048, 8192)])
+    mib = MiB // unit
+    primary, extended = mib, 5 * mib
+    image = bytearray(10 * MiB)
+    put_record(image, 0, [mbr_entry(0x0e, primary, 4 * mib), mbr_entry(0x05, extended, 5 * mib)])
+    put_record(image, extended * unit // 512, [mbr_entry(0x0e, mib, 4 * mib)])
     with open(path, 'wb') as f:
         f.write(image)
-    for n, lba in ((1, primary), (5, extended + 2048)):
+    for n, lba in ((1, primary), (5, extended + mib)):
         name = f'{label}{n}'
-        Fat(12, label=name, files={'/m.bin': name.encode()}).write_into(path, lba * 512, 8192 * 512, t.workdir)
+        Fat(12, label=name, files={'/m.bin': name.encode()}).write_into(path, lba * unit, 4 * MiB, t.workdir)
     return path
 
 
@@ -283,3 +283,18 @@ def disk_of_2048_byte_blocks(t):
     r = t.kernel_report(m)
     check_report_clean(t, r)
     check_file(t, r, 'module.00', path='/m.bin', data=b'D20481', string='x', media_type=MEDIA_OPTICAL)
+
+
+@check(ports=UEFI_PORTS, tags=['fs', 'partitions', 'disk'])
+def mbr_of_4096_byte_blocks(t):
+    """[spec] The MBR of a disk counts the disk's logical blocks (UEFI 2.11
+    Table 5.2), 4096 bytes here, and so do its EBRs [intent]."""
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    t.limine_files('timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf',
+                                          modules=[(f'hdd(2:{n}):/m.bin', 'x') for n in (1, 5)]), tree)
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path, bootindex=1),
+                       Drive(mbr_image(t, 'D4096', unit=4096), kind='virtio', sector_size=4096)])
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    for i, n in enumerate((1, 5)):
+        check_file(t, r, f'module.{i:02}', path='/m.bin', data=f'D4096{n}'.encode(), string='x', partition=n)
