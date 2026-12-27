@@ -258,10 +258,6 @@ static inline uint64_t tsc_freq_arch(void) {
     ); \
 } while (0)
 
-static inline void sync_icache_range(uintptr_t start, uintptr_t end) {
-    (void)start; (void)end;
-}
-
 #elif defined(__aarch64__)
 
 static inline uint64_t rdtsc(void) {
