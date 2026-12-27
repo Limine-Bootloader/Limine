@@ -644,6 +644,15 @@ __attribute__((unused)) static void check_hhdm_mappings(void) {
     fact("hhdm.unmapped_samples", "%u", unmapped_checked);
     check(ok, "hhdm.mappings", "see above");
 
+#if defined(__x86_64__)
+    // Revisions before 3 always map this page. No large one may span the fixed
+    // MTRRs (Intel SDM 325462-093 Vol. 3A, 14.11.9).
+    struct pt_walk low;
+    if (arch_walk(hhdm_offset + 0x1000, &low)) {
+        check(low.page_size == 4096, "hhdm.low_page", "a page of %lx bytes", low.page_size);
+    }
+#endif
+
     // Base revision 0 alone keeps an identity map.
     struct pt_walk w;
     uint64_t probe = 0;
