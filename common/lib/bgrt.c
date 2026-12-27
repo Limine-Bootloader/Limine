@@ -82,11 +82,4 @@ void bgrt_restore(uint64_t fb_width, uint64_t fb_height) {
     bgrt->header.checksum = 256 - acpi_checksum(bgrt, bgrt->header.length);
 }
 
-#else
-
-void bgrt_restore(uint64_t fb_width, uint64_t fb_height) {
-    (void)fb_width;
-    (void)fb_height;
-}
-
 #endif
