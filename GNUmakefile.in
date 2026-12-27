@@ -291,8 +291,8 @@ check-clean:
 	rm -rf '$(call SHESCAPE,$(BUILDDIR))/checks-build' '$(call SHESCAPE,$(BUILDDIR))/checks-results'
 	find '$(call SHESCAPE,$(SRCDIR))/checks' -type d -name __pycache__ -prune -exec rm -rf {} +
 
-override OVMF_RELEASE := 20261124T171634Z
-override OVMF_SHA256 := b429665f0bba3bd03bdd147508130cc3ff29e195d615711ed0bda89b61455526
+override OVMF_RELEASE := 20261229T233443Z
+override OVMF_SHA256 := 170d7ee9b42b9d070395c2e4d9e44a64836d4abee413efccbfb469b8f880705f
 
 # checks/run-checks makes this, but only for checks that boot UEFI firmware.
 .PHONY: edk2-ovmf-bins
