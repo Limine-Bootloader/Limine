@@ -507,10 +507,6 @@ static struct limine_file get_file(struct file_handle *file, char *cmdline) {
 
         ret.mbr_disk_id = mbr_get_id(vol->backing_dev ?: vol);
 
-        if (vol->guid_valid) {
-            memcpy(&ret.part_uuid, &vol->guid, sizeof(struct limine_uuid));
-        }
-
         if (vol->part_guid_valid) {
             memcpy(&ret.gpt_part_uuid, &vol->part_guid, sizeof(struct limine_uuid));
         }
