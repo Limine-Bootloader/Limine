@@ -286,6 +286,8 @@ override BIOS_IMAGES := \
     quirk-lowered:quirks:LOWERED \
     quirk-badreads:quirks:GOOD_READS=63 \
     quirk-badcd:quirks:GOOD_READS=0,FROM_CD,MAX_SECTORS=8 \
+    quirk-cx48:quirks:CLEAR_CX=0x48 \
+    quirk-cx42:quirks:CLEAR_CX=0x42 \
     quirk-halves:quirks:LOWER_HALVES \
     quirk-halvescd:quirks:LOWER_HALVES,FROM_CD \
     quirk-keyboardoff:quirks:KEYBOARD_OFF \
