@@ -28,6 +28,7 @@
 #include <protos/multiboot2.h>
 #include <protos/efi_boot_entry.h>
 #include <protos/limine.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/misc.h>
 
@@ -305,6 +306,17 @@ static void print_branding(void) {
         print("%s%S...\e[0m", menu_branding_colour, menu_branding, keep);
     }
 }
+
+#if defined(UEFI)
+static void extend_branding(const char *item) {
+    size_t old_len = strlen(menu_branding);
+    size_t item_len = strlen(item);
+    menu_branding = pmm_realloc(menu_branding, old_len + 1, old_len + item_len + 3);
+    memcpy(menu_branding + old_len - 1, ", ", 2);
+    memcpy(menu_branding + old_len + 1, item, item_len);
+    memcpy(menu_branding + old_len + 1 + item_len, ")", 2);
+}
+#endif
 
 static bool parse_rgb_colour_value(const char *str, uint32_t *out) {
     const char *end;
@@ -1807,14 +1819,18 @@ noreturn void _menu(bool first_run) {
     }
     format_fg_rgb_escape(interface_help_colour_bright, help_bright_rgb);
 
+#if defined(UEFI)
     bool custom_branding = false;
+#endif
     {
         char *tmp = config_get_value(NULL, 0, "INTERFACE_BRANDING");
         if (tmp != NULL) {
             size_t len = strlen(tmp) + 1;
             menu_branding = ext_mem_alloc(len);
             memcpy(menu_branding, tmp, len);
+#if defined(UEFI)
             custom_branding = true;
+#endif
         }
     }
     if (menu_branding == NULL) {
@@ -1853,13 +1869,19 @@ noreturn void _menu(bool first_run) {
 #endif
     }
 
-    if (secure_boot_active && !custom_branding) {
-        const char *suffix = ", Secure Boot)";
-        size_t suffix_len = strlen(suffix) + 1;
-        size_t old_len = strlen(menu_branding);
-        menu_branding = pmm_realloc(menu_branding, old_len + 1, old_len + suffix_len);
-        memcpy(menu_branding + old_len - 1, suffix, suffix_len);
+#if defined(UEFI)
+    if (!custom_branding) {
+#if defined(__x86_64__) || defined(__aarch64__)
+        const char *guest = cc_guest_name();
+        if (guest != NULL) {
+            extend_branding(guest);
+        }
+#endif
+        if (secure_boot_active) {
+            extend_branding("Secure Boot");
+        }
     }
+#endif
 
     {
         char *tmp = config_get_value(NULL, 0, "INTERFACE_BRANDING_COLOUR");

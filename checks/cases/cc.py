@@ -4,10 +4,12 @@ from harness.api import check
 from harness.media import HostFile
 from harness.qemu import CheckTimeout
 from harness.report import Report
-from cases._common import boot_entry, entry, kernel_file, read, wait_panic
+from harness.screen import Font
+from cases._common import boot_entry, entry, kernel_file, limine_version, read, wait_panic
 from cases.chainload import efi_chainload, probe, probe_report, probe_then_limine
 from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
                          guid_bzimage, hexint, linux_handoff, versioned_bzimage, x86_report)
+from cases.menu import BRANDING_ARCH
 from cases.multiboot import boot_mb1, mb1_kernel, mb2_kernel
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
@@ -690,3 +692,34 @@ def cc_realm(t, boot):
     """An EFI image and a Linux kernel get all in a Realm that they do outside of
     one."""
     {'chainload': efi_chainload, 'linux': linux_handoff}[boot](t, cc='realm')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'menu'],
+       each={'kind': (*CC_KINDS, 'vtom', 'secure-avic', 'restricted-injection', *PARAVISOR_KINDS)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'menu'], each={'kind': ('tdx',), 'case': ('own-title',)})
+@check(ports=['uefi-aarch64'], tags=['cc', 'menu'],
+       each={'kind': ('realm',), 'case': ('acpi', 'device-tree')})
+def cc_menu_title(t, kind, case=None):
+    """The menu's title names the guest, and fits on a screen of 80 columns,
+    while one of the user's own stays as it is [intent]. The firmware's ACPI
+    tables, or its device tree where it has none, tell how to ask a Realm's
+    monitor."""
+    title = f'Limine {limine_version(t.env)} ({BRANDING_ARCH[t.port.name]}, {CC_NAMES[kind]})'
+    config = 'timeout: no\ninterface_resolution: 640x480\nterm_font_spacing: 0\n' + entry('Test')
+    if case == 'own-title':
+        title = 'A Custom Brand'
+        config = f'interface_branding: {title}\n' + config
+    m = probe_then_limine(t, '', config, cc=kind,
+                          machine_opts=['acpi=off'] if case == 'device-tree' else None)
+    lines = [line.strip() for line in t.wait_text(m, 'ARROWS', font=Font(spacing=0)).lines()]
+    t.expect_eq(next(line for line in lines if line), title, 'title')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'menu'])
+def cc_menu_title_of_vbs(t):
+    """A VM that Hyper-V isolates by itself, whose type is 1, is no
+    confidential computing guest, and the title names none."""
+    config = 'timeout: no\ninterface_resolution: 640x480\nterm_font_spacing: 0\n' + entry('Test')
+    m = probe_then_limine(t, hyperv_leaves(1), config)
+    lines = [line.strip() for line in t.wait_text(m, 'ARROWS', font=Font(spacing=0)).lines()]
+    t.expect_eq(next(line for line in lines if line), f'Limine {limine_version(t.env)} (x86-64, UEFI)', 'title')
