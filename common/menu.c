@@ -28,6 +28,7 @@
 #include <protos/multiboot2.h>
 #include <protos/efi_boot_entry.h>
 #include <protos/limine.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <lib/misc.h>
 
@@ -305,6 +306,17 @@ static void print_branding(void) {
         print("%s%S...\e[0m", menu_branding_colour, menu_branding, keep);
     }
 }
+
+#if defined(UEFI)
+static void extend_branding(const char *item) {
+    size_t old_len = strlen(menu_branding);
+    size_t item_len = strlen(item);
+    menu_branding = pmm_realloc(menu_branding, old_len + 1, old_len + item_len + 3);
+    memcpy(menu_branding + old_len - 1, ", ", 2);
+    memcpy(menu_branding + old_len + 1, item, item_len);
+    memcpy(menu_branding + old_len + 1 + item_len, ")", 2);
+}
+#endif
 
 static bool parse_rgb_colour_value(const char *str, uint32_t *out) {
     const char *end;
@@ -1849,12 +1861,16 @@ noreturn void _menu(bool first_run) {
     }
 
 #if defined(UEFI)
-    if (misc_firmware_secure_boot && !custom_branding) {
-        const char *suffix = ", Secure Boot)";
-        size_t suffix_len = strlen(suffix) + 1;
-        size_t old_len = strlen(menu_branding);
-        menu_branding = pmm_realloc(menu_branding, old_len + 1, old_len + suffix_len);
-        memcpy(menu_branding + old_len - 1, suffix, suffix_len);
+    if (!custom_branding) {
+#if defined(__x86_64__) || defined(__aarch64__)
+        const char *guest = cc_guest_name();
+        if (guest != NULL) {
+            extend_branding(guest);
+        }
+#endif
+        if (misc_firmware_secure_boot) {
+            extend_branding("Secure Boot");
+        }
     }
 #endif
 
