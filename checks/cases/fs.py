@@ -381,6 +381,24 @@ def fs_iso9660_plain(t):
                 'a name only Joliet holds in full is not found')
 
 
+@check(ports=ALL_PORTS, tags=['fs', 'limine-protocol'])
+def fs_whole_disk_uuids(t):
+    """A file of a whole disk with a GPT, here a hybrid ISO, gets the UUID of
+    the disk alone, as part_uuid is that of a partition's filesystem
+    (PROTOCOL.md) [spec]."""
+    data = b'on a whole disk\n' * 20
+    iso = Iso({'/m.bin': data, '/efi.img': bytes(65536)}, volid='GPTCD', uefi_boot='/efi.img')
+    iso.build(t.path('gpt.iso'), t.workdir)
+    tree = kernel_tree(t)
+    t.limine_files(modules_config([('odd(1:):/m.bin', 'whole')]), tree)
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path, bootindex=0), Drive(t.path('gpt.iso'), media='cdrom')])
+    r = boot_report(t, m)
+    check_file(t, r, 'module.00', path='/m.bin', data=data, string='whole', partition=0, media_type=1)
+    unset = '00000000-0000-0000-0000-000000000000'
+    t.require(r['module.00.gpt_disk_uuid'] != unset, 'the disk has a GPT')
+    t.expect_eq((r['module.00.gpt_part_uuid'], r['module.00.part_uuid']), (unset, unset), 'the other UUIDs')
+
+
 @check(ports=ALL_PORTS, tags=['fs'])
 def fs_hashes(t):
     """A path may end in #<hash>: 128 hex digits for BLAKE2b, 64 for BLAKE3 and
