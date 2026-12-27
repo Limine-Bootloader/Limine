@@ -82,7 +82,6 @@ start:
     mov eax, dword [di]
     mov ebp, dword [di+4]
     xor bx, bx
-    mov cx, STAGE2_LOAD_MAX
     call read_sectors
     jc err.4
 
