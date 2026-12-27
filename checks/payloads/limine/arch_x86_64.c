@@ -31,9 +31,6 @@ static inline void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4]) {
     asm volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
 }
 
-void arch_init_output(void) {
-}
-
 void arch_out_char(char c) {
     outb(0xe9, (uint8_t)c);
 }
@@ -680,8 +677,4 @@ void arch_check_late(int base_rev, uint64_t rsdp_phys) {
         report_vtd(find_sdt(rsdp_phys, "DMAR"));
         report_amdvi(find_sdt(rsdp_phys, "IVRS"));
     }
-}
-
-void arch_dtb(const void *dtb) {
-    (void)dtb;
 }

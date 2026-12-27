@@ -280,13 +280,6 @@ void arch_check_entry(int base_rev, uint64_t entry_point) {
     check_pstate_extras(base_rev);
 }
 
-void arch_prepare_aps(void) {
-}
-
-void arch_ap_hook(unsigned slot) {
-    (void)slot;
-}
-
 void arch_check_ap(int base_rev, unsigned slot, struct limine_mp_info *info) {
     uint64_t *st = ap_states[slot];
     char who[24] = "aarch64.ap.";
@@ -308,8 +301,4 @@ void arch_check_late(int base_rev, uint64_t rsdp) {
     (void)base_rev;
     (void)rsdp;
     fact("aarch64.mpidr", "%lx", READ_SYSREG(mpidr_el1) & 0xff00ffffff);
-}
-
-void arch_dtb(const void *dtb) {
-    (void)dtb;
 }
