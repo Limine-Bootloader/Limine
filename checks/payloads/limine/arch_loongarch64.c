@@ -178,13 +178,6 @@ void arch_check_entry(int base_rev, uint64_t entry_point) {
     check_state("loongarch64.bsp", st, base_rev, want_t0, -1, 0);
 }
 
-void arch_prepare_aps(void) {
-}
-
-void arch_ap_hook(unsigned slot) {
-    (void)slot;
-}
-
 void arch_check_ap(int base_rev, unsigned slot, struct limine_mp_info *info) {
     uint64_t *st = ap_states[slot];
     char who[24] = "loongarch64.ap.";
@@ -195,13 +188,4 @@ void arch_check_ap(int base_rev, unsigned slot, struct limine_mp_info *info) {
     check_state(who, st, base_rev, (uint64_t)(uintptr_t)ap_entry, 4, (uint64_t)(uintptr_t)info);
     check(st[ST_PGDH] == bsp_state[ST_PGDH], "loongarch64.ap.pgdh", "AP %u PGDH %lx, BSP %lx", slot,
           st[ST_PGDH], bsp_state[ST_PGDH]);
-}
-
-void arch_check_late(int base_rev, uint64_t rsdp) {
-    (void)base_rev;
-    (void)rsdp;
-}
-
-void arch_dtb(const void *dtb) {
-    (void)dtb;
 }

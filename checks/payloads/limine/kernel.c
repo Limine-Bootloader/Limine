@@ -712,7 +712,11 @@ __attribute__((unused)) static void check_stack(void) {
 static volatile uint32_t aps_in;
 
 void ap_main(struct limine_mp_info *info) {
+#if defined(__x86_64__)
     arch_ap_hook((unsigned)info->extra_argument);
+#else
+    (void)info;
+#endif
     __atomic_fetch_add(&aps_in, 1, __ATOMIC_SEQ_CST);
     halt();
 }
@@ -1056,7 +1060,9 @@ static void check_dtb(void) {
     if (!fdt_magic_ok(dtb)) {
         return;
     }
+#if defined(__riscv)
     arch_dtb(dtb);
+#endif
     fact("dtb.memory_nodes", "%d", fdt_count_root_nodes(dtb, "memory"));
     check(fdt_count_root_nodes(dtb, "memory") == 0, "dtb.no_memory_nodes", "memory nodes remain");
     int len;
@@ -1299,7 +1305,9 @@ static void check_mp(void) {
     check(bsp_entries == 1, "mp.bsp_listed", "BSP listed %d times", bsp_entries);
 
     // Release every AP and see each come up in the state the protocol promises.
+#if defined(__x86_64__)
     arch_prepare_aps();
+#endif
     for (uint64_t i = 0; i < r->cpu_count && slot < MAX_APS; i++) {
         struct limine_mp_info *info = r->cpus[i];
 #if defined(__x86_64__)
@@ -1369,7 +1377,9 @@ static void report_base_revision(void) {
 }
 
 void kmain(void) {
+#if !defined(__x86_64__)
     arch_init_output();
+#endif
     kprintf("\nB LIMINE-TEST variant=%s arch=%s\n", TEST_VARIANT, arch_name());
     fact("entry", "%s", entry_id == ENTRY_REQUEST ? "request" : entry_id == ENTRY_ELF ? "elf" : "unknown");
     report_base_revision();
@@ -1427,13 +1437,19 @@ void kmain(void) {
     check_stack();
     check_misc_features();
     check_modules();
+#if defined(__x86_64__) || defined(__aarch64__)
     uint64_t rsdp_phys = check_firmware_tables();
+#else
+    (void)check_firmware_tables();
+#endif
     check_flanterm();
     check_framebuffers();
     check_tpm();
     check_mp();
+#if defined(__x86_64__) || defined(__aarch64__)
     arch_check_late(base_rev, rsdp_phys);
-#else
+#endif
+#elif defined(__x86_64__) || defined(__aarch64__)
     arch_check_late(base_rev, 0);
 #endif
 
