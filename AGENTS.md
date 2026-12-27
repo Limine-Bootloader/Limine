@@ -66,6 +66,11 @@ Breaking any of these gets a contribution rejected.
    commits in one pull request (discouraged, but not banned). Commits that
    mix it all together are rejected, even where the whole is technically one
    logical change.
+8. **No stubs.** A function exists only on the ports that have a use for it,
+   so that a UEFI one is not there on BIOS, and the code that calls it is under
+   an `#if` too. No function or macro that does nothing or only gives a
+   constant stands in for it on the other ports, unless there is an extremely
+   good reason for one.
 
 ## Running the linter
 
