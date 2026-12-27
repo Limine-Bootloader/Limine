@@ -68,6 +68,34 @@ What is particular to Limine:
 - The structures of an external specification may keep the `typedef`s it gives
   them, such as the PE/COFF ones in `common/lib/pe.c`, and so does the
   `pagemap_t` that `common/mm/vmm.h` defines for each architecture.
+- A function exists only on the ports that have a use for it: its header
+  declares it there alone, and the code that calls it is under an `#if` too.
+  Never does a stub, whether a function or a macro, stand in for it on the
+  other ports to spare its callers that `#if`, unless there is an extremely
+  good reason for one:
+
+  ```c
+  // Banned: a stub on the ports that have no use for the function.
+  #if defined(UEFI)
+  bool disk_connect_all(void);
+  #else
+  static inline bool disk_connect_all(void) {
+      return false;
+  }
+  #endif
+
+  // Allowed: the function is not there, and its caller knows.
+  #if defined(UEFI)
+  bool disk_connect_all(void);
+  #endif
+
+  #if defined(UEFI)
+      if (volume == NULL && disk_connect_all()) {
+          volume = volume_get_by_guid(&guid);
+      }
+  #endif
+  ```
+
 - On RISC-V, the frame pointer is `s0`, never `fp`, which GNU as only knows
   from 2.32 on, in `asm` and in assembly sources alike.
 - NASM sources follow the guides in all that their syntax shares with GNU
