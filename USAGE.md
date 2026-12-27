@@ -60,9 +60,8 @@ inputs does not authenticate them.
 In both cases, use `protocol: efi` for an EFI application or Unified Kernel
 Image (UKI). Limine calls `LoadImage` with the full device path and file
 bytes, then `StartImage`. A path hash cannot replace firmware approval. A
-compressed EFI image also requires a hash on the compressed file. The `uefi`
-and `efi_chainload` aliases work the same way. The `efi_boot_entry` protocol
-requests a firmware boot entry on the next boot.
+compressed EFI image also requires a hash on the compressed file. The
+`efi_boot_entry` protocol requests a firmware boot entry on the next boot.
 
 ## Measured Boot
 

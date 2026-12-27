@@ -507,9 +507,6 @@ struct efi_device_path_protocol *chainload_efi_file_path(const struct file_handl
 noreturn void chainload(char *config, char *cmdline) {
     char *image_path = config_get_value(config, 0, "PATH");
     if (image_path == NULL) {
-        image_path = config_get_value(config, 0, "IMAGE_PATH");
-    }
-    if (image_path == NULL) {
         panic(true, "efi: Image path not specified");
     }
 

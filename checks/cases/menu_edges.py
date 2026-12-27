@@ -96,6 +96,8 @@ def menu_protocol_errors(t):
     foreign = 'efi' if t.port.name == 'bios' else 'bios'
     cases = [('/No protocol\n    path: boot():/boot/kernel.elf\n', 'Boot protocol not specified for this entry'),
              ('/Unknown\n    protocol: nonsense\n', 'Unsupported protocol specified.')]
+    cases += [(f'/Not {proto}\n    protocol: {proto}\n', 'Unsupported protocol specified.')
+              for proto in ('uefi', 'efi_chainload', 'bios_chainload')]
     if not t.port.is_x86:
         cases += [('/MB1\n    protocol: multiboot1\n', 'Unsupported protocol specified.'),
                   ('/MB2\n    protocol: multiboot2\n', 'Unsupported protocol specified.')]

@@ -155,18 +155,6 @@ def efi_chainload_unicode(t):
 
 
 @check(ports=UEFI_PORTS, tags=['chainload'])
-def efi_chainload_aliases(t):
-    """'uefi' and 'efi_chainload' alias 'efi', 'image_path' aliases 'path'."""
-    for proto, key in (('uefi', 'path'), ('efi_chainload', 'image_path'), ('efi', 'image_path')):
-        config = 'timeout: 0\n' + entry('Probe', protocol=proto, cmdline=f'name:{proto}',
-                                        extra=f'{key}: boot():/probe.efi')
-        m, _ = boot_config(t, config, {'/probe.efi': probe(t)})
-        r = probe_report(t, m)
-        t.expect_eq(r['name'], proto, f'{proto} with {key} boots the image')
-        m.stop()
-
-
-@check(ports=UEFI_PORTS, tags=['chainload'])
 def efi_chainload_no_cmdline(t):
     """With no cmdline, an image gets no load options at all; it then reads
     its commands from \\efiprobe.cmd on its volume."""
@@ -271,9 +259,9 @@ def bios_disks(t):
     return d2, d3, marker
 
 
-def boot_bios_chainload(t, entry_opts, protocol='bios', boot_iso=False):
+def boot_bios_chainload(t, entry_opts, boot_iso=False):
     d2, d3, marker = bios_disks(t)
-    config = 'timeout: 0\n' + entry('Chain', protocol=protocol, extra=entry_opts)
+    config = 'timeout: 0\n' + entry('Chain', protocol='bios', extra=entry_opts)
     tree = Tree()
     t.limine_files(config, tree)
     if boot_iso:
@@ -336,7 +324,7 @@ def bios_chainload_partitions(t):
     t.expect_eq(start, d2.parts[1].start_sector, 'entry LBA is the partition start')
     m.stop()
 
-    m, d2, *_ = boot_bios_chainload(t, 'drive: 2\npartition: 5', protocol='bios_chainload')
+    m, d2, *_ = boot_bios_chainload(t, 'drive: 2\npartition: 5')
     r = bootrec_report(t, m)
     t.expect_eq(r['name'], 'D2P5____', 'logical partition 5 boot record ran')
     check_real_mode_entry(t, r, '81', '07be')

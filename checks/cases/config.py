@@ -189,12 +189,33 @@ def config_globals_before_first_entry(t):
 
 
 @check(ports=ALL_PORTS, tags=['config'])
-def config_aliases(t):
-    """kernel_path and kernel_cmdline stand for path and cmdline."""
-    config = 'timeout: 0\n/Test\n    protocol: limine\n    kernel_path: boot():/boot/kernel.elf\n' \
-             '    kernel_cmdline: through the aliases\n'
-    cmdline, _ = boot_config(t, config)
-    t.expect_eq(cmdline, 'through the aliases', 'command line')
+def config_unknown_options(t):
+    """[intent] Options that CONFIG.md does not list are ignored, even where
+    their names resemble those of ones that it does."""
+    extra = 'kernel_cmdline: ignored\nmodule_path: boot():/boot/kernel.elf\nmodule_cmdline: ignored\n'
+    tree = with_kernel(t)
+    tree.add('/boot/limine.conf', kernel_config('taken', extra=extra))
+    m = t.boot(t.boot_disk(tree))
+    r = t.kernel_report(m)
+    t.expect_eq(unescape(r['cmdline']), 'taken', 'command line')
+    t.expect_eq(unescape(r['module.00.string']), '', 'module string')
+    m.stop()
+
+    cases = [('limine', 'kernel_path', 'limine: Executable path not specified'),
+             ('linux', 'kernel_path', 'linux: Kernel path not specified')]
+    if t.port.is_x86:
+        cases += [('multiboot1', 'kernel_path', 'multiboot1: Executable path not specified'),
+                  ('multiboot2', 'kernel_path', 'multiboot2: Executable path not specified')]
+    if t.port.is_uefi:
+        cases.append(('efi', 'image_path', 'efi: Image path not specified'))
+    for protocol, option, want in cases:
+        tree = with_kernel(t)
+        tree.add('/boot/limine.conf',
+                 'timeout: 0\n' + entry('Test', protocol=protocol, extra=f'{option}: boot():/boot/kernel.elf'))
+        m = t.boot(t.boot_disk(tree))
+        msg, _ = wait_panic(t, m)
+        t.expect_eq(msg, want, f'{protocol} with {option} alone')
+        m.stop()
 
 
 def long_text(length):

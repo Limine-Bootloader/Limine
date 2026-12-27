@@ -611,9 +611,6 @@ noreturn void limine_load(char *config, char *cmdline) {
 
     char *kernel_path = config_get_value(config, 0, "PATH");
     if (kernel_path == NULL) {
-        kernel_path = config_get_value(config, 0, "KERNEL_PATH");
-    }
-    if (kernel_path == NULL) {
         panic(true, "limine: Executable path not specified");
     }
 
@@ -1462,17 +1459,11 @@ FEAT_START
         } else {
             size_t config_index = i - (request_has_rev1(module_request) ? module_request->internal_module_count : 0);
 
-            // Try MODULE_STRING first, then fall back to MODULE_CMDLINE
             struct conf_tuple conf_tuple =
                     config_get_tuple(config, config_index, "MODULE_PATH", "MODULE_STRING");
 
             module_path = conf_tuple.value1;
             module_cmdline = conf_tuple.value2;
-
-            if (module_cmdline == NULL) {
-                conf_tuple = config_get_tuple(config, config_index, "MODULE_PATH", "MODULE_CMDLINE");
-                module_cmdline = conf_tuple.value2;
-            }
 
             // Copy cmdline since conf_tuple uses static buffers
             module_cmdline = module_cmdline ? strdup(module_cmdline) : "";

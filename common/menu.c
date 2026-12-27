@@ -384,11 +384,8 @@ static const char *VALID_KEYS[] = {
     "PROTOCOL",
     "CMDLINE",
     "PATH",
-    "KERNEL_CMDLINE",
-    "KERNEL_PATH",
     "MODULE_PATH",
     "MODULE_STRING",
-    "MODULE_CMDLINE",
     "RESOLUTION",
     "TEXTMODE",
     "KASLR",
@@ -402,7 +399,6 @@ static const char *VALID_KEYS[] = {
     "MBR_ID",
     "GPT_GUID",
     "GPT_UUID",
-    "IMAGE_PATH",
     "DTB_PATH",
     "ENTRY",
     "IF_FW_TYPE",
@@ -946,12 +942,9 @@ static inline bool should_skip_entry(struct menu_entry *entry) {
     char *cur_entry_protocol = config_get_value(entry->body, 0, "PROTOCOL");
     if (cur_entry_protocol) {
 #if defined(UEFI)
-        if (strcmp(cur_entry_protocol, "bios") == 0
-         || strcmp(cur_entry_protocol, "bios_chainload") == 0) {
+        if (strcmp(cur_entry_protocol, "bios") == 0) {
 #elif defined(BIOS)
         if (strcmp(cur_entry_protocol, "efi") == 0
-         || strcmp(cur_entry_protocol, "uefi") == 0
-         || strcmp(cur_entry_protocol, "efi_chainload") == 0
          || strcmp(cur_entry_protocol, "efi_boot_entry") == 0) {
 #endif
             entry->skipped = true;
@@ -2521,10 +2514,7 @@ noreturn void boot(char *config) {
 
     char *cmdline;
     {
-        char *tmp = config_get_value(config, 0, "KERNEL_CMDLINE");
-        if (!tmp) {
-            tmp = config_get_value(config, 0, "CMDLINE");
-        }
+        char *tmp = config_get_value(config, 0, "CMDLINE");
         if (tmp == NULL) {
             tmp = "";
         }
@@ -2548,9 +2538,8 @@ noreturn void boot(char *config) {
               || strcmp(proto, "multiboot2") == 0;
 #endif
         bool enrolled_native = config_authenticated && native;
-        if (!enrolled_native && strcmp(proto, "linux") != 0
-         && strcmp(proto, "efi") != 0 && strcmp(proto, "uefi") != 0
-         && strcmp(proto, "efi_chainload") != 0 && strcmp(proto, "efi_boot_entry") != 0) {
+        if (!enrolled_native && strcmp(proto, "linux") != 0 && strcmp(proto, "efi") != 0
+         && strcmp(proto, "efi_boot_entry") != 0) {
             panic(false, "boot: Protocol is unavailable with firmware Secure Boot");
         }
     }
@@ -2588,12 +2577,9 @@ noreturn void boot(char *config) {
         print("Multiboot 2 is not available on non-x86 architectures.\n\n");
 #endif
 #if defined(BIOS)
-    } else if (!strcmp(proto, "bios_chainload")
-            || !strcmp(proto, "bios")) {
+    } else if (strcmp(proto, "bios") == 0) {
 #elif defined(UEFI)
-    } else if (!strcmp(proto, "efi_chainload")
-            || !strcmp(proto, "efi")
-            || !strcmp(proto, "uefi")) {
+    } else if (strcmp(proto, "efi") == 0) {
 #endif
         chainload(config, cmdline);
     }

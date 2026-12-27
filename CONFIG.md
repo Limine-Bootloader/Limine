@@ -270,7 +270,6 @@ Editor control options:
 * `cmdline` - The command line string to be passed to the kernel/executable.
   Can be omitted. The `bios` and `efi_boot_entry` protocols take no command
   line, and ignore it.
-* `kernel_cmdline` - Alias of `cmdline`.
 * `if_fw_type` - Hide the entry if the firmware does not match. Valid values
   are: `BIOS`, `UEFI`
 * `if_arch` - Hide the entry if the current CPU architecture is not in the
@@ -280,9 +279,6 @@ Editor control options:
   not in the space separated list of permitted architectures. See `LOADER_ARCH`
   in [Built-in expansions](#built-in-expansions) for details.
 
-> **NOTE:** `uefi` and `efi_chainload` are aliases of the `efi` protocol
-> option. `bios_chainload` is an alias of the `bios` protocol option.
-
 > **NOTE:** BIOS chainloading entries will be hidden when booting using UEFI
 > and vice-versa.
 
@@ -290,7 +286,6 @@ Editor control options:
 
 * Linux protocol:
   * `path` - The path of the kernel.
-  * `kernel_path` - Alias of `path`.
   * `module_path` - The path to a module (such as initramfs). This option can
     be specified multiple times to specify multiple modules.
   * `resolution` - The resolution to be used. This setting takes the form of
@@ -302,13 +297,11 @@ Editor control options:
 
 * Limine protocol:
   * `path` - The path of the executable.
-  * `kernel_path` - Alias of `path`.
   * `module_path` - The path to a module. This option can be specified multiple
     times to specify multiple modules.
   * `module_string` - A string to be associated with a module. This option can
     also be specified multiple times. It applies to the module described by the
     last module option specified.
-  * `module_cmdline` - Alias of `module_string`.
   * `resolution` - The resolution to be used. This setting takes the form of
     `<width>x<height>x<bpp>`. If the resolution is not available, Limine will
     pick another one automatically. Omitting `<bpp>` will default to 32.
@@ -330,7 +323,6 @@ Editor control options:
 
 * multiboot1 and multiboot2 protocols:
   * `path` - The path of the executable.
-  * `kernel_path` - Alias of `path`.
   * `module_path` - The path to a module. This option can be specified multiple
     times to specify multiple modules.
   * `module_string` - A string to be passed to a module. This option can also
@@ -345,7 +337,6 @@ Editor control options:
 
 * EFI Chainload protocol:
   * `path` - Path of the EFI application to chainload.
-  * `image_path` - Alias of `path`.
   * `resolution` - The resolution to be used. This setting takes the form of
     `<width>x<height>x<bpp>`. If the resolution is not available, Limine will
     pick another one automatically. Omitting `<bpp>` will default to 32.
@@ -455,11 +446,10 @@ wallpapers and fonts without a hash. The firmware verifies EFI applications
 even when the path has a hash.
 
 Without enrollment, Secure Boot permits `linux` with a firmware-verified
-kernel, `efi` (including its aliases), and `efi_boot_entry`. For Linux,
-`module_path` still supplies external initramfs files, which the kernel
-signature does not cover. Limine refuses `dtb_path` and `global_dtb` for
-Linux, ignores custom wallpapers and fonts, and refuses `$` decompression.
-See [Secure Boot](USAGE.md#secure-boot).
+kernel, `efi`, and `efi_boot_entry`. For Linux, `module_path` still supplies
+external initramfs files, which the kernel signature does not cover. Limine
+refuses `dtb_path` and `global_dtb` for Linux, ignores custom wallpapers and
+fonts, and refuses `$` decompression. See [Secure Boot](USAGE.md#secure-boot).
 
 A gzip-compressed resource is indicated by inserting a dollar character (`$`)
 before the resource string. This allows for transparent decompression. For

@@ -258,9 +258,6 @@ noreturn void linux_load(char *config, char *cmdline) {
 
     char *kernel_path = config_get_value(config, 0, "PATH");
     if (kernel_path == NULL) {
-        kernel_path = config_get_value(config, 0, "KERNEL_PATH");
-    }
-    if (kernel_path == NULL) {
         panic(true, "linux: Kernel path not specified");
     }
 

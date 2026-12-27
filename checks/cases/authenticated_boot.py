@@ -391,7 +391,7 @@ def authenticated_enrolled_protocol_whitelist(t):
     t.check('BIOS only' not in text, 'BIOS entry unavailable on UEFI')
     m.stop()
 
-    forbidden = ['unknown']
+    forbidden = ['unknown', 'uefi', 'efi_chainload']
     if not t.port.is_x86:
         forbidden.extend(['multiboot', 'multiboot1', 'multiboot2'])
     for protocol in forbidden:
@@ -669,16 +669,8 @@ def authenticated_panic_halts_without_tpm(t):
 
 
 @check(ports=UEFI_PORTS, tags=TAGS)
-def authenticated_efi_protocol_aliases_and_restrictions(t):
+def authenticated_efi_restrictions(t):
     child = signed_probe(t)
-    for proto in ('uefi', 'efi_chainload'):
-        config = 'timeout: 0\n' + entry('Alias', protocol=proto, path='boot():/kernel.efi',
-                                        cmdline=f'name:{proto} info')
-        m = authenticated_boot(t, config, {'/kernel.efi': child}, tpm=False)
-        report = probe_report(t, m, timeout=120)
-        t.expect_eq(report['name'], proto, f'{proto} alias boots signed image')
-        m.stop()
-
     for config, expected in (
         ('timeout: 0\n' + entry('EFI', protocol='efi', path='$boot():/kernel.efi'),
          'uri: Compressed URIs are unavailable in authenticated boot'),
