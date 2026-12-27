@@ -2,6 +2,7 @@
 ; the first CD's boot image, after giving the BIOS the quirk that one of these
 ; defines picks:
 ;   BAD_EDID: the EDID that VBE/DDC gives has a wrong checksum.
+;   CLEAR_CX: INT 13h clears CX on return from the function given in AH.
 ;   CLOCK_BUSY: of the calls of INT 1Ah AH=02h and AH=04h, CLOCK_BUSY_CALLS in
 ;     a row fail, from that one on, as while the clock is being updated.
 ;   E820_MAP: INT 15h AX=E820h gives a map of 512MiB whose main entry ends off
@@ -109,6 +110,9 @@ relocated:
     mov word [0x400], 0
 %endif
 %ifdef GOOD_READS
+    hook 0x13, int13
+%endif
+%ifdef CLEAR_CX
     hook 0x13, int13
 %endif
 %ifdef LOWER_HALVES
@@ -275,6 +279,19 @@ int13:
 
 good_reads: dw GOOD_READS
 ready: db 0
+%endif
+
+%ifdef CLEAR_CX
+int13:
+    cmp ah, CLEAR_CX
+    je .clear
+    jmp far [cs:old_int]
+.clear:
+    pushf
+    call far [cs:old_int]
+    mov cx, 0
+    sti
+    retf 2
 %endif
 
 %ifdef LOWER_HALVES

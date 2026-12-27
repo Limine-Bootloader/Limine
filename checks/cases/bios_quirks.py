@@ -155,6 +155,20 @@ def bios_a20_null_command(t):
 
 
 @check(ports=['bios'], tags=['disk'])
+def bios_drive_parameters_clear_cx(t):
+    """Stage 1 loads stage 2 even when INT 13h AH=48h clears CX, as on an
+    HP Pavilion dv6-6c35dx booting from its SATA disk [intent]."""
+    boot_with_quirk(t, 'cx48')
+
+
+@check(ports=['bios'], tags=['disk'])
+def bios_reads_clear_cx(t):
+    """Stage 1 keeps its sector count when INT 13h AH=42h clears CX on
+    each read [intent]."""
+    boot_with_quirk(t, 'cx42')
+
+
+@check(ports=['bios'], tags=['disk'])
 def bios_reads_retried(t):
     """Reads failing until the drive is reset, once stage 1 has made its 63 of
     a sector each, are tried again (Ralf Brown's Interrupt List 61, INT 13h
