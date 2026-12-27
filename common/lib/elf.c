@@ -1232,14 +1232,9 @@ again:
 
         uint64_t load_addr = *physical_base + (phdr->p_vaddr - *virtual_base);
 
-        uint64_t this_top = CHECKED_ADD(load_addr, phdr->p_memsz,
-            panic(true, "elf: load_addr + p_memsz overflow"));
-
-        uint64_t mem_base, mem_size;
-
-        uint64_t align = phdr->p_align <= 1 ? 1 : phdr->p_align;
-        mem_base = load_addr & ~(align - 1);
-        mem_size = this_top - mem_base;
+        (void)CHECKED_ADD(
+            load_addr, phdr->p_memsz, panic(true, "elf: load_addr + p_memsz overflow")
+        );
 
         memcpy((void *)(uintptr_t)load_addr, elf + (phdr->p_offset), phdr->p_filesz);
 
@@ -1251,7 +1246,10 @@ again:
             panic(true, "elf: Failed to apply relocations");
         }
 
-        sync_icache_range(mem_base, mem_base + mem_size);
+#if !defined(__i386__) && !defined(__x86_64__)
+        uint64_t align = phdr->p_align <= 1 ? 1 : phdr->p_align;
+        sync_icache_range(load_addr & ~(align - 1), load_addr + phdr->p_memsz);
+#endif
     }
 
     elf64_free_relocations(&reloc_state);

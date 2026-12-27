@@ -537,7 +537,9 @@ again:
         }
     }
 
+#if !defined(__i386__) && !defined(__x86_64__)
     sync_icache_range((uintptr_t)*physical_base, (uintptr_t)*physical_base + image_size);
+#endif
 
     if (image_size_before_bss) {
         *image_size_before_bss = image_size;
