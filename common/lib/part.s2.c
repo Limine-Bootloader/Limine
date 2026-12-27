@@ -605,13 +605,7 @@ static int gpt_get_part(struct volume *ret, struct volume *volume, int partition
     ret->sect_count  = sect_count_result;
     ret->backing_dev = volume;
 
-    struct guid guid;
-    if (!fs_get_guid(&guid, ret)) {
-        ret->guid_valid = false;
-    } else {
-        ret->guid_valid = true;
-        ret->guid = guid;
-    }
+    ret->guid_valid = false;
 
     char *fslabel = fs_get_label(ret);
     if (fslabel == NULL) {
@@ -927,13 +921,7 @@ static int mbr_get_logical_part(struct volume *ret, struct volume *extended_part
     ret->backing_dev = extended_part->backing_dev;
     ret->extended = extended_part;
 
-    struct guid guid;
-    if (!fs_get_guid(&guid, ret)) {
-        ret->guid_valid = false;
-    } else {
-        ret->guid_valid = true;
-        ret->guid = guid;
-    }
+    ret->guid_valid = false;
 
     char *fslabel = fs_get_label(ret);
     if (fslabel == NULL) {
@@ -1072,13 +1060,7 @@ static int mbr_get_part(struct volume *ret, struct volume *volume, int partition
     ret->sect_count  = entry.sect_count;
     ret->backing_dev = volume;
 
-    struct guid guid;
-    if (!fs_get_guid(&guid, ret)) {
-        ret->guid_valid = false;
-    } else {
-        ret->guid_valid = true;
-        ret->guid = guid;
-    }
+    ret->guid_valid = false;
 
     char *fslabel = fs_get_label(ret);
     if (fslabel == NULL) {

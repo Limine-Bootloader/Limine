@@ -418,8 +418,7 @@ A resource can be one of the following:
   is often the case for optical media).
 * `guid` - The `argument` takes the form of a GUID/UUID, such as
   `guid(736b5698-5ae1-4dff-be2c-ef8f44a61c52):/...`. The GUID is that of either
-  a filesystem, when available, or a GPT partition GUID, when using GPT, in a
-  unified namespace.
+  a GPT partition or a whole GPT disk.
 * `uuid` - Alias of `guid`.
 * `fslabel` - The `argument` is the name of the filesystem label of a
   partition, or of a whole volume where the filesystem occupies the entire
