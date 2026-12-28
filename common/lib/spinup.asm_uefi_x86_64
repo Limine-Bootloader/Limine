@@ -19,6 +19,9 @@ extern gdt
 extern spinup_low_go32
 extern spinup_low_stack_top
 
+; Set by prepare_spinup_tramp().
+extern misc_spinup_efer
+
 global common_spinup
 bits 64
 common_spinup:
@@ -79,6 +82,7 @@ common_spinup:
     push32 edx
 
     mov rbx, [rel spinup_low_go32]
+    mov ebp, [rel misc_spinup_efer]
 
     push 0x18
     push rbx
@@ -103,7 +107,7 @@ spinup_go32:
     mov cr0, eax
 
     mov ecx, 0xc0000080
-    xor eax, eax
+    mov eax, ebp
     xor edx, edx
     wrmsr
 

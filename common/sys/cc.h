@@ -19,6 +19,10 @@ int cc_guest(void);
 uint64_t cc_private_bit(void);
 uint64_t cc_shared_bit(void);
 
+// Returns whether this is an L2 VM of a TD, which looks like an ordinary
+// machine.
+bool cc_is_td_under_paravisor(void);
+
 // As cc_shared_bit(), but also for guests under a paravisor.
 uint64_t cc_framebuffer_bit(uint64_t address);
 

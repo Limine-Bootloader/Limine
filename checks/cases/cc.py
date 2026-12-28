@@ -1,6 +1,8 @@
 from harness.api import check
+from harness.report import Report
 from cases._common import entry, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
+from cases.linux import bzimage, hexint, x86_report
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
 # Limine in confidential computing guests.
@@ -168,3 +170,19 @@ def cc_vtom_by_hyperv(t, says):
         message = f'efi_pt: Memory is marked by {1 << 28:#x}, which is no single bit above all its addresses'
     msg, _ = wait_panic(t, probe_then_limine(t, commands, 'timeout: 0\n', cc='vtom'))
     t.expect_eq(msg, message, 'panic')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('none', *PARAVISOR_KINDS)})
+def cc_efer_in_32bit_mode(t, kind):
+    """A kernel that is entered in 32-bit mode finds EFER clear, EFER.NXE
+    included, but in a TD under a paravisor, which refuses to have that
+    cleared."""
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, 'msr:c0000080', config, {'/bzImage': bzimage(t)}, cc=None if kind == 'none' else kind)
+    r = x86_report(t, m)
+    firmware = Report(m.stream('debugcon').text(), 'B EFIPROBE')
+    t.require(firmware.hex('msr.c0000080') & 1 << 11, 'EFER.NXE set by the firmware')
+    t.require('K mode=32' in r.raw, 'entered in 32-bit mode')
+    # An SEV-SNP guest finds EFER.SVME set, whatever it writes.
+    expected = {'none': 0, 'paravisor-snp': 1 << 12, 'paravisor-tdx': 1 << 11}[kind]
+    t.expect_eq(hexint(r, 'reg.efer'), expected, 'EFER')
