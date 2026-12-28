@@ -509,6 +509,11 @@ bool efi_leave_boot_services(void) {
 
     const size_t EFI_COPY_MAX_ENTRIES = efi_copy_alloc / efi_desc_size;
 
+#if defined(__x86_64__)
+    uint64_t svsm_base, svsm_top;
+    cc_svsm_memory(&svsm_base, &svsm_top);
+#endif
+
 #if defined(__x86_64__) || defined(__i386__)
     asm volatile ("cli" ::: "memory");
 #elif defined(__aarch64__)
@@ -543,6 +548,16 @@ bool efi_leave_boot_services(void) {
         for (uint64_t cur = base; cur < top;) {
             uint64_t run_top = top;
             uint32_t type = orig_entry->type;
+
+#if defined(__x86_64__)
+            // As in init_memmap().
+            if (cur < svsm_base) {
+                run_top = MIN(run_top, svsm_base);
+            } else if (cur < svsm_top) {
+                type = EFI_RESERVED_MEMORY_TYPE;
+                run_top = MIN(run_top, svsm_top);
+            }
+#endif
 
             for (size_t j = 0; j < untouched_memmap_entries; j++) {
                 if (untouched_memmap[j].type != MEMMAP_USABLE)

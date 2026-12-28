@@ -38,6 +38,9 @@ bool cc_is_ram(uint64_t address);
 
 uint64_t cc_memory_top(void);
 
+// Gives the range that an SVSM keeps to itself, which is empty without one.
+void cc_svsm_memory(uint64_t *base, uint64_t *top);
+
 // Returns whether the host is kept out of the guest's registers, so that what
 // it emulates raises #VC or #VE.
 bool cc_state_protected(void);

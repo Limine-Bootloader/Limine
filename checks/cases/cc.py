@@ -2,6 +2,7 @@ import re
 
 from harness.api import check
 from harness.media import HostFile
+from harness.qemu import CheckTimeout
 from harness.report import Report
 from cases._common import boot_entry, entry, kernel_file, read, wait_panic
 from cases.chainload import efi_chainload, probe, probe_report, probe_then_limine
@@ -421,21 +422,22 @@ def types_of_pages(entries, base, count):
 
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
        each={'kind': ('sev-snp', 'tdx', 'tdx-huge-pages'), 'accepted': ('none', 'one-page')})
-@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'kind': ('vtom',), 'accepted': ('one-page',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('vtom', 'svsm'), 'accepted': ('one-page',)})
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
        each={'kind': ('vtom', 'vtom-bit-47'), 'accepted': ('one-page',), 'ghcb': ('shared-address',)})
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
-       each={'kind': ('sev-snp', 'vtom', 'vtom-bit-47'), 'accepted': ('none', 'one-page'),
+       each={'kind': ('sev-snp', 'vtom', 'vtom-bit-47', 'svsm'), 'accepted': ('none', 'one-page'),
              'host': ('stops-often',)})
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
        each={'kind': ('sev-snp',), 'accepted': ('few-pages',), 'host': ('stops-often',)})
 def cc_unaccepted_memory(t, kind, accepted, ghcb='address', host='plain'):
     """A kernel gets the memory that the firmware leaves unaccepted, here above
     4GiB, accepted and usable in both of its memory maps, also where a page of
-    it is accepted already, the firmware's GHCB is mapped by vTOM's bit alone,
-    or the host stops within a request, or for each page that it has assigned
-    already (AMD GHCB 56421 rev. 2.04, 4.1.6). The pages of 2MiB that the host
-    of a TD maps stay whole."""
+    it is accepted already, an SVSM has to accept it, the firmware's GHCB is
+    mapped by vTOM's bit alone, or the host stops within a request, or for each
+    page that it has assigned already (AMD GHCB 56421 rev. 2.04, 4.1.6). The
+    pages of 2MiB that the host of a TD maps stay whole."""
     base, size = 1 << 32, 129 << 20
     commands = 'memmap'
     if accepted != 'none' or host == 'stops-often':
@@ -444,6 +446,8 @@ def cc_unaccepted_memory(t, kind, accepted, ghcb='address', host='plain'):
     pages = {'none': (), 'one-page': (0,), 'few-pages': (0, 5, 6, 511, 1022, 128 * 256 + 3)}[accepted]
     accept = 'tdaccept' if kind.startswith('tdx') else 'snpaccept'
     commands += ''.join(f' {accept}:{base + page * 4096:x}' for page in pages)
+    if kind == 'svsm':
+        commands += ' svsm'
     if ghcb == 'shared-address':
         commands += ' ebsghcb'
     config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline='highpages')
@@ -463,7 +467,7 @@ def cc_unaccepted_memory(t, kind, accepted, ghcb='address', host='plain'):
 
 
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
-       each={'kind': ('sev-snp', 'vtom', 'tdx'), 'memory': ('whole', 'cut')})
+       each={'kind': ('sev-snp', 'vtom', 'svsm', 'tdx'), 'memory': ('whole', 'cut')})
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
        each={'kind': ('sev-snp', 'tdx'), 'memory': ('whole',),
              'image': ('old-version', 'without-version', 'behind-payload')})
@@ -480,6 +484,8 @@ def cc_unaccepted_memory_table(t, kind, memory, image='before-payload'):
     }[memory]
     commands = [f'mapentry:0:{base + first * 4096:x}:{count:x}' for first, count in cuts] + ['memmap']
     commands += [f'{"tdaccept" if kind == "tdx" else "snpaccept"}:{base + page * 4096:x}' for page in accepted]
+    if kind == 'svsm':
+        commands.append('svsm')
     versions = {'old-version': '5.14.0', 'without-version': None}
     kernel = versioned_bzimage(t, versions.get(image, '6.12.0'), 'below4g')
     kernel = guid_bzimage(t, 'before-payload' if image in versions else image, kernel)
@@ -561,6 +567,52 @@ def cc_ghcb_elsewhere(t, kind, address='plain'):
     t.expect_eq([e for e in e820 if base <= e[1] < base + size], [(2, base, size)], 'the memory in the e820 map')
 
 
+def under_svsm(smp):
+    """The EFI probe's commands for Limine to run under its SVSM. The firmware
+    has no calling areas to start other processors anew by when boot services
+    are left, so it is not told of that where there are any."""
+    return 'svsm' if smp == 1 else 'ebsignore svsm'
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'processor': ('incoherent', 'coherent')})
+def cc_accepted_memory_evicted(t, processor):
+    """Limine reads every page that it accepts, to evict what the host may have
+    left in the caches (AMD-SB-3014), unless the processor has COHERENCY_SFW_NO
+    (AMD APM 24594 rev. 3.39, E.4.17). The EFI probe's SVSM gives a page back
+    to the host, so that reading it stops the guest."""
+    page = 0x1004ab000
+    # EBX has the bit, and the position of the C-bit.
+    ebx = (1 << 31 if processor == 'coherent' else 0) | 51
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, f'ebsignore hostcpuid:8000001f:1a:{ebx:x} svsmloses:{page:x} svsm', config,
+                          {'/bzImage': bzimage(t, 'below4g')}, cc='svsm', memory='641M',
+                          machine_opts=['max-ram-below-4g=512M'])
+    try:
+        x86_report(t, m)
+        t.expect_eq(processor, 'coherent', 'the processor of a guest that is not stopped')
+    except CheckTimeout as stopped:
+        t.expect_eq(processor, 'incoherent', f'the processor of a guest that is stopped ({stopped})')
+        t.check(f'{page:#x}' in str(stopped), f'the page that it is stopped for: {stopped}')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'smp': (1, 4)})
+def cc_svsm_linux(t, smp):
+    """A kernel gets under an SVSM what it does in other SEV-SNP guests. Both
+    of its memory maps reserve the SVSM's memory, which the firmware's gives
+    away."""
+    cmdline = 'console=ttyS0'
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline=cmdline)
+    m = probe_then_limine(t, under_svsm(smp), config, {'/bzImage': bzimage(t, 'below4g')}, cc='svsm', smp=smp)
+    r = x86_report(t, m)
+    t.expect_eq(r['mode'], '64', 'the entry point taken')
+    check_flat_segments(t, r)
+    check_zero_page(t, r, cmdline, [])
+    svsm_base, svsm_size, _ = numbers([probe_report(t, m)['svsm']])[0]
+    for name, reserved, entries in zip(('e820', 'EFI'), (2, 0), memory_maps(r)):
+        found = {kind for kind, base, size in entries if base < svsm_base + svsm_size and base + size > svsm_base}
+        t.expect_eq(found, {reserved}, f"the SVSM's memory in the {name} map")
+
+
 @check(ports=['uefi-x86-64'], tags=['cc', 'multiboot1', 'multiboot2'],
        each={'protocol': ('multiboot1', 'multiboot2'), 'kind': (*CC_KINDS, *PARAVISOR_KINDS)})
 def cc_multiboot(t, protocol, kind):
@@ -603,6 +655,18 @@ def cc_limine_framebuffer_of_vbs(t):
     t.expect_eq([re.sub(r' region \d+', '', failure) for failure in r.failures],
                 [f'hhdm.mapped: framebuffer page {base:x} mapped=1 phys={base | 1 << 47:x} w=1',
                  'hhdm.mappings: see above'], 'what is not mapped at its own address')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'])
+def cc_vmpl_without_svsm(t):
+    """Outside of VMPL 0 and without an SVSM, Limine cannot accept memory, so
+    what the firmware leaves unaccepted is reserved."""
+    base, size = 1 << 32, 129 << 20
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, 'ebsignore svsmhidden svsm', config, {'/bzImage': bzimage(t, 'below4g')}, cc='svsm',
+                          memory='641M', machine_opts=['max-ram-below-4g=512M'])
+    e820, _ = memory_maps(x86_report(t, m))
+    t.expect_eq(runs(types_of_pages(e820, base, size // 4096)), [(0, 2)], 'the memory in the e820 map')
 
 
 @check(ports=['uefi-aarch64'], tags=['cc', 'chainload', 'linux'],

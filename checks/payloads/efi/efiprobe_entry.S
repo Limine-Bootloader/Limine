@@ -116,6 +116,33 @@ efiprobe_enable_la57:
     retq
 .size efiprobe_enable_la57, . - efiprobe_enable_la57
 
+// Sets the RSP and RIP of the VMSA in %rdi to return to the caller, and goes
+// on at %rcx, on the stack in %rsi and the page tables in %rdx.
+.globl efiprobe_split
+.type efiprobe_split, %function
+efiprobe_split:
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, 0x1d8(%rdi)
+    leaq .Lsplit(%rip), %rax
+    movq %rax, 0x178(%rdi)
+    movq %rdx, %cr3
+    movq %rsi, %rsp
+    callq *%rcx
+.Lsplit:
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    retq
+.size efiprobe_split, . - efiprobe_split
+
 .section .rodata
 .balign 8
 // Null, 32-bit code, data, and 64-bit code
