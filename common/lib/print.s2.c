@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <flanterm.h>
 #include <lib/print.h>
 #include <lib/misc.h>
 #include <lib/term.h>
@@ -206,33 +207,42 @@ void vprint(const char *fmt, va_list args) {
     }
 
 out:
+    print_raw(print_buf, print_buf_i);
+}
+
+void print_raw(const char *buf, size_t len) {
+#if defined(BIOS)
+    if (!quiet && !stage3_loaded) {
+        s2_print(buf, len);
+    }
+    if (!quiet && stage3_loaded) {
+#else
     if (!quiet) {
-#if defined(BIOS)
-        if (stage3_loaded) {
 #endif
-            FOR_TERM(flanterm_write(TERM, print_buf, print_buf_i));
-#if defined(BIOS)
-        } else {
-            s2_print(print_buf, print_buf_i);
-        }
-#endif
+        FOR_TERM(flanterm_write(TERM, buf, len));
     }
 
-    for (size_t i = 0; i < print_buf_i; i++) {
+    for (size_t i = 0; i < len; i++) {
 #if defined(__x86_64__) || defined(__i386__)
         if (E9_OUTPUT) {
-            outb(0xe9, print_buf[i]);
+            outb(0xe9, buf[i]);
         }
 #endif
 #if defined(BIOS)
         if (stage3_loaded && ((!quiet && serial) || COM_OUTPUT)) {
-            if (!isprint(print_buf[i])) {
-                switch (print_buf[i]) {
-                    case '\r': case '\n': case '\e': break;
-                    default: continue;
+            if (!isprint(buf[i])) {
+                switch (buf[i]) {
+                    case '\r':
+                    case '\n':
+                    case '\e': {
+                        break;
+                    }
+                    default: {
+                        continue;
+                    }
                 }
             }
-            term_serial_out(print_buf[i]);
+            term_serial_out(buf[i]);
         }
 #endif
     }

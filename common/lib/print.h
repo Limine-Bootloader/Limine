@@ -3,9 +3,11 @@
 
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 extern bool verbose;
 
+void print_raw(const char *buf, size_t len);
 void print(const char *fmt, ...);
 void vprint(const char *fmt, va_list args);
 
