@@ -1317,11 +1317,11 @@ static bool find_entry_by_path(const char *path, struct menu_entry *current_entr
                 ret = true;
                 break;
             } else if (current_entry->sub != NULL) {
-                if (expand_dirs) {
-                    current_entry->expanded = true;
-                }
                 ret = find_entry_by_path(rest, current_entry->sub,
                                          idx + 1, found_entry, found_index, expand_dirs);
+                if (ret && expand_dirs) {
+                    current_entry->expanded = true;
+                }
                 break;
             }
         }
