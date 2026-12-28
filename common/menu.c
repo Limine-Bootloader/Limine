@@ -120,8 +120,9 @@ static uint64_t parse_timeout_ms(const char *str) {
             if (multiplier != 0) {
                 milliseconds += (*str - '0') * multiplier;
                 multiplier /= 10;
-            } else if (*str != '0' && milliseconds < 999) {
+            } else if (*str != '0') {
                 milliseconds++;
+                break;
             }
 
             str++;
