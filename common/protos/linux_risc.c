@@ -673,9 +673,12 @@ noreturn static void jump_to_kernel(struct boot_param *p) {
     if (entry_offset >= p->kernel_size) {
         panic(false, "linux: kernel entry point lies outside the image");
     }
-    void *entry = p->kernel_base + entry_offset;
+    // The firmware need not map the kernel's physical address as executable.
+    // The cached window needs no page tables (LoongArch Reference Manual,
+    // Volume 1, V1.11, 5.2.1).
+    uintptr_t entry = (uint64_t)0x9 << 60 | ((uintptr_t)p->kernel_base + entry_offset);
 
-    printv("linux: kernel entry point at %p\n", entry);
+    printv("linux: kernel entry point at %p\n", (void *)entry);
 
     sync_icache_range((uintptr_t)p->kernel_base, (uintptr_t)p->kernel_base + p->kernel_size);
 
