@@ -60,7 +60,7 @@ def gterm_font_scale(t):
     """term_font_scale scales glyphs by 1 to 8 in each direction; any other
     value is as if unset, which below 2560x1440 is 1x1, and 2x2 from there."""
     for value, sx, sy in (('2x2', 2, 2), ('2x1', 2, 1), ('1x2', 1, 2), ('9x9', 1, 1), ('0x2', 1, 1),
-                          ('big', 1, 1)):
+                          ('big', 1, 1), ('2x2x2', 1, 1), ('2x2s', 1, 1), ('4294967298x2', 1, 1)):
         m = boot_menu(t, menu(f'term_font_scale: {value}\n'))
         t.wait_text(m, 'ARROWS', font=Font(scale_x=sx, scale_y=sy))
         m.stop()
