@@ -4230,6 +4230,9 @@ asm (
     ".balign 8\n\t"
     "efiprobe_spin_pen:\n\t"
     ".quad 0\n\t"
+    "mrs x0, currentel\n\t"
+    "cmp x0, #(1 << 2)\n\t"
+    "b.eq .Lspin_pen_wait\n\t"
     "msr ttbr0_el1, xzr\n\t"
     "msr ttbr1_el1, xzr\n\t"
     "msr tcr_el1, xzr\n\t"
@@ -4248,11 +4251,14 @@ asm (
 );
 extern const uint8_t efiprobe_spin_pen[], efiprobe_spin_pen_end[];
 
-// spinpen:ADDRESS starts the second CPU over PSCI, by SMC, in a pen there, as
-// firmware does that has the OS release its CPUs through a spin table.
+// spinpen:ADDRESS[:TYPE] starts the second CPU over PSCI, by SMC, or HVC at
+// EL1, in a pen there, as firmware does that has the OS release its CPUs
+// through a spin table. Its memory is of that type (hex), or reserved.
 static efi_status cmd_spinpen(const char *arg) {
-    efi_physical_address pen = parse_hex(arg, NULL);
-    efi_status s = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_RESERVED_MEMORY_TYPE, 1, &pen);
+    const char *end;
+    efi_physical_address pen = parse_hex(arg, &end);
+    uint32_t type = *end == ':' ? (uint32_t)parse_hex(end + 1, NULL) : EFI_RESERVED_MEMORY_TYPE;
+    efi_status s = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, type, 1, &pen);
     if (s != EFI_SUCCESS) {
         return s;
     }
@@ -4278,11 +4284,18 @@ static efi_status cmd_spinpen(const char *arg) {
     register uint64_t x2 asm ("x2") = entry;
     register uint64_t x3 asm ("x3") = 0;
     asm volatile (
-        "smc #0"
+        "mrs x4, currentel\n\t"
+        "cmp x4, #(1 << 2)\n\t"
+        "b.eq 1f\n\t"
+        "smc #0\n\t"
+        "b 2f\n\t"
+        "1:\n\t"
+        "hvc #0\n\t"
+        "2:"
         : [x0] "+r"(x0), [x1] "+r"(x1), [x2] "+r"(x2), [x3] "+r"(x3)
         :
         : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
-          "x17", "memory"
+          "x17", "cc", "memory"
     );
     return x0 == 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
 }
@@ -4340,6 +4353,43 @@ static void cmd_memattr(char *arg) {
     bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
     bs->hdr.crc32 = crc;
     out("K memattr=%x %x\n", (uint64_t)base, (uint64_t)MEMATTR_PAGES * 4096);
+}
+
+static uint32_t retyped_from, retyped_to;
+
+EFI_API static efi_status retyped_get_memory_map(
+    size_t *size,
+    struct efi_memory_descriptor *map,
+    size_t *key,
+    size_t *desc_size,
+    uint32_t *desc_version
+) {
+    efi_status status = real_get_memory_map(size, map, key, desc_size, desc_version);
+    if (status != EFI_SUCCESS) {
+        return status;
+    }
+    for (size_t offset = 0; offset < *size; offset += *desc_size) {
+        struct efi_memory_descriptor *entry = (void *)((uint8_t *)map + offset);
+        if (entry->type == retyped_from && (entry->attribute & EFI_MEMORY_WB) != 0) {
+            entry->type = retyped_to;
+            entry->number_of_pages = retyped_to == UINT32_MAX ? 0 : entry->number_of_pages;
+        }
+    }
+    return EFI_SUCCESS;
+}
+
+// retype:FROM:TO has the memory map give memory of one type as another (both
+// hex), or leave it out for ffffffff.
+static void cmd_retype(const char *arg) {
+    const char *end;
+    retyped_from = (uint32_t)parse_hex(arg, &end);
+    retyped_to = (uint32_t)parse_hex(end + 1, NULL);
+    real_get_memory_map = bs->get_memory_map;
+    bs->get_memory_map = retyped_get_memory_map;
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
 }
 
 #if defined(__x86_64__)
@@ -4715,6 +4765,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_seedtable(tok + 10);
         } else if (sprefix(tok, "memattr:")) {
             cmd_memattr(tok + 8);
+        } else if (sprefix(tok, "retype:")) {
+            cmd_retype(tok + 7);
         } else if (sprefix(tok, "fragment:")) {
             cmd_fragment(tok + 9);
         } else if (sprefix(tok, "smbios3:")) {

@@ -905,6 +905,15 @@ static bool try_start_ap(int boot_method, uint64_t method_ptr,
         stall(AP_START_STALL_US);
     }
 
+    // A Realm's host may only run the processor once the kernel has this
+    // memory.
+    if (boot_method == BOOT_WITH_PSCI_SMC && cc_guest_name() != NULL) {
+        panic(
+            false, "smp: The Realm's host does not run the processor with MPIDR %X",
+            info_struct->mpidr
+        );
+    }
+
     return false;
 }
 
@@ -1108,6 +1117,13 @@ static struct limine_mp_info *try_dtb_smp( void *dtb,
             | ((uint64_t)bytes[1] << 16)
             | ((uint64_t)bytes[2] << 8)
             | ((uint64_t)bytes[3]);
+
+        // A Realm's host gives the tree, and must not have its monitor asked
+        // for anything but PSCI (Arm SMCCC DEN0028 1.6 G, Table 6-4).
+        if (cc_guest_name() != NULL && (psci_cpu_on & 0xbfffffe0) != 0x84000000) {
+            printv("smp: %x is no function ID of PSCI\n", psci_cpu_on);
+            return NULL;
+        }
     }
 
     int address_cells = fdt_address_cells(dtb, cpus);
@@ -1229,6 +1245,15 @@ static struct limine_mp_info *try_dtb_smp( void *dtb,
                 | ((uint64_t)bytes[5] << 16)
                 | ((uint64_t)bytes[6] << 8)
                 | ((uint64_t)bytes[7]);
+
+            // A Realm's host gives the address, and must not have memory in
+            // use written to by it.
+            uint64_t type = pmm_check_type(method_ptr);
+            bool in_use = type != MEMMAP_RESERVED && type != (uint64_t)-1;
+            if (cc_guest_name() != NULL && (method_ptr % 8 != 0 || in_use)) {
+                printv("smp: cpu-release-addr is misaligned, or in memory that is in use\n");
+                continue;
+            }
         } else {
             printv("smp: illegal enable-method: '%s'\n", prop);
             continue;

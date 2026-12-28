@@ -184,6 +184,29 @@ def dtb_smp_aarch64(t):
         t.expect_eq(mp(boot_smp(t, dtb))[1], 0, f'{what}: no AP started')
 
 
+@check(ports=['uefi-aarch64'], tags=['limine-protocol', 'smp', 'dtb'],
+       each={'memory': ('reserved', 'unlisted', 'boot-services', 'runtime-services')})
+def dtb_smp_spin_table_memory(t, memory):
+    """At EL1, where Realms run, Limine starts a processor by a spin table
+    wherever its release address is, outside of a Realm."""
+    pen = 0x50000000
+    # The type of the unlisted one is a loader's own, for the probe to know it
+    # by.
+    memory_type = {'reserved': 0, 'unlisted': 0x80000001, 'boot-services': 4, 'runtime-services': 6}[memory]
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', extra='dtb_path: boot():/boot/test.dtb')
+    dtb = arm_tree(t, [arm_cpu(0), arm_cpu(1, method='spin-table', **{'cpu-release-addr': (0, pen)})])
+    m = probe_then_limine(t, f'retype:80000001:ffffffff spinpen:{pen:x}:{memory_type:x}', config,
+                          {'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), '/boot/test.dtb': dtb},
+                          smp=2, machine_opts=['acpi=off'])
+    r = t.kernel_report(m)
+    t.require('K spinpen=0' in m.stream(t.kernel_channel).text(), 'the processor put in the pen')
+    check_report_clean(t, r)
+    t.expect_eq(r.int('aarch64.el'), 1, 'the EL of the BSP')
+    t.expect_eq(any(int(e.split()[0], 16) <= pen < sum(int(v, 16) for v in e.split()[:2])
+                    for e in r.indexed('memmap')), memory != 'unlisted', 'the memory map has the pen')
+    t.expect_eq(r.int('mp.aps_started'), 1, 'processors that the spin table started')
+
+
 @check(ports=['uefi-aarch64'], tags=['limine-protocol', 'smp', 'dtb'])
 def dtb_smp_spin_table_el2(t):
     """An AP that firmware holds at EL2 for a spin table, with the MMU bit of
