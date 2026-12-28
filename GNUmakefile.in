@@ -242,6 +242,7 @@ endif
 $(call MKESCAPE,$(BINDIR))/limine: $(call MKESCAPE,$(BUILDDIR))/GNUmakefile $(call MKESCAPE,$(BINDIR))/Makefile $(call MKESCAPE,$(SRCDIR))/host/limine.c $(if $(filter $(BUILD_BIOS),limine-bios),$(call MKESCAPE,$(BINDIR))/limine-bios-hdd.h) $(addprefix $(call MKESCAPE,$(BUILDDIR))/host-build/,CC CFLAGS CPPFLAGS LDFLAGS LIBS)
 	$(SED) 's/%VERSION%/@PACKAGE_VERSION@/g;s/%COPYRIGHT%/@LIMINE_COPYRIGHT@/g' <'$(call SHESCAPE,$(SRCDIR))/host/limine.c' >'$(call SHESCAPE,$(BINDIR))/limine.c'
 	$(MAKE) -C '$(call SHESCAPE,$(BINDIR))' limine \
+		$(if $(LIMINE_NO_BIOS),BIOS_HEADER=) \
 		CC="$(CC)" \
 		CFLAGS="$(CFLAGS) -Wall -Wextra $(WERROR_FLAG)" \
 		CPPFLAGS='$(CPPFLAGS) $(LIMINE_NO_BIOS) $(call SHESCAPE,-DLIMINE_DATADIR='"$(call SHESCAPE,$(call CESCAPE,$(datarootdir)))/limine"')' \
