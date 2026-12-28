@@ -44,4 +44,83 @@
 .section .text
 HANDLER efiprobe_pf_entry, efiprobe_answer_pf, efiprobe_firmware_pf, 8
 
+// LA57 can only change with paging off, so in 32-bit mode. The top-level page
+// table in %rdi is below 4GiB, and takes no mark of private memory, which the
+// processor takes page tables to be in SEV guests (AMD APM 24593 rev. 3.46,
+// 15.34.5).
+.globl efiprobe_enable_la57
+.type efiprobe_enable_la57, %function
+efiprobe_enable_la57:
+    // The upper halves of registers do not outlive 64-bit mode.
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movw %ss, %ax
+    pushq %rax
+    subq $16, %rsp
+    sgdtq (%rsp)
+    leaq .Lgdt(%rip), %rax
+    pushq %rax
+    pushq $0
+    movw $(.Lgdt_end - .Lgdt - 1), 6(%rsp)
+    lgdtq 6(%rsp)
+    addq $16, %rsp
+
+    leaq .Llong(%rip), %rax
+    leaq .Lprotected(%rip), %rdx
+    pushq $0x08
+    pushq %rdx
+    lretq
+
+.code32
+.Lprotected:
+    movw $0x10, %dx
+    movw %dx, %ss
+    movl %cr0, %ecx
+    andl $0x7fffffff, %ecx
+    movl %ecx, %cr0
+    movl %cr4, %edx
+    orl $(1 << 12), %edx
+    movl %edx, %cr4
+    movl %edi, %cr3
+    orl $0x80000000, %ecx
+    movl %ecx, %cr0
+    pushl $0x18
+    pushl %eax
+    lretl
+
+.code64
+.Llong:
+    movl %esp, %esp
+    lgdtq (%rsp)
+    addq $16, %rsp
+    popq %rax
+    movw %ax, %ss
+    leaq .Lreturn(%rip), %rax
+    pushq %rsi
+    pushq %rax
+    lretq
+.Lreturn:
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+    retq
+.size efiprobe_enable_la57, . - efiprobe_enable_la57
+
+.section .rodata
+.balign 8
+// Null, 32-bit code, data, and 64-bit code
+.Lgdt:
+.quad 0
+.quad 0x00cf9b000000ffff
+.quad 0x00cf93000000ffff
+.quad 0x00af9b000000ffff
+.Lgdt_end:
+
 .section .note.GNU-stack, "", %progbits

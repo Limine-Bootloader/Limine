@@ -2070,6 +2070,131 @@ static size_t paging_levels(void) {
     return (cr4 & (1 << 12)) != 0 ? 5 : 4;
 }
 
+#define FBMAP_SIZE ((uint64_t)8 << 20)
+#define PTE_ACCESSED_DIRTY ((uint64_t)3 << 5)
+
+// Reports what maps [start, end), as "K MAP.TAG=LEVEL ADDRESS ENTRY COUNT" for
+// COUNT pages in a row whose entries differ in the address alone. Entries of 0
+// are left out.
+static void put_entries(
+    const char *map,
+    const char *tag,
+    uintptr_t table,
+    uint64_t level,
+    uint64_t table_address,
+    uint64_t start,
+    uint64_t end
+) {
+    // This leaves out the marks of private and shared memory, which are above
+    // all of the memory here.
+    const uint64_t *entries = (const uint64_t *)(table & 0xfffffff000);
+    uint64_t step = (uint64_t)1 << (12 + 9 * (level - 1));
+
+    for (size_t i = 0; i < 512; i++) {
+        uint64_t address = table_address + i * step;
+        if (address + step <= start || address >= end) {
+            continue;
+        }
+
+        uint64_t entry = entries[i] & ~PTE_ACCESSED_DIRTY;
+        if (entry == 0) {
+            continue;
+        }
+        bool is_leaf = level == 1 || (level <= 3 && (entry & (1 << 7)) != 0);
+        uint64_t count = 1;
+        while (is_leaf && i + 1 < 512 && address + count * step < end
+            && (entries[i + 1] & ~PTE_ACCESSED_DIRTY) == entry + count * step) {
+            count++;
+            i++;
+        }
+        out("K %s.%s=%u %x %x %u\n", map, tag, level, address, entry, count);
+
+        if ((entry & (1 << 0)) != 0 && !is_leaf) {
+            put_entries(map, tag, entry, level - 1, address, start, end);
+        }
+    }
+}
+
+static void put_fbmap(const char *tag) {
+    struct efi_guid guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    struct efi_graphics_output_protocol *gop = NULL;
+    if (bs->locate_protocol(&guid, NULL, (void **)&gop) != EFI_SUCCESS) {
+        out("K error=no framebuffer\n");
+        return;
+    }
+
+    uint64_t base = gop->mode->frame_buffer_base;
+    uint64_t rows = gop->mode->info->vertical_resolution;
+    out("K fbmap.%s.fb=%x %x\n", tag, base, rows * gop->mode->info->pixels_per_scan_line * 4);
+
+    uint32_t low, high;
+    asm volatile ("rdmsr" : [low] "=a"(low), [high] "=d"(high) : [msr] "c"(0x277) : "memory");
+    out("K fbmap.%s.pat=%x\n", tag, (uint64_t)high << 32 | low);
+
+    uint64_t cr3;
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    out("K fbmap.%s.cr3=%x\n", tag, cr3);
+    put_entries("fbmap", tag, cr3, paging_levels(), 0, base, base + FBMAP_SIZE);
+}
+
+static void (*tell_in_menu)(const char *tag);
+
+// A menu with a timeout of 0.937 waits that long, which tells its timer from
+// the firmware's.
+EFI_API static efi_status telling_input_timer(efi_event event, uint32_t type, uint64_t ticks) {
+    static bool done = false;
+    if (type == EFI_TIMER_RELATIVE && ticks == 9370000 && !done) {
+        done = true;
+        tell_in_menu("menu");
+    }
+    return real_set_timer(event, type, ticks);
+}
+
+// fbmap:TAG reports how the framebuffer is mapped, and fbmap:menu how it is in
+// the menu of the Limine started next.
+static void cmd_fbmap(const char *arg) {
+    if (!sprefix(arg, "menu")) {
+        put_fbmap(arg);
+        return;
+    }
+
+    tell_in_menu = put_fbmap;
+    real_set_timer = bs->set_timer;
+    bs->set_timer = telling_input_timer;
+    update_checksum();
+}
+
+void efiprobe_enable_la57(uintptr_t top_level, uint64_t code_segment);
+
+// la57 turns 5-level paging on, which the firmware does not, by a new
+// top-level table that leads to the firmware's.
+static void cmd_la57(void) {
+    efi_physical_address page = UINT32_MAX;
+    efi_status status = bs->allocate_pages(
+        EFI_ALLOCATE_MAX_ADDRESS, EFI_BOOT_SERVICES_DATA, 1, &page
+    );
+    if (status != EFI_SUCCESS) {
+        out("K error=no memory for a page table\n");
+        return;
+    }
+
+    uint64_t cr3;
+    uint16_t cs;
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    asm volatile ("movw %%cs, %[cs]" : [cs] "=r"(cs) :: "memory");
+    uint64_t *table = (uint64_t *)page;
+    memset(table, 0, 0x1000);
+    // The entry takes the marks of the firmware's first one.
+    uintptr_t firmware_table = cr3 & 0xfffffff000;
+    table[0] = (*(const uint64_t *)firmware_table & ~(uint64_t)0xfffffff000) | firmware_table;
+
+    asm volatile ("cli" ::: "memory");
+    efiprobe_enable_la57(page, cs);
+    asm volatile ("sti" ::: "memory");
+
+    out("K la57=%u\n", (uint64_t)(paging_levels() == 5));
+}
+
 struct idtr {
     uint16_t limit;
     uintptr_t base;
@@ -2104,6 +2229,13 @@ static void replace_handler(uint8_t vector, void (*entry)(void), uintptr_t *firm
     gate->offset_low = (uint16_t)address;
     gate->offset_middle = (uint16_t)(address >> 16);
     gate->offset_high = (uint32_t)(address >> 32);
+}
+
+static efi_exit_boot_services replace_exit_boot_services(efi_exit_boot_services replacement) {
+    efi_exit_boot_services replaced = bs->exit_boot_services;
+    bs->exit_boot_services = replacement;
+    update_checksum();
+    return replaced;
 }
 
 // Stands in for puts_() once boot services are gone.
@@ -2329,6 +2461,37 @@ EFI_API static efi_status unmapping_free_pages(efi_physical_address memory, size
     return status;
 }
 
+static bool unmaps_tables;
+static efi_exit_boot_services unmap_real_exit_boot_services;
+
+// Runs on own_tables.
+static void unmap_tables_below(uint64_t firmware_cr3, const uint64_t *table, size_t level) {
+    for (size_t i = 0; i < 512; i++) {
+        if ((table[i] & PTE_P) != 0 && !maps_page(table[i], level)) {
+            const uint64_t *next = table_of(table[i]);
+            unmap_tables_below(firmware_cr3, next, level - 1);
+            set_mapped(firmware_cr3, (uintptr_t)next, (uintptr_t)next + 0x1000, 0);
+        }
+    }
+}
+
+// The firmware may have had more of them mapped by itself since the last time.
+static void unmap_tables(void) {
+    uint64_t firmware_cr3 = enter_own_tables();
+    uintptr_t split_tables_top = (uintptr_t)split_tables + SPLIT_TABLES * 0x1000;
+    set_mapped(firmware_cr3, (uintptr_t)split_tables, split_tables_top, 0);
+    unmap_tables_below(firmware_cr3, table_of(firmware_cr3), paging_levels());
+    leave_own_tables(firmware_cr3);
+}
+
+EFI_API static efi_status unmapped_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = unmap_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        unmap_tables();
+    }
+    return status;
+}
+
 // Restricted Injection gives a guest #HV for its interrupts, even while they
 // are off (AMD APM 24593 rev. 3.46, 15.36.16 and Table 15-32).
 static bool has_restricted_injection(void) {
@@ -2428,6 +2591,12 @@ static void start_unmapping(efi_handle image) {
         }
     }
     out("K unmapfree=%x\n", (uint64_t)status);
+
+    if (unmaps_tables) {
+        unmap_real_exit_boot_services = replace_exit_boot_services(unmapped_exit_boot_services);
+        unmap_tables();
+        out("K unmaptables=0\n");
+    }
 }
 #endif
 
@@ -3429,6 +3598,10 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             // reported as "K unmapped.touched=ADDRESS" where it touches it,
             // and what it allocates is not executable.
             unmaps_free = true;
+        } else if (sprefix(tok, "unmaptables")) {
+            // The page tables are unmapped too, but for the top-level one.
+            unmaps_free = true;
+            unmaps_tables = true;
 #endif
         } else if (sprefix(tok, "takeover:")) {
             cmd_takeover(tok + 9);
@@ -3461,6 +3634,12 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
 #if defined(__aarch64__)
         } else if (sprefix(tok, "spinpen:")) {
             out("K spinpen=%x\n", (uint64_t)cmd_spinpen(tok + 8));
+#endif
+#if defined(__x86_64__)
+        } else if (sprefix(tok, "fbmap:")) {
+            cmd_fbmap(tok + 6);
+        } else if (sprefix(tok, "la57")) {
+            cmd_la57();
 #endif
 #if defined(__x86_64__) || defined(__i386__)
         } else if (sprefix(tok, "msr:")) {

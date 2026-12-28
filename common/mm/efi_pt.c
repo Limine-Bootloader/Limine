@@ -1,11 +1,13 @@
 #if defined(__x86_64__) && defined(UEFI)
 
+#include <stdalign.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cpu.h>
+#include <lib/libc.h>
 #include <lib/misc.h>
 
 #define PTE_P ((uint64_t)1 << 0)
@@ -13,6 +15,8 @@
 #define PTE_US ((uint64_t)1 << 2)
 #define PTE_PWT ((uint64_t)1 << 3)
 #define PTE_PCD ((uint64_t)1 << 4)
+#define PTE_A ((uint64_t)1 << 5)
+#define PTE_D ((uint64_t)1 << 6)
 #define PTE_PS ((uint64_t)1 << 7)
 #define PTE_PAT_4K ((uint64_t)1 << 7)
 #define PTE_PAT_BIG ((uint64_t)1 << 12)
@@ -33,27 +37,96 @@ static bool gib_pages_supported(void) {
     return cpuid(0x80000001, 0, &eax, &ebx, &ecx, &edx) && !!(edx & (1 << 26));
 }
 
-// Firmware PTEs we overwrote, replayed by efi_pt_restore() to undo the FB WC.
-// On overflow we stop applying WC so the undo stays complete.
-#define SAVED_PTES_MAX 1024
+// Firmware may leave its page tables unmapped, or read-only (UEFI 2.11 section
+// 2.3.4), but is taken to map the top-level one. The last entry of this copy
+// of that one leads to a table that maps one page table of each level.
+static alignas(0x1000) uint64_t window_top_level[512];
+static alignas(0x1000) uint64_t window_table[512];
+static uint64_t firmware_cr3;
+static bool window_ints;
 
-static uint64_t **saved_pte_ptr = NULL;
-static uint64_t *saved_pte_val = NULL;
-static size_t saved_pte_i = 0;
+static void open_window(void) {
+    window_ints = disable_interrupts();
+    firmware_cr3 = read_cr("3");
+
+    memcpy(window_top_level, (const void *)(firmware_cr3 & PT_ADDR_MASK), 0x1000);
+    window_top_level[511] = (uintptr_t)window_table | PTE_P | PTE_RW;
+    window_table[0] = window_top_level[511];
+
+    write_cr("3", (uintptr_t)window_top_level | (firmware_cr3 & ~PT_ADDR_MASK));
+}
+
+static void close_window(void) {
+    write_cr("3", firmware_cr3);
+
+    // A plain CR3 reload leaves global TLB entries intact, so a firmware FB
+    // mapped with the global bit would keep its old memory type. Toggling
+    // CR4.PGE flushes the whole TLB including global entries (Intel SDM
+    // 325462-093 Vol. 3A, 5.10.4.1).
+    uint64_t cr4 = read_cr("4");
+    if ((cr4 & ((uint64_t)1 << 7)) != 0) {
+        write_cr("4", cr4 & ~((uint64_t)1 << 7));
+        write_cr("4", cr4);
+    }
+
+    if (window_ints) {
+        enable_interrupts();
+    }
+}
+
+// Valid until the next call for the same level.
+static uint64_t *table_at(uint64_t entry, size_t lvl) {
+    // The processor would set A and D, and the comparison fail.
+    uint64_t mapping = (entry & PT_ADDR_MASK) | PTE_P | PTE_RW | PTE_A | PTE_D;
+    uintptr_t window = la57_enabled() ? ~(uintptr_t)0 << 48 : ~(uintptr_t)0 << 39;
+    uintptr_t table = window + lvl * 0x1000;
+
+    if (window_table[lvl] != mapping) {
+        window_table[lvl] = mapping;
+        asm volatile ("invlpg (%[table])" :: [table] "r"(table) : "memory");
+    }
+    return (uint64_t *)table;
+}
+
+struct saved_entry {
+    uint64_t table;
+    size_t lvl;
+    size_t index;
+    uint64_t value;
+};
+
+struct saved_entries {
+    struct saved_entry *entries;
+    size_t max;
+    size_t count;
+};
+
+static struct saved_entries fb_entries;
 static uint64_t saved_pat = 0;
 static bool pat_modified = false;
 
 static int wc_pat_index = -1;
 static bool gib_supported = false;
 
-static bool save_pte(uint64_t *slot) {
-    if (saved_pte_i >= SAVED_PTES_MAX) {
-        return false;
+static void save_entry(
+    struct saved_entries *saved,
+    uint64_t table,
+    size_t lvl,
+    size_t index,
+    uint64_t value
+) {
+    if (saved->count == saved->max) {
+        size_t size = saved->max * sizeof(struct saved_entry);
+        size_t new_size = MAX(2 * size, (size_t)0x3000);
+        saved->entries = pmm_realloc(saved->entries, size, new_size);
+        saved->max = new_size / sizeof(struct saved_entry);
     }
-    saved_pte_ptr[saved_pte_i] = slot;
-    saved_pte_val[saved_pte_i] = *slot;
-    saved_pte_i++;
-    return true;
+    saved->entries[saved->count++] = (struct saved_entry){
+        .table = table,
+        .lvl = lvl,
+        .index = index,
+        .value = value
+    };
 }
 
 // Caches off + TLB flushed for a safe PAT-MSR memory-type change.
@@ -76,30 +149,6 @@ static void cache_on(uint64_t old_cr0) {
     asm volatile ("mov %0, %%cr0" :: "r"(old_cr0) : "memory");
 }
 
-// WP off to write read-only firmware PTEs; wp_on flushes the TLB to apply them.
-static void wp_off(uint64_t *old_cr0) {
-    asm volatile ("mov %%cr0, %0" : "=r"(*old_cr0) :: "memory");
-    asm volatile ("mov %0, %%cr0" :: "r"(*old_cr0 & ~((uint64_t)1 << 16)) : "memory");
-}
-
-static void wp_on(uint64_t old_cr0) {
-    // A plain CR3 reload leaves global TLB entries intact, so a firmware FB
-    // mapped with the global bit would keep its old memory type. Toggling
-    // CR4.PGE flushes the whole TLB including global entries (Intel SDM
-    // 4.10.4.1); fall back to a CR3 reload when PGE is off (no globals exist).
-    uint64_t cr4;
-    asm volatile ("mov %%cr4, %0" : "=r"(cr4) :: "memory");
-    if (cr4 & ((uint64_t)1 << 7)) {
-        asm volatile ("mov %0, %%cr4" :: "r"(cr4 & ~((uint64_t)1 << 7)) : "memory");
-        asm volatile ("mov %0, %%cr4" :: "r"(cr4) : "memory");
-    } else {
-        uint64_t cr3;
-        asm volatile ("mov %%cr3, %0" : "=r"(cr3) :: "memory");
-        asm volatile ("mov %0, %%cr3" :: "r"(cr3) : "memory");
-    }
-    asm volatile ("mov %0, %%cr0" :: "r"(old_cr0) : "memory");
-}
-
 static int pte_pat_index(uint64_t e, bool leaf4k) {
     uint64_t patbit = leaf4k ? PTE_PAT_4K : PTE_PAT_BIG;
     return (!!(e & patbit) << 2) | (!!(e & PTE_PCD) << 1) | !!(e & PTE_PWT);
@@ -110,7 +159,9 @@ static int walk_pat_index(uint64_t e) {
     return (!!(e & PTE_PCD) << 1) | !!(e & PTE_PWT);
 }
 
-static void scan_walk(uint64_t *table, int lvl, uint8_t *used) {
+static void scan_walk(uint64_t entry, int lvl, uint8_t *used) {
+    const uint64_t *table = table_at(entry, lvl);
+
     for (size_t i = 0; i < 512; i++) {
         if (*used == 0xff) {
             return;
@@ -123,16 +174,14 @@ static void scan_walk(uint64_t *table, int lvl, uint8_t *used) {
             *used |= 1 << pte_pat_index(e, lvl == 1);
         } else {
             *used |= 1 << walk_pat_index(e);
-            scan_walk((uint64_t *)(e & PT_ADDR_MASK), lvl - 1, used);
+            scan_walk(e, lvl - 1, used);
         }
     }
 }
 
 static uint8_t scan_used_pat_indices(void) {
-    uint64_t cr3;
-    asm volatile ("mov %%cr3, %0" : "=r"(cr3));
-    uint8_t used = 1 << walk_pat_index(cr3);
-    scan_walk((uint64_t *)(cr3 & PT_ADDR_MASK), la57_enabled() ? 5 : 4, &used);
+    uint8_t used = 1 << walk_pat_index(firmware_cr3);
+    scan_walk(firmware_cr3, la57_enabled() ? 5 : 4, &used);
     return used;
 }
 
@@ -224,8 +273,15 @@ static uint64_t *split_leaf(uint64_t e, int lvl) {
 }
 
 // pristine: inside firmware tables (saved); tables we allocate are not.
-static void wc_walk(uint64_t *table, int lvl, uint64_t tbl_va,
-                    uint64_t base, uint64_t end, bool pristine) {
+static void wc_walk(
+    uint64_t entry,
+    int lvl,
+    uint64_t tbl_va,
+    uint64_t base,
+    uint64_t end,
+    bool pristine
+) {
+    uint64_t *table = table_at(entry, lvl);
     uint64_t step = (uint64_t)1 << ((lvl - 1) * 9 + 12);
 
     for (size_t i = 0; i < 512; i++) {
@@ -253,21 +309,20 @@ static void wc_walk(uint64_t *table, int lvl, uint64_t tbl_va,
             if (lvl >= 2) {
                 leaf |= PTE_PS;
             }
-            if (pristine && !save_pte(e)) {
-                continue;
+            if (pristine) {
+                save_entry(&fb_entries, entry, lvl, i, *e);
             }
             *e = pte_set_pat(leaf, wc_pat_index, lvl == 1);
             continue;
         }
 
         if (present && !is_leaf) {
-            wc_walk((uint64_t *)(*e & PT_ADDR_MASK), lvl - 1, va,
-                    base, end, pristine);
+            wc_walk(*e, lvl - 1, va, base, end, pristine);
             continue;
         }
 
-        if (pristine && !save_pte(e)) {
-            continue;
+        if (pristine) {
+            save_entry(&fb_entries, entry, lvl, i, *e);
         }
         uint64_t *child;
         if (present) {
@@ -276,7 +331,7 @@ static void wc_walk(uint64_t *table, int lvl, uint64_t tbl_va,
             child = ext_mem_alloc(0x1000);
         }
         *e = (uint64_t)child | PTE_P | PTE_RW | PTE_US;
-        wc_walk(child, lvl - 1, va, base, end, false);
+        wc_walk(*e, lvl - 1, va, base, end, false);
     }
 }
 
@@ -310,53 +365,38 @@ void efi_pt_set_fb_wc(uint64_t base, uint64_t size) {
         return;
     }
 
-    if (saved_pte_ptr == NULL) {
-        saved_pte_ptr = ext_mem_alloc(SAVED_PTES_MAX * sizeof(uint64_t *));
-        saved_pte_val = ext_mem_alloc(SAVED_PTES_MAX * sizeof(uint64_t));
-    }
-
-    bool ints = disable_interrupts();
-
-    if (!ensure_wc_pat_slot()) {
-        goto out;
-    }
-
-    uint64_t end = ALIGN_UP(CHECKED_ADD(base, size, goto out), 0x1000, goto out);
+    uint64_t end = ALIGN_UP(CHECKED_ADD(base, size, return), 0x1000, return);
     base &= ~(uint64_t)0xfff;
 
-    uint64_t cr3;
-    asm volatile ("mov %%cr3, %0" : "=r"(cr3));
-    uint64_t *top = (uint64_t *)(cr3 & PT_ADDR_MASK);
-    int levels = la57_enabled() ? 5 : 4;
-    gib_supported = gib_pages_supported();
+    bool ints = disable_interrupts();
+    open_window();
 
-    uint64_t old_cr0;
-    wp_off(&old_cr0);
-    wc_walk(top, levels, 0, base, end, true);
-    wp_on(old_cr0);
+    bool has_slot = ensure_wc_pat_slot();
+    if (has_slot) {
+        gib_supported = gib_pages_supported();
+        wc_walk(firmware_cr3, la57_enabled() ? 5 : 4, 0, base, end, true);
+    }
 
-    flush_cached_range(base, end);
+    close_window();
+    if (has_slot) {
+        flush_cached_range(base, end);
+    }
 
-out:
     if (ints) {
         enable_interrupts();
     }
 }
 
 void efi_pt_restore(void) {
-    if (saved_pte_i == 0 && !pat_modified) {
-        goto out;
-    }
-
     bool ints = disable_interrupts();
 
-    if (saved_pte_i != 0) {
-        uint64_t old_cr0;
-        wp_off(&old_cr0);
-        for (size_t i = saved_pte_i; i-- > 0;) {
-            *saved_pte_ptr[i] = saved_pte_val[i];
+    if (fb_entries.count != 0) {
+        open_window();
+        while (fb_entries.count > 0) {
+            const struct saved_entry *saved = &fb_entries.entries[--fb_entries.count];
+            table_at(saved->table, saved->lvl)[saved->index] = saved->value;
         }
-        wp_on(old_cr0);
+        close_window();
     }
 
     if (pat_modified) {
@@ -370,17 +410,8 @@ void efi_pt_restore(void) {
         enable_interrupts();
     }
 
-    saved_pte_i = 0;
     pat_modified = false;
     wc_pat_index = -1;
-
-out:
-    if (saved_pte_ptr != NULL) {
-        pmm_free(saved_pte_ptr, SAVED_PTES_MAX * sizeof(uint64_t *));
-        pmm_free(saved_pte_val, SAVED_PTES_MAX * sizeof(uint64_t));
-        saved_pte_ptr = NULL;
-        saved_pte_val = NULL;
-    }
 }
 
 #endif
