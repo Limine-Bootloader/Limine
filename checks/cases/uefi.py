@@ -9,7 +9,7 @@ from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
 from cases._common import (boot_entry, check_report_clean, countdown_start, countdown_stopped,
                            entry, kernel_file, limine_version, screen_text, wait_panic)
-from cases.menu import booted_cmdline, menu_entry, nothing_booted, tree_menu
+from cases.menu import LIMINE_VENDOR, booted_cmdline, menu_entry, nothing_booted, tree_menu
 
 # What only UEFI Limine does: the Boot Loader Interface (systemd.io's document,
 # which carries no version; CONFIG.md for how it ranks against the config),
@@ -135,6 +135,29 @@ def uefi_bli_entry_ids(t):
     m.stop()
     m, _ = uefi_boot(t, config, [var('LoaderEntryDefault', 'Dir/Second')])
     t.expect_eq(booted_cmdline(t, m), 'second', 'LoaderEntryDefault holding a path')
+
+
+@check(ports=UEFI_PORTS, tags=['uefi', 'menu'])
+def uefi_bli_long_entry(t):
+    """[intent] An entry whose path is too long to remember still boots by
+    its identifier. Neither the old choice nor a prefix of the path takes
+    the place of the default on the next boot."""
+    prefix = 'T' * 1023
+    config = ('timeout: 0\nremember_last_entry: yes\ndefault_entry: 2\n'
+              + menu_entry(1, prefix, 'prefix') + menu_entry(1, prefix + 'Z', 'complete')
+              + probe_entry(1, 'Probe', f'vendor:{LOADER}'))
+    m, _ = uefi_boot(t, config, [var('LoaderEntryOneShot', 'Probe')])
+    r = t.kernel_report(m, begin='B EFIPROBE')
+    ids = var_data(r, 'LoaderEntries').decode('utf-16-le').split('\0')[:-1]
+    t.require(len(ids) == 3 and ids[0] != ids[1], 'distinct identifiers for the two long names')
+    m.stop()
+
+    last = ('LimineLastBootedEntry', LIMINE_VENDOR)
+    m, disk = uefi_boot(t, config, [var('LoaderEntryOneShot', ids[1]), (*last, prefix.encode() + b'\0')])
+    t.expect_eq(booted_cmdline(t, m), 'complete', 'the entry named by LoaderEntryOneShot')
+    t.check(last not in stored(m), 'no incomplete or stale path remembered')
+    m = t.boot(disk, vars_file=m.workdir + '/vars.fd')
+    t.expect_eq(booted_cmdline(t, m), 'complete', 'the configured default after reboot')
 
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'config'])

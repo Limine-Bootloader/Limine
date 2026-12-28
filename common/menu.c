@@ -10,6 +10,7 @@
 #include <lib/libc.h>
 #include <lib/config.h>
 #if defined(UEFI)
+#   include <efi/efierr.h>
 #  include <lib/tpm.h>
 #endif
 #include <lib/term.h>
@@ -984,17 +985,17 @@ static inline bool should_skip_entry(struct menu_entry *entry) {
     return false;
 }
 
-// Count visible (non-skipped) entries in a subtree, respecting expansion state.
-static size_t count_visible_entries(struct menu_entry *entry) {
+// Count visible rows up to a sibling, or to the end of the list.
+static size_t count_visible_entries(struct menu_entry *entry, struct menu_entry *stop) {
     size_t count = 0;
-    while (entry != NULL) {
+    while (entry != stop) {
         if (should_skip_entry(entry)) {
             entry = entry->next;
             continue;
         }
         count++;
         if (entry->sub && entry->expanded) {
-            count += count_visible_entries(entry->sub);
+            count += count_visible_entries(entry->sub, NULL);
         }
         entry = entry->next;
     }
@@ -1022,66 +1023,45 @@ static size_t get_sibling_dup_index(struct menu_entry *entry) {
     return index;
 }
 
-// Write a name into buf, escaping \, / and # characters.
-// Returns number of bytes written (not counting NUL terminator).
-static size_t escape_name(const char *name, char *buf, size_t buf_size) {
-    if (buf_size == 0) {
-        return 0;
-    }
-    size_t j = 0;
-    for (size_t i = 0; name[i] != '\0'; i++) {
-        if (name[i] == '\\' || name[i] == '/' || name[i] == '#') {
-            if (j + 2 < buf_size) {
-                buf[j++] = '\\';
-                buf[j++] = name[i];
-            } else {
-                break;
-            }
-        } else {
-            if (j + 1 < buf_size) {
-                buf[j++] = name[i];
-            } else {
-                break;
-            }
-        }
-    }
-    buf[j] = '\0';
-    return j;
-}
-
-static void get_entry_path(struct menu_entry *entry, char *buf, size_t buf_size, size_t *pos) {
-    if (entry == NULL || buf_size == 0) {
-        return;
-    }
-
+// A truncated path still supplies the prefix for a BLI identifier. Return
+// buf_size in that case so the prefix is never saved as an entry's path.
+static size_t get_entry_path(struct menu_entry *entry, char *buf, size_t buf_size) {
+    size_t pos = 0;
     if (entry->parent != NULL) {
-        get_entry_path(entry->parent, buf, buf_size, pos);
-        if (*pos < buf_size - 1) {
-            buf[(*pos)++] = '/';
+        pos = get_entry_path(entry->parent, buf, buf_size);
+        if (pos >= buf_size - 1) {
+            return buf_size;
         }
+        buf[pos++] = '/';
     }
 
-    size_t remaining = *pos < buf_size ? buf_size - *pos : 0;
-    *pos += escape_name(entry->name, buf + *pos, remaining);
+    for (const char *p = entry->name; *p != '\0'; p++) {
+        bool escape = *p == '\\' || *p == '/' || *p == '#';
+        if (buf_size - pos <= (escape ? 2 : 1)) {
+            goto truncated;
+        }
+        if (escape) {
+            buf[pos++] = '\\';
+        }
+        buf[pos++] = *p;
+    }
 
     size_t dup_index = get_sibling_dup_index(entry);
-    if (dup_index > 0 && *pos < buf_size - 1) {
-        buf[(*pos)++] = '#';
-        char digits[16];
-        size_t ndigits = 0;
-        size_t val = dup_index;
-        do {
-            digits[ndigits++] = '0' + (val % 10);
-            val /= 10;
-        } while (val > 0);
-        for (size_t i = ndigits; i > 0 && *pos < buf_size - 1; i--) {
-            buf[(*pos)++] = digits[i - 1];
+    if (dup_index != 0) {
+        char suffix[22] = "#";
+        size_t len = append_uint_dec(suffix + 1, dup_index) - suffix;
+        if (len >= buf_size - pos) {
+            goto truncated;
         }
+        memcpy(buf + pos, suffix, len);
+        pos += len;
     }
+    buf[pos] = '\0';
+    return pos;
 
-    if (*pos < buf_size) {
-        buf[*pos] = '\0';
-    }
+truncated:
+    buf[pos] = '\0';
+    return buf_size;
 }
 
 // systemd takes a boot loader entry identifier only as a filename within
@@ -1098,8 +1078,7 @@ static bool bli_id_char_ok(char c) {
 
 static void bli_entry_base_id(struct menu_entry *entry, char *buf) {
     char path[MENU_PATH_MAX];
-    size_t pos = 0;
-    get_entry_path(entry, path, sizeof(path), &pos);
+    get_entry_path(entry, path, sizeof(path));
 
     const char *p = path;
     if (*p == '/') {
@@ -1308,7 +1287,7 @@ static bool find_entry_by_path(const char *path, struct menu_entry *current_entr
 
         idx++;
         if (current_entry->sub && current_entry->expanded) {
-            idx += count_visible_entries(current_entry->sub);
+            idx += count_visible_entries(current_entry->sub, NULL);
         }
 
         current_entry = current_entry->next;
@@ -1329,16 +1308,19 @@ static void find_entry_by_bli_id_or_path(const char *str,
         bli_assign_ids(menu_tree, false);
         entry = bli_id_to_entry(menu_tree, str);
     }
-    if (entry != NULL) {
-        char path[MENU_PATH_MAX];
-        size_t pos = 0;
-        get_entry_path(entry, path, sizeof(path), &pos);
-        find_entry_by_path(path, menu_tree, 0, found_entry, found_index, true);
-        if (*found_entry != NULL) {
-            return;
-        }
+    if (entry == NULL) {
+        find_entry_by_path(str, menu_tree, 0, found_entry, found_index, true);
+        return;
     }
-    find_entry_by_path(str, menu_tree, 0, found_entry, found_index, true);
+
+    *found_entry = entry;
+    *found_index = 0;
+    while (entry->parent != NULL) {
+        entry->parent->expanded = true;
+        *found_index += count_visible_entries(entry->parent->sub, entry) + 1;
+        entry = entry->parent;
+    }
+    *found_index += count_visible_entries(menu_tree, entry);
 }
 #endif
 
@@ -1938,15 +1920,14 @@ noreturn void _menu(bool first_run) {
     if (!has_entry) {
         char *remember_last = config_get_value(NULL, 0, "REMEMBER_LAST_ENTRY");
         if (remember_last != NULL && strcasecmp(remember_last, "yes") == 0) {
-            char last_entry_path[MENU_PATH_MAX];
-            size_t getvar_size = sizeof(last_entry_path);
-            if (gRT->get_variable(L"LimineLastBootedEntry",
-                                 &limine_efi_vendor_guid,
-                                 NULL,
-                                 &getvar_size,
-                                 last_entry_path) == 0 && getvar_size > 0) {
-                // Ensure NUL termination
-                last_entry_path[getvar_size < sizeof(last_entry_path) ? getvar_size : sizeof(last_entry_path) - 1] = '\0';
+            char last_entry_path[MENU_PATH_MAX + 1];
+            size_t getvar_size = MENU_PATH_MAX;
+            efi_status status = gRT->get_variable(
+                L"LimineLastBootedEntry", &limine_efi_vendor_guid, NULL, &getvar_size,
+                last_entry_path
+            );
+            if (status == EFI_SUCCESS && getvar_size > 0) {
+                last_entry_path[getvar_size] = '\0';
                 // Find the entry with this path, expand directories, and get its index.
                 struct menu_entry *found_entry = NULL;
                 size_t found_index = 0;
@@ -2374,24 +2355,14 @@ timeout_aborted:
                 }
                 // Back past the siblings before this entry and all they have
                 // expanded, then one more row to the parent's.
-                struct menu_entry *sibling = parent->sub;
-                for (; sibling != selected_menu_entry; sibling = sibling->next) {
-                    if (should_skip_entry(sibling)) {
-                        continue;
-                    }
-                    selected_entry--;
-                    if (sibling->sub != NULL && sibling->expanded) {
-                        selected_entry -= count_visible_entries(sibling->sub);
-                    }
-                }
-                selected_entry--;
+                selected_entry -= count_visible_entries(parent->sub, selected_menu_entry) + 1;
                 goto refresh;
             }
             case GETCHAR_CURSOR_RIGHT:
             case 'l':
             case 'L':
             case '\n':
-            case ' ':
+            case ' ': {
             autoboot:
                 if (max_entries == 0) {
                     break;
@@ -2417,15 +2388,23 @@ timeout_aborted:
                 }
 
 #if defined(UEFI)
-                // Save the entry's path so it can persist between boots.
                 char entry_path[MENU_PATH_MAX];
-                size_t pos = 0;
-                get_entry_path(selected_menu_entry, entry_path, sizeof(entry_path), &pos);
-                gRT->set_variable(L"LimineLastBootedEntry",
-                                 &limine_efi_vendor_guid,
-                                 EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
-                                 strlen(entry_path) + 1,
-                                 entry_path);
+                size_t len = get_entry_path(selected_menu_entry, entry_path, sizeof(entry_path));
+                uint32_t attrs = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS
+                               | EFI_VARIABLE_RUNTIME_ACCESS;
+                efi_status status = EFI_BUFFER_TOO_SMALL;
+                if (len < sizeof(entry_path)) {
+                    status = gRT->set_variable(
+                        L"LimineLastBootedEntry", &limine_efi_vendor_guid, attrs, len + 1,
+                        entry_path
+                    );
+                }
+                if (status != EFI_SUCCESS) {
+                    // A prior choice would override the configured default.
+                    gRT->set_variable(
+                        L"LimineLastBootedEntry", &limine_efi_vendor_guid, attrs, 0, NULL
+                    );
+                }
 
                 if (selected_menu_entry->bli_id == NULL) {
                     bli_assign_ids(menu_tree, false);
@@ -2436,6 +2415,7 @@ timeout_aborted:
 #endif
 
                 boot(selected_menu_entry->body);
+            }
             case 'e':
             case 'E': {
                 if (editor_enabled) {
