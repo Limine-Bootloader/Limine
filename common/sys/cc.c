@@ -887,6 +887,7 @@ static uintptr_t ap_ghcbs = 0;
 static size_t ap_ghcb_count = 0;
 static size_t ap_ghcbs_used = 0;
 static size_t ap_ghcb_stride = SIZE_4KIB;
+static uintptr_t ap_calling_areas = 0;
 
 // Returns blocks aligned to their size that every memory map reserves, or 0.
 static uintptr_t reserve_blocks(size_t count, size_t block_size) {
@@ -913,6 +914,11 @@ void cc_reserve_ap_memory(size_t count) {
     }
     ap_ghcbs = reserve_blocks(count, ap_ghcb_stride);
     ap_ghcb_count = ap_ghcbs != 0 ? count : 0;
+
+    if (svsm.size != 0) {
+        ap_calling_areas = reserve_blocks(count, SIZE_4KIB);
+        ap_ghcb_count = ap_calling_areas != 0 ? ap_ghcb_count : 0;
+    }
 }
 
 void cc_map_ap_memory(pagemap_t pagemap, bool shared) {
@@ -1018,6 +1024,11 @@ _Static_assert(offsetof(struct vmsa, x87_fcw) == 0x410, "The VMSA has the FCW at
 // A processor still runs on the page (AMD APM 24593 rev. 3.46, 15.36.12).
 #define RMP_IN_USE 3
 
+// AMD SVSM 58019 rev. 1.01, 6.4 and 6.5
+#define SVSM_CORE_CREATE_VCPU 2
+#define SVSM_CORE_DELETE_VCPU 3
+#define SVSM_IN_USE 0x80001003
+
 // AMD GHCB 56421 rev. 2.04, 4.1.9
 #define EXIT_CODE_AP_CREATION 0x80000013
 #define AP_CREATE_NOW 1
@@ -1034,15 +1045,26 @@ static void delete_vmsa(uintptr_t page) {
 
     // The host may not have taken the processor off it yet.
     do {
-        result = rmpadjust(page, 1);
-    } while (result == RMP_IN_USE);
+        result = svsm.size != 0
+               ? svsm_call(SVSM_CORE_DELETE_VCPU, page, 0, 0)
+               : rmpadjust(page, 1);
+    } while (result == RMP_IN_USE || result == SVSM_IN_USE);
 
     if (result != 0) {
         panic(false, "cc: Could not delete the VMSA at %X (%x)", (uint64_t)page, result);
     }
 }
 
-static bool create_vmsa(uintptr_t page) {
+static bool create_vmsa(uintptr_t page, uint32_t lapic_id) {
+    if (svsm.size != 0) {
+        // The SVSM may keep a page that it refuses, so take_ghcb() makes sure
+        // that no other processor gets the same one.
+        uintptr_t calling_area = ap_calling_areas + ap_ghcbs_used * SIZE_4KIB;
+        memset((void *)calling_area, 0, SIZE_4KIB);
+        return take_ghcb()
+            && svsm_call(SVSM_CORE_CREATE_VCPU, page, calling_area, lapic_id) == SVSM_SUCCESS;
+    }
+
     // This fails outside of VMPL 0, where pvalidate would fault.
     if (rmpadjust(page, 1 | RMPADJUST_VMSA) != 0) {
         return false;
@@ -1069,6 +1091,7 @@ bool cc_snp_start_ap(uint32_t lapic_id, const struct cc_ap_state *state) {
     struct vmsa *vmsa = (struct vmsa *)(ap_ghcbs + index * ap_ghcb_stride + SIZE_4KIB);
     struct vmsa_segment data = { 0x30, 0x093, 0, 0 };
     memset(vmsa, 0, SIZE_4KIB);
+    vmsa->vmpl = svsm.guest_vmpl;
     vmsa->cs = (struct vmsa_segment){ 0x28, 0x29b, 0, 0 };
     vmsa->ds = vmsa->es = vmsa->fs = vmsa->gs = vmsa->ss = data;
     vmsa->tr = (struct vmsa_segment){ 0x38, 0x08b, 0, 0 };
@@ -1094,11 +1117,11 @@ bool cc_snp_start_ap(uint32_t lapic_id, const struct cc_ap_state *state) {
     vmsa->x87_fcw = 0x40;
 
     volatile struct ghcb *ghcb = firmware_ghcb();
-    if (ghcb == NULL || !create_vmsa((uintptr_t)vmsa)) {
+    if (ghcb == NULL || !create_vmsa((uintptr_t)vmsa, lapic_id)) {
         return false;
     }
     ghcb_set(ghcb, offsetof(struct ghcb, rax), features);
-    uint64_t request = (uint64_t)lapic_id << 32 | AP_CREATE_NOW;
+    uint64_t request = (uint64_t)lapic_id << 32 | (uint32_t)svsm.guest_vmpl << 16 | AP_CREATE_NOW;
     if (ghcb_exit(ghcb, EXIT_CODE_AP_CREATION, request, (uintptr_t)vmsa)) {
         return true;
     }
@@ -1108,7 +1131,7 @@ bool cc_snp_start_ap(uint32_t lapic_id, const struct cc_ap_state *state) {
 
 void cc_snp_stop_ap(uint32_t lapic_id) {
     volatile struct ghcb *ghcb = firmware_ghcb();
-    uint64_t request = (uint64_t)lapic_id << 32 | AP_DESTROY;
+    uint64_t request = (uint64_t)lapic_id << 32 | (uint32_t)svsm.guest_vmpl << 16 | AP_DESTROY;
     // A processor that still starts would run in memory that the kernel gets.
     if (ghcb == NULL || !ghcb_exit(ghcb, EXIT_CODE_AP_CREATION, request, 0)) {
         panic(false, "cc: The host refused to stop the processor with APIC ID %u", lapic_id);
