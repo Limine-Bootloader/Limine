@@ -58,6 +58,10 @@ _start:
     movzx ecx, word [esp]
     mov [eax + 19 * 8], ecx
     add esp, 8
+    mov ebx, eax
+    mov ecx, 0xc0000080
+    rdmsr
+    mov [ebx + 17 * 8], eax
     call stub_main
 .halt:
     cli

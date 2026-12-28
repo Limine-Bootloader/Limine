@@ -154,6 +154,11 @@ bool cc_is_ram(uint64_t address) {
     return entry != NULL && is_ram(entry);
 }
 
+bool cc_is_td_under_paravisor(void) {
+    (void)cc_guest();
+    return (isolation & 0xf) == 3;
+}
+
 uint64_t cc_framebuffer_bit(uint64_t address) {
     if (cc_guest() != CC_GUEST_NONE) {
         return shared_bit;

@@ -19,6 +19,7 @@
 #include <fs/file.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
+#include <sys/cc.h>
 #include <libfdt.h>
 
 #if defined(UEFI)
@@ -43,6 +44,7 @@ extern symbol multiboot_spinup_32, multiboot_spinup_32_end;
 // Consumed by common_spinup.
 uintptr_t spinup_low_go32 = 0;
 uintptr_t spinup_low_stack_top = 0;
+uint32_t misc_spinup_efer = 0;
 
 #define SPINUP_TRAMP_STACK_SIZE 4096
 
@@ -99,6 +101,12 @@ void prepare_spinup_tramp(void) {
 
     // Scratch stack grows down from the tail of the buffer.
     spinup_low_stack_top = ALIGN_DOWN((uintptr_t)spinup_tramp_buf + total, 16);
+
+    // The paravisor may answer clearing EFER.NXE by a #GP (Intel TDX Module TD
+    // Partitioning 354807-007, Table 23.2).
+    if (cc_is_td_under_paravisor()) {
+        misc_spinup_efer = 1 << 11;
+    }
 }
 
 void *spinup_tramp_low(void *hi) {
