@@ -46,7 +46,7 @@ const char *config_get_raw(size_t *size_out) {
 #if defined(UEFI)
 
 #define EFI_APP_PATH_LEN 128
-static char efi_app_path[128] = {0};
+static char efi_app_path[EFI_APP_PATH_LEN] = { 0 };
 
 static bool init_efi_app_path(size_t *len_out) {
     efi_status status;
@@ -153,7 +153,7 @@ int init_config_disk(struct volume *part) {
     if (!init_efi_app_path(&len)) {
         use_default_efi_search_path = true;
     } else {
-        if (len + sizeof("limine.conf") >= EFI_APP_PATH_LEN) {
+        if (len > sizeof(efi_app_path) - sizeof("limine.conf")) {
             use_default_efi_search_path = true;
         } else {
             strcpy(efi_app_path + len, "limine.conf");

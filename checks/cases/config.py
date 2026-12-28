@@ -66,18 +66,22 @@ def config_efi_app_directory(t):
     efi_name = t.port.efi_name
     arch = {'uefi-ia32': 'ia32', 'uefi-x86-64': 'x86_64'}.get(t.port.name, t.port.arch)
     probe = HostFile(t.env.payload('efi', arch, 'efiprobe.efi'))
-    for with_app_config, want in ((True, 'app directory'), (False, 'boot directory')):
+    # With 110 bytes between /EFI/ and /limine.conf, the NUL is byte 128.
+    cases = [('custom', True, 'app directory'), ('custom', False, 'boot directory'),
+             ('d' * 110, True, 'app directory')]
+    for directory, with_app_config, want in cases:
         tree = Tree()
         tree.add('/boot/kernel.elf', HostFile(kernel_file(t, 'full')))
         tree.add('/EFI/BOOT/' + efi_name, probe)
-        tree.add('/efiprobe.cmd', f'name:outer chain:\\EFI\\custom\\{efi_name}\n')
-        tree.add('/EFI/custom/' + efi_name, HostFile(t.env.bin(efi_name)))
+        tree.add('/efiprobe.cmd', f'name:outer chain:\\EFI\\{directory}\\{efi_name}\n')
+        tree.add(f'/EFI/{directory}/{efi_name}', HostFile(t.env.bin(efi_name)))
         if with_app_config:
-            tree.add('/EFI/custom/limine.conf', kernel_config('app directory'))
+            tree.add(f'/EFI/{directory}/limine.conf', kernel_config('app directory'))
         tree.add('/EFI/BOOT/limine.conf', kernel_config('EFI/BOOT'))
         tree.add('/boot/limine.conf', kernel_config('boot directory'))
         m = t.boot(t.boot_disk(tree))
-        t.expect_eq(booted_cmdline(t, m), want, f'app directory config {"present" if with_app_config else "absent"}')
+        t.expect_eq(booted_cmdline(t, m), want,
+                    f'{len(directory)}-byte directory name, config present: {with_app_config}')
         m.stop()
 
 
