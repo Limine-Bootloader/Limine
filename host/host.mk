@@ -7,6 +7,7 @@ CFLAGS=-g -O2 -pipe
 CPPFLAGS=
 LDFLAGS=
 LIBS=
+BIOS_HEADER=limine-bios-hdd.h
 
 .PHONY: all
 all: limine
@@ -15,5 +16,5 @@ all: limine
 clean:
 	rm -f limine limine.exe
 
-limine: limine.c
+limine: limine.c $(BIOS_HEADER)
 	$(CC) $(CFLAGS) -std=c99 -D_FILE_OFFSET_BITS=64 $(CPPFLAGS) $(LDFLAGS) limine.c $(LIBS) -o $@
