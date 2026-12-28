@@ -1120,89 +1120,65 @@ static void bli_entry_base_id(struct menu_entry *entry, char *buf) {
     }
 }
 
-static bool bli_id_dups_before(struct menu_entry *node, struct menu_entry *stop,
-                               const char *base, size_t *dups) {
-    for (; node != NULL; node = node->next) {
-        if (should_skip_entry(node)) {
-            continue;
-        }
-        if (node->sub != NULL) {
-            if (bli_id_dups_before(node->sub, stop, base, dups)) {
-                return true;
-            }
-            continue;
-        }
-        if (node == stop) {
-            return true;
-        }
-        char other[BLI_ID_MAX];
-        bli_entry_base_id(node, other);
-        if (strcmp(other, base) == 0) {
-            (*dups)++;
-        }
-    }
-    return false;
-}
-
-static void bli_entry_id(struct menu_entry *entry, char *buf) {
-    bli_entry_base_id(entry, buf);
-
-    size_t dups = 0;
-    bli_id_dups_before(menu_tree, entry, buf, &dups);
-    if (dups == 0) {
-        return;
-    }
-
-    size_t o = strlen(buf);
-    buf[o++] = '-';
-    char digits[20];
-    size_t ndigits = 0;
-    size_t val = dups + 1;
-    do {
-        digits[ndigits++] = '0' + (val % 10);
-        val /= 10;
-    } while (val > 0);
-    for (size_t i = ndigits; i > 0; i--) {
-        buf[o++] = digits[i - 1];
-    }
-    buf[o] = '\0';
-}
-
 static struct menu_entry *bli_id_to_entry(struct menu_entry *node, const char *id) {
     for (; node != NULL; node = node->next) {
-        if (should_skip_entry(node)) {
-            continue;
-        }
         if (node->sub != NULL) {
             struct menu_entry *found = bli_id_to_entry(node->sub, id);
             if (found != NULL) {
                 return found;
             }
-            continue;
-        }
-        char buf[BLI_ID_MAX];
-        bli_entry_id(node, buf);
-        if (strcmp(buf, id) == 0) {
+        } else if (node->bli_id != NULL && strcmp(node->bli_id, id) == 0) {
             return node;
         }
     }
     return NULL;
 }
 
-static bool bli_publish_entries_walk(struct menu_entry *node) {
+static void bli_assign_id(struct menu_entry *entry) {
+    char id[BLI_ID_MAX];
+    bli_entry_base_id(entry, id);
+
+    // A literal name may already own the next numbered identifier.
+    struct menu_entry *owner = bli_id_to_entry(menu_tree, id);
+    if (owner != NULL) {
+        char *suffix = id + strlen(id);
+        *suffix++ = '-';
+        do {
+            append_uint_dec(suffix, ++owner->bli_last_suffix);
+        } while (bli_id_to_entry(menu_tree, id) != NULL);
+    }
+
+    // Pack the identifiers together, as each allocation takes a page.
+    static char *pool = NULL;
+    static size_t left = 0;
+    size_t len = strlen(id) + 1;
+    if (len > left) {
+        left = 4096;
+        pool = ext_mem_alloc(left);
+    }
+    memcpy(pool, id, len);
+    entry->bli_id = pool;
+    entry->bli_last_suffix = 1;
+    pool += len;
+    left -= len;
+}
+
+// Assign identifiers beyond LoaderEntries only on demand.
+static bool bli_assign_ids(struct menu_entry *node, bool publish) {
     for (; node != NULL; node = node->next) {
         if (should_skip_entry(node)) {
             continue;
         }
         if (node->sub != NULL) {
-            if (!bli_publish_entries_walk(node->sub)) {
+            if (!bli_assign_ids(node->sub, publish)) {
                 return false;
             }
             continue;
         }
-        char buf[BLI_ID_MAX];
-        bli_entry_id(node, buf);
-        if (!bli_entries_add(buf)) {
+        if (node->bli_id == NULL) {
+            bli_assign_id(node);
+        }
+        if (publish && !bli_entries_add(node->bli_id)) {
             return false;
         }
     }
@@ -1342,6 +1318,10 @@ static void find_entry_by_bli_id_or_path(const char *str,
                                          struct menu_entry **found_entry,
                                          size_t *found_index) {
     struct menu_entry *entry = bli_id_to_entry(menu_tree, str);
+    if (entry == NULL) {
+        bli_assign_ids(menu_tree, false);
+        entry = bli_id_to_entry(menu_tree, str);
+    }
     if (entry != NULL) {
         char path[MENU_PATH_MAX];
         size_t pos = 0;
@@ -1933,7 +1913,7 @@ noreturn void _menu(bool first_run) {
 
 #if defined(UEFI)
     bli_entries_reset();
-    bli_publish_entries_walk(menu_tree);
+    bli_assign_ids(menu_tree, true);
     bli_entries_publish();
 
     {
@@ -2444,9 +2424,12 @@ timeout_aborted:
                                  strlen(entry_path) + 1,
                                  entry_path);
 
-                char entry_id[BLI_ID_MAX];
-                bli_entry_id(selected_menu_entry, entry_id);
-                bli_set_selected_entry(entry_id);
+                if (selected_menu_entry->bli_id == NULL) {
+                    bli_assign_ids(menu_tree, false);
+                }
+                if (selected_menu_entry->bli_id != NULL) {
+                    bli_set_selected_entry(selected_menu_entry->bli_id);
+                }
 #endif
 
                 boot(selected_menu_entry->body);
