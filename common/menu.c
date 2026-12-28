@@ -58,6 +58,7 @@ int current_keyboard_layout = KEYBOARD_LAYOUT_UNKNOWN;
 
 static int menu_anchor_h = MENU_PLACEMENT_CENTER;
 static int menu_anchor_v = MENU_PLACEMENT_CENTER;
+static int menu_align = MENU_PLACEMENT_START;
 static int64_t menu_offset_x = 0;
 static int64_t menu_offset_y = 0;
 
@@ -1865,8 +1866,39 @@ static void find_entry_by_bli_id_or_path(const char *str,
 }
 #endif
 
-static void print_tree_branch(const struct menu_entry *entry, size_t level) {
+// Prints the tree decorations and the entry marker. Mirrored emits them after
+// the name, with the corners and the arrow flipped, so that a right-aligned
+// tree branches outwards to the right.
+static void print_tree_branch(const struct menu_entry *entry, size_t level, bool mirrored) {
     const struct menu_entry *ancestor;
+
+    if (mirrored) {
+        const char *bar = SERIAL_CONSOLE ? "| " : "\u2502 ";
+        if (entry->sub != NULL) {
+            print(entry->expanded ? "[-]" : "[+]");
+        } else if (level != 0) {
+            print(SERIAL_CONSOLE ? "<--" : "\u25c4\u2500\u2500");
+        } else {
+            print("   ");
+        }
+
+        if (level != 0) {
+            if (entry->next != NULL) {
+                print(SERIAL_CONSOLE ? "| " : "\u2524 ");
+            } else {
+                print(SERIAL_CONSOLE ? "' " : "\u2518 ");
+            }
+            for (size_t i = 1; i < level; i++) {
+                ancestor = entry;
+                for (size_t j = 0; j < i; j++) {
+                    ancestor = ancestor->parent;
+                }
+                print(ancestor->next != NULL ? bar : "  ");
+            }
+        }
+
+        return;
+    }
 
     if (level != 0) {
         const char *bar = SERIAL_CONSOLE ? " |" : " \u2502";
@@ -1910,12 +1942,14 @@ static size_t print_tree(
     size_t selected_entry,
     struct menu_entry *current_entry,
     struct menu_entry **selected_menu_entry,
-    struct tree_metrics *measure
+    struct tree_metrics *measure,
+    size_t block_width
 ) {
     size_t max_entries = 0;
 
     bool no_print = shift == NULL || measure != NULL;
     size_t prefix = shift == NULL ? 0 : strlen(shift);
+    bool mirrored = menu_align == MENU_PLACEMENT_END;
 
     for (;;) {
         size_t cur_len = 2 * level + 3;
@@ -1942,16 +1976,34 @@ static size_t print_tree(
                 depth = (room - 7) / 2;
                 cur_len = 2 * depth + 3;
             }
-            size_t name_col = prefix + 1 + cur_len;
+            size_t name_col = prefix + 1 + (mirrored ? 0 : cur_len);
             size_t width = text_end(current_entry->name, name_col, true) - name_col;
+            size_t block = block_width < room ? block_width : room;
+            size_t line_len = cur_len + 2 + width;
+            size_t pad = 0;
+            if (menu_align != MENU_PLACEMENT_START && block > line_len) {
+                pad = block - line_len;
+                if (menu_align == MENU_PLACEMENT_CENTER) {
+                    pad /= 2;
+                }
+            }
+
             print("%s", shift);
-            print_tree_branch(current_entry, depth);
+            for (size_t i = 0; i < pad; i++) {
+                print(" ");
+            }
+            if (!mirrored) {
+                print_tree_branch(current_entry, depth, false);
+            }
             if (base_index + max_entries == selected_entry) {
                 print("\e[7m");
             }
             print(" ");
-            print_fitted(current_entry->name, name_col, width, room - cur_len - 2, true);
+            print_fitted(current_entry->name, name_col, width, room - pad - cur_len - 2, true);
             print(" \e[0m");
+            if (mirrored) {
+                print_tree_branch(current_entry, depth, true);
+            }
 
             // The firmware's console advances the cursor as it writes, so a
             // row that ends in the last column has already moved to the next
@@ -1970,7 +2022,7 @@ static size_t print_tree(
 
         if (measure != NULL) {
             measure->height++;
-            size_t col = measure->prefix + 1 + cur_len;
+            size_t col = measure->prefix + 1 + (mirrored ? 0 : cur_len);
             size_t width = cur_len + 2 + text_end(current_entry->name, col, true) - col;
             if (strchr(current_entry->name, '\t') != NULL) {
                 measure->tabs = true;
@@ -1983,7 +2035,7 @@ skip_line:
         if (current_entry->sub && current_entry->expanded) {
             max_entries += print_tree(
                 offset, window, shift, level + 1, base_index + max_entries + 1, selected_entry,
-                current_entry->sub, selected_menu_entry, measure
+                current_entry->sub, selected_menu_entry, measure, block_width
             );
         }
         max_entries++;
@@ -1995,7 +2047,7 @@ skip_line:
 static size_t tree_width_at(size_t prefix) {
     struct tree_metrics tree = { .prefix = prefix };
     struct menu_entry *unused;
-    print_tree(0, 0, NULL, 0, 0, 0, menu_tree, &unused, &tree);
+    print_tree(0, 0, NULL, 0, 0, 0, menu_tree, &unused, &tree, 0);
     return tree.width;
 }
 
@@ -2454,6 +2506,17 @@ noreturn void _menu(bool first_run) {
         menu_offset_y = parse_signed_dec(offset_y_str);
     }
 
+    char *align_str = config_get_value(NULL, 0, "INTERFACE_ALIGN");
+    if (align_str != NULL) {
+        if (strcasecmp(align_str, "left") == 0) {
+            menu_align = MENU_PLACEMENT_START;
+        } else if (strcasecmp(align_str, "center") == 0) {
+            menu_align = MENU_PLACEMENT_CENTER;
+        } else if (strcasecmp(align_str, "right") == 0) {
+            menu_align = MENU_PLACEMENT_END;
+        }
+    }
+
     uint32_t help_rgb = 0x00aa00;
     char *interface_help_colour_str = config_get_value(NULL, 0, "INTERFACE_HELP_COLOUR");
     if (interface_help_colour_str == NULL) {
@@ -2660,7 +2723,7 @@ noreturn void _menu(bool first_run) {
     // Use print tree to load up selected_menu_entry and determine if the
     // default entry is valid.
     size_t max_entries = print_tree(
-        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL
+        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
     );
     if (selected_entry >= max_entries) {
         selected_entry = 0;
@@ -2772,14 +2835,18 @@ refresh:
     struct tree_metrics tree = { 0 };
     max_entries = print_tree(
         tree_offset, terms[0]->rows - 8 - header_offset, NULL, 0, 0, selected_entry, menu_tree,
-        &selected_menu_entry, &tree
+        &selected_menu_entry, &tree, 0
     );
 
     if (max_entries != 0) {
-        size_t tree_prefix_len = tree_position(&tree, 3);
+        size_t leading = menu_align == MENU_PLACEMENT_START ? 3 : 0;
+        size_t tree_prefix_len = tree_position(&tree, leading);
         char *tree_prefix = ext_mem_alloc(tree_prefix_len + 1);
         memset(tree_prefix, ' ', tree_prefix_len);
 
+        if (tree.tabs && menu_align != MENU_PLACEMENT_START) {
+            tree.width = tree_width_at(tree_prefix_len);
+        }
         size_t max_tree_height = tree.height;
         if (max_tree_height > terms[0]->rows - 8 - header_offset) {
             max_tree_height = terms[0]->rows - 8 - header_offset;
@@ -2852,7 +2919,7 @@ refresh:
 
         max_entries = print_tree(
             tree_offset, terms[0]->rows - 8 - header_offset, tree_prefix, 0, 0, selected_entry,
-            menu_tree, &selected_menu_entry, NULL
+            menu_tree, &selected_menu_entry, NULL, tree.width
         );
 
         pmm_free(tree_prefix, tree_prefix_len + 1);
@@ -2998,7 +3065,7 @@ timeout_aborted:
                 if (ent < (int)max_entries) {
                     selected_entry = ent;
                     print_tree(
-                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL
+                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
                     );
                     goto autoboot;
                 }
@@ -3050,7 +3117,7 @@ timeout_aborted:
                                        tree_offset, max_entries, &target)) {
                     selected_entry = target;
                     print_tree(
-                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL
+                        0, 0, NULL, 0, 0, selected_entry, menu_tree, &selected_menu_entry, NULL, 0
                     );
                     goto autoboot;
                 }

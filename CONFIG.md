@@ -209,6 +209,9 @@ otherwise centered.
   for the horizontal part, and `top`, `middle`, or `bottom` for the vertical
   part. The parts may be given in either order, separated by `_`, `,`, or a
   space, as in `left_top` or `bottom,right`. Default is `center_middle`.
+* `interface_align` - Align entries within the menu block. Accepts `left`,
+  `center`, or `right`. Default is `left`. With `right`, the entry marker and
+  mirrored tree branches follow the name.
 * `interface_offset_x` - Nudge of the menu text in character cells, applied
   after `interface_anchor`; may be negative. The branding, help, comment, and
   countdown rows are nudged with it. Default is `0`.
