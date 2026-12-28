@@ -125,6 +125,7 @@ def linux_handoff(t):
         t.expect_eq((r['dmw0'], r['dmw1'], r['dmw2'], r['dmw3']),
                     ('0x8000000000000001', '0x9000000000000011', '0xa000000000000021', '0x0'),
                     'DMW0-2 at 0x8, 0x9 and 0xa: uncached, cached, weakly-ordered uncached; DMW3 off')
+        t.expect_eq(base >> 60, 9, 'entered by the cached window, and so without page tables')
         t.expect_eq(base % (2 << 20), 0, 'image 2MiB aligned')
     check_common(t, r, cmdline, modules)
 
