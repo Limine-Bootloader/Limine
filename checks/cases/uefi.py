@@ -253,6 +253,27 @@ def uefi_free_memory_unmapped(t):
         t.expect_eq(told.get('unmapped.touched', []), [], f'{what}: what Limine got to that is not mapped')
 
 
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory'])
+def uefi_page_tables_unmapped(t):
+    """Limine gets to nothing that is not mapped where the firmware maps none
+    of its page tables but the top-level one, as Hyper-V's does (UEFI 2.11
+    section 2.3.4)."""
+    for what in ('limine', 'chainload'):
+        told = boot_with_unmapped(t, 'unmaptables', what)
+        t.expect_eq(told.get('unmapped.touched', []), [], f'{what}: what Limine got to that is not mapped')
+
+
+def read_entries(r, key):
+    """The entries of page tables that the EFI probe reported, as (level,
+    address, entry)."""
+    entries = []
+    for run in r.multi[key]:
+        level, address, entry, count = (int(v, base) for v, base in zip(run.split(), (10, 16, 16, 10)))
+        step = 1 << 12 + 9 * (level - 1)
+        entries += [(level, address + i * step, entry + i * step) for i in range(count)]
+    return entries
+
+
 @check(ports=UEFI_PORTS, tags=['uefi', 'chainload', 'memory'])
 def uefi_chainload_frees_only_claimed(t):
     """Before chainloading, Limine frees no memory it never allocated, which
@@ -553,3 +574,94 @@ def uefi_console_input_timer(t):
         m.wait_for(t.kernel_channel, 'K settimerfail=1', 60)
         t.expect_eq(booted_cmdline(t, m, timeout=20), expected, 'menu with no timer')
         m.stop()
+
+
+def boot_fbmap(t, commands='', **machine):
+    """Boot Limine's menu and then an EFI image, the EFI probe reporting how
+    the framebuffer is mapped before, during, and after the menu, once it has
+    run commands."""
+    from cases.chainload import probe, probe_then_limine
+    config = 'timeout: 0.937\n' + entry('Probe', protocol='efi', path='boot():/probe.efi',
+                                    cmdline='name:inner fbmap:after')
+    return probe_then_limine(t, f'{commands} name:outer fbmap:before fbmap:menu', config,
+                             {'/probe.efi': probe(t)}, **machine)
+
+
+# The bits of a page table entry that can mark private or shared memory, all
+# above the memory here, and those of permissions: present, writable, user, and
+# execute-disable (Intel SDM 325462-093 Vol. 3A, Tables 5-15 to 5-20)
+FBMAP_MARKS = 0xfff << 40
+FBMAP_PERMISSIONS = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 63
+MEMORY_TYPE_WC = 1
+
+
+def memory_type(pat, level, entry):
+    """What a leaf entry picks from the PAT (Intel SDM 325462-093 Vol. 3A,
+    14.12.3)."""
+    index = (entry >> 3 & 3) | (entry >> (7 if level == 1 else 12) & 1) << 2
+    return pat >> 8 * index & 0xff
+
+
+def read_fbmap(t, m):
+    """How the framebuffer was mapped each time that boot_fbmap() told of, as
+    lists of (level, address, entry), and the PATs."""
+    t.kernel_report(m)
+    r = Report(m.stream(t.kernel_channel).text(), 'K name=outer')
+    tags = ('before', 'menu', 'after')
+    return r, {tag: read_entries(r, f'fbmap.{tag}') for tag in tags}, {tag: r.hex(f'fbmap.{tag}.pat') for tag in tags}
+
+
+def check_fbmap(t, m, what, tables_mark=0, fb_mark=0):
+    """Limine's menu has all of the framebuffer mapped write-combining, by page
+    tables and pages with the marks given, and nothing around it changed, and
+    all is put back before the image starts."""
+    r, maps, pats = read_fbmap(t, m)
+    base, size = (int(v, 16) for v in r['fbmap.menu.fb'].split())
+
+    def leaves(tag):
+        """(address, size, memory type, marks, permissions, physical address)
+        of each page."""
+        for level, address, entry in maps[tag]:
+            if level == 1 or (level <= 3 and entry & 1 << 7):
+                step = 1 << 12 + 9 * (level - 1)
+                yield (address, step, memory_type(pats[tag], level, entry), entry & FBMAP_MARKS,
+                       entry & FBMAP_PERMISSIONS, entry & (1 << 40) - step)
+
+    old = list(leaves('before'))
+    mapped = 0
+    for address, step, kind, marks, permissions, physical in leaves('menu'):
+        page = f'{what}: page {address:#x} of {step:#x}'
+        t.expect_eq(physical, address, f'{page}: physical address')
+        if base <= address < base + size:
+            mapped += step
+            t.expect_eq((kind, marks), (MEMORY_TYPE_WC, fb_mark), f'{page}, framebuffer: memory type and marks')
+        else:
+            expected = next(page[2:5] for page in old if page[0] <= address < page[0] + page[1])
+            t.expect_eq((kind, marks, permissions), expected, f'{page}, around it: type, marks, and permissions')
+    t.check(mapped >= size, f'{what}: {mapped:#x} bytes of the framebuffer mapped, of {size:#x}')
+    # A page that is in the framebuffer only in part has to be split.
+    end = base + (size + 0xfff & ~0xfff)
+    split = any(address < base < address + step or address < end < address + step
+                for address, step, *_ in old)
+    added = [entry & FBMAP_MARKS for level, address, entry in set(maps['menu']) - set(maps['before'])
+             if level > 3 or (level > 1 and not entry & 1 << 7)]
+    t.expect_eq(set(added), {tables_mark} if split else set(), f'{what}: marks of the page tables added')
+    t.expect_eq((pats['after'], maps['after']), (pats['before'], maps['before']),
+                f'{what}: the PAT and the entries, as before Limine')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'gterm', 'gop'])
+def uefi_framebuffer_write_combining(t):
+    """The menu's framebuffer is write-combining, through page table entries
+    and a PAT that are put back before anything else runs [intent]."""
+    check_fbmap(t, boot_fbmap(t), 'menu')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'gterm', 'gop'])
+def uefi_framebuffer_tables_unmapped(t):
+    """That is so on firmware that maps none of its page tables but the top-level
+    one."""
+    m = boot_fbmap(t, 'unmaptables')
+    check_fbmap(t, m, 'menu')
+    touched = re.findall(r'K unmapped.touched=(\S+)', m.stream(t.kernel_channel).text())
+    t.expect_eq(touched, [], 'what Limine got to that is not mapped')
