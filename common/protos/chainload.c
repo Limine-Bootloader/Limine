@@ -294,7 +294,7 @@ noreturn void chainload(char *config, char *cmdline) {
         for (size_t i = 0; i < volume_index_i; i++) {
             p = volume_index[i];
 
-            if (!is_valid_mbr(p)) {
+            if (p->partition != 0 || p->is_optical || p->pxe || !is_valid_mbr(p)) {
                 continue;
             }
 

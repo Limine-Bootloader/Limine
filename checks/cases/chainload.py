@@ -259,7 +259,7 @@ def bios_disks(t):
     return d2, d3, marker
 
 
-def boot_bios_chainload(t, entry_opts, boot_iso=False):
+def boot_bios_chainload(t, entry_opts, boot_iso=False, part_signature=0):
     d2, d3, marker = bios_disks(t)
     config = 'timeout: 0\n' + entry('Chain', protocol='bios', extra=entry_opts)
     tree = Tree()
@@ -271,7 +271,9 @@ def boot_bios_chainload(t, entry_opts, boot_iso=False):
         drives = [Drive(t.path('d1.img')), Drive(t.path('d2.img')), Drive(t.path('d3.img')),
                   Drive(iso.path, media='cdrom', bootindex=0)]
     else:
-        d1 = t.boot_disk(tree, extra_parts=[Part(size_mb=4, fs=Raw(bootrec(t, 'D1P2')), type='83')])
+        record = bytearray(bootrec(t, 'D1P2'))
+        record[440:444] = part_signature.to_bytes(4, 'little')
+        d1 = t.boot_disk(tree, mbr_id=0x11223344, extra_parts=[Part(size_mb=4, fs=Raw(record), type='83')])
         drives = [Drive(d1.path, bootindex=0), Drive(t.path('d2.img'), bootindex=1),
                   Drive(t.path('d3.img'), bootindex=2)]
     m = t.machine(drives=drives)
@@ -420,6 +422,10 @@ def bios_chainload_by_id(t):
     m, *_ = boot_bios_chainload(t, 'drive: 1\nmbr_id: 1234abcd\npartition: 1')
     r = bootrec_report(t, m)
     t.expect_eq(r['name'], 'D2P1____', 'mbr_id overrides drive')
+    m.stop()
+    m, *_ = boot_bios_chainload(t, 'mbr_id: 1234abcd\npartition: 2', part_signature=0x1234abcd)
+    r = bootrec_report(t, m)
+    t.expect_eq(r['name'], 'D2P2____', 'mbr_id ignores the matching bytes in a partition boot record')
     m.stop()
     m, d2, d3, _ = boot_bios_chainload(t, 'gpt_uuid: 5d1a8e0c-6a3f-4c8b-9e21-0123456789ab\npartition: 1')
     r = bootrec_report(t, m)
