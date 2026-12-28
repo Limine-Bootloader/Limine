@@ -1225,8 +1225,11 @@ retry:
 #endif
         ret = (void *)(size_t)alloc_base;
 
-        // Zero out allocated space
-        memset(ret, 0, count);
+        // Zero out allocated space, but for what is left to the firmware,
+        // which need not map it (UEFI 2.11 section 2.3.4).
+        if (type != MEMMAP_EFI_RECLAIMABLE) {
+            memset(ret, 0, count);
+        }
 #if defined(__i386__)
         } else {
             static uint64_t above64_ret;

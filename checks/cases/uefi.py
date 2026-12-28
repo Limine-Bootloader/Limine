@@ -7,6 +7,7 @@ from harness import efivars
 from harness.efivars import GLOBAL, LOADER, load_option, utf16z
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
+from harness.report import Report
 from cases._common import (boot_entry, check_report_clean, countdown_start, countdown_stopped,
                            entry, kernel_file, limine_version, screen_text, wait_panic)
 from cases.menu import LIMINE_VENDOR, booted_cmdline, menu_entry, nothing_booted, tree_menu
@@ -215,6 +216,41 @@ def uefi_chainload_gives_back_used_memory(t):
     freed = sum(int(pages, 16) * 4096 for base, pages in re.findall(r'K freepages=(\w+):(\w+):', chain)
                 if int(base, 16) >= floor)
     t.check(freed < 256 << 20, f'{freed >> 20}MiB given back from {floor:#x} up, of 6GiB')
+
+
+def boot_with_unmapped(t, command, what, **machine):
+    """Boot an image behind the EFI probe, which runs command first, and return
+    what the firmware reports of Limine until the image was done, as a list for
+    each key."""
+    from cases.chainload import probe, probe_then_limine
+    from cases.linux import bzimage
+    from cases.multiboot import mb2_kernel
+    protocol, image = {
+        'linux': lambda: ('linux', bzimage(t, 'default')),
+        'multiboot2': lambda: ('multiboot2', HostFile(mb2_kernel(t))),
+        'limine': lambda: ('limine', HostFile(kernel_file(t, 'full'))),
+        'chainload': lambda: ('efi', probe(t))
+    }[what]()
+    config = 'timeout: 0\n' + entry('Test', protocol=protocol, path='boot():/image', cmdline='name:inner')
+    m = probe_then_limine(t, command, config, {'/image': image}, **machine)
+    start = m.wait_for('debugcon', 'B CHAIN-RETURN-PENDING', 60)
+    end = m.wait_for('debugcon', 'E DONE', 60, start=start)
+    text = m.stream('debugcon').text()
+    for part in command.split():
+        t.require(f'K {part.partition(":")[0]}=0' in text, f'the firmware is as {part} has it')
+    m.stop()
+    # What comes after the name that the image starts with is its own.
+    return Report(text[start:text.index('\nB ', start, end)]).multi
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory'])
+def uefi_free_memory_unmapped(t):
+    """Where the firmware maps no free memory, and what is allocated as not
+    executable, as Hyper-V's does, Limine gets to nothing that is not mapped,
+    and runs nothing there that it has not had made executable."""
+    for what in ('linux', 'multiboot2', 'limine', 'chainload'):
+        told = boot_with_unmapped(t, 'unmapfree', what)
+        t.expect_eq(told.get('unmapped.touched', []), [], f'{what}: what Limine got to that is not mapped')
 
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'chainload', 'memory'])

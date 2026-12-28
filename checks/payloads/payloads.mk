@@ -192,6 +192,7 @@ limine-kernels: $(foreach a,$(LIMINE_ARCHS),$(foreach v,$(call VARIANTS_FOR,$(a)
 override efi_probe = $(eval $(call program,efi/$(1)/efiprobe.elf,efi/$(1),TEST_UEFI_$(NAME_$(1)), \
     picoefi/src/$(1)/link_script.lds, \
     $(addprefix picoefi/src/$(1)/,entry.S reloc.c) $(addprefix $(PAYLOADS)/efi/,efiprobe.c mem.c) \
+        $(if $(filter x86_64,$(1)),$(PAYLOADS)/efi/efiprobe_entry.S) \
         common/freestanding-lgrt.s2.c, \
     ,-fno-stack-protector -I picoefi/include,))$(eval $(call flat_image,efi/$(1)/efiprobe.efi,efi/$(1)/efiprobe.elf))
 
