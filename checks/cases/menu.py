@@ -245,7 +245,8 @@ def menu_countdown(t):
 def menu_timeout_values(t):
     """timeout reads leading digits and an optional fraction, ignores what
     follows, caps at 9999, and treats a value without digits as 0."""
-    for value, shown in (('10s', '10'), ('1e3', '1'), ('2,5', '2'), ('2.95', '2.95'), ('99999', '9999')):
+    for value, shown in (('10s', '10'), ('1e3', '1'), ('2,5', '2'), ('2.95', '2.95'), ('99999', '9999'),
+                         ('10.123456', '10.124'), ('1.999001', '2'), ('0.00001', '0.001'), ('2.34500', '2.345')):
         m = boot_menu(t, tree_menu(f'timeout: {value}\nserial: yes\n'))
         t.expect_eq(countdown_start(t, m), shown, f'timeout: {value} counts from {shown}')
         m.stop()
