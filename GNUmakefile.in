@@ -400,18 +400,29 @@ uninstall:
 
 # nasm before 2.15 takes only ASCII paths in an incbin, and before 2.16 it can
 # crash on an -o path with two blanks in a row, so run it in BUILDDIR.
-$(call MKESCAPE,$(BUILDDIR))/stage1.stamp: $(STAGE1_FILES) $(call MKESCAPE,$(BUILDDIR))/common-bios/stage2.bin.limlz
+$(call MKESCAPE,$(BUILDDIR))/decompressor-build/decompressor.bin: $(call MKESCAPE,$(SRCDIR))/stage1/decompressor.asm $(call MKESCAPE,$(BUILDDIR))/GNUmakefile
 	$(MKDIR_P) '$(call SHESCAPE,$(BUILDDIR))/decompressor-build'
-	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/decompressor.asm' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o decompressor-build/decompressor.bin
-	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
-	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/hdd/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-hdd.bin
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$<)' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o decompressor-build/decompressor.bin
+
+override STAGE1_IMAGES := $(call MKESCAPE,$(BINDIR))/limine-bios-hdd.bin
 ifneq ($(BUILD_BIOS_CD),no)
-	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/cd/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-cd.bin
+override STAGE1_IMAGES += $(call MKESCAPE,$(BINDIR))/limine-bios-cd.bin
 endif
 ifneq ($(BUILD_BIOS_PXE),no)
-	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/pxe/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o bin/limine-bios-pxe.bin
+override STAGE1_IMAGES += $(call MKESCAPE,$(BINDIR))/limine-bios-pxe.bin
 endif
-	cp '$(call SHESCAPE,$(BUILDDIR))/common-bios/limine-bios.sys' '$(call SHESCAPE,$(BINDIR))/'
+
+# SRCDIR may contain a literal %, so keep it out of the pattern rule.
+$(STAGE1_IMAGES): $(STAGE1_FILES)
+$(call MKESCAPE,$(BINDIR))/limine-bios-%.bin: $(call MKESCAPE,$(BUILDDIR))/decompressor-build/decompressor.bin $(call MKESCAPE,$(BUILDDIR))/common-bios/stage2.bin.limlz
+	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
+	cd '$(call SHESCAPE,$(BUILDDIR))' && $(NASM) '$(call SHESCAPE,$(SRCDIR))/stage1/$(call SHESCAPE,$*)/bootsect.asm' -i '$(call SHESCAPE,$(SRCDIR))/' -Wall -w-unknown-warning -w-reloc $(WERROR_FLAG) -fbin -o 'bin/limine-bios-$(call SHESCAPE,$*).bin'
+
+$(call MKESCAPE,$(BINDIR))/limine-bios.sys: $(call MKESCAPE,$(BUILDDIR))/common-bios/limine-bios.sys
+	$(MKDIR_P) '$(call SHESCAPE,$(BINDIR))'
+	cp '$(call SHESCAPE,$<)' '$(call SHESCAPE,$@)'
+
+$(call MKESCAPE,$(BUILDDIR))/stage1.stamp: $(STAGE1_IMAGES) $(call MKESCAPE,$(BINDIR))/limine-bios.sys
 	touch '$(call SHESCAPE,$@)'
 
 .PHONY: limine-bios
