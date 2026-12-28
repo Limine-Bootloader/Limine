@@ -2,6 +2,7 @@
 // separated commands in its load options, or in \efiprobe.cmd on its own
 // volume when it has none, and reports in the "K key=value" format.
 
+#include <stdalign.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -39,7 +40,19 @@ static bool sprefix(const char *s, const char *p) {
     return true;
 }
 
+#if defined(__x86_64__)
+// Set in the copy of the probe that is the SVSM
+static bool svsm_serves;
+static void svsm_putch(char c);
+#endif
+
 static void putch(char c) {
+#if defined(__x86_64__)
+    if (svsm_serves) {
+        svsm_putch(c);
+        return;
+    }
+#endif
 #if defined(__x86_64__) || defined(__i386__)
     asm volatile ("outb %0, $0xe9" :: "a"(c));
 #else
@@ -3202,6 +3215,392 @@ static void cmd_snpaccept(const char *arg) {
     out("K snpaccept=%x\n", (uint64_t)pvalidate(page, 0, 1, &unchanged));
 }
 
+struct vmsa_segment {
+    uint16_t selector;
+    uint16_t attributes;
+    uint32_t limit;
+    uint64_t base;
+};
+
+// AMD APM 24593 rev. 3.46, Table B-4
+struct vmsa {
+    struct vmsa_segment es, cs, ss, ds, fs, gs, gdtr, ldtr, idtr, tr;
+    uint8_t reserved_0[0x2a];
+    uint8_t vmpl;
+    uint8_t reserved_1[5];
+    uint64_t efer;
+    uint8_t reserved_2[0x70];
+    uint64_t cr4, cr3, cr0, dr7, dr6, rflags, rip;
+    uint8_t reserved_3[0x58];
+    uint64_t rsp;
+    uint8_t reserved_4[0x18];
+    uint64_t rax;
+    uint8_t reserved_5[0x68];
+    uint64_t pat;
+    uint8_t reserved_6[0x98];
+    uint64_t rcx;
+    uint8_t reserved_7[0xa0];
+    uint64_t sev_features;
+    uint8_t reserved_8[0x30];
+    uint64_t xcr0;
+    uint8_t reserved_9[0x18];
+    uint32_t mxcsr;
+    uint16_t x87_ftw, x87_fsw, x87_fcw;
+};
+
+_Static_assert(offsetof(struct vmsa, rax) == 0x1f8, "The VMSA has RAX at 0x1f8.");
+_Static_assert(offsetof(struct vmsa, sev_features) == 0x3b0, "The VMSA has these at 0x3b0.");
+_Static_assert(offsetof(struct vmsa, x87_fcw) == 0x410, "The VMSA has the FCW at 0x410.");
+
+// A copy of the probe comes last.
+struct svsm_memory {
+    // These map the first 512GiB twice, as private and as shared memory.
+    uint64_t top_level[512];
+    uint64_t gibibytes[2][512];
+    alignas(4096) struct vmsa vmsa;
+    alignas(4096) uint8_t ghcb[4096];
+    uint8_t stack[8192];
+    uint8_t probe[];
+};
+
+#define SHARED_ALIAS ((uintptr_t)1 << 39)
+#define C_BIT ((uint64_t)1 << 51)
+#define EFER_SVME ((uint64_t)1 << 12)
+// RDX of rmpadjust (AMD APM 24594 rev. 3.39, RMPADJUST)
+#define GUEST_VMPL ((uint64_t)2)
+#define RMP_ALLOW_ALL ((uint64_t)0xf << 8)
+#define RMP_VMSA ((uint64_t)1 << 16)
+
+// VMPL 2 sets this reserved byte of the calling area after boot services (AMD
+// SVSM 58019 rev. 1.01, Table 2).
+#define SVSM_AWKWARD ((size_t)7)
+
+static struct svsm_memory *svsm_memory;
+static size_t svsm_memory_size;
+// Goes back to the host once it is accepted
+static uintptr_t svsm_lost_page;
+// Whether the secrets page does not tell of the SVSM
+static bool svsm_is_hidden;
+static volatile uint8_t *volatile svsm_calling_area;
+
+// Returns in the VMSA given, and calls target on the stack and page tables
+// given.
+void efiprobe_split(struct vmsa *vmsa, uintptr_t stack, uintptr_t top_level, uintptr_t target);
+
+static uint32_t rmpadjust(uint64_t page, uint64_t is_2mib, uint64_t attributes) {
+    uint64_t result = page;
+    asm volatile (
+        ".byte 0xf3, 0x0f, 0x01, 0xfe"
+        : [result] "+a"(result)
+        : [is_2mib] "c"(is_2mib), [attributes] "d"(attributes)
+        : "cc", "memory"
+    );
+    return (uint32_t)result;
+}
+
+// Exits by the GHCB of VMPL 0 (AMD GHCB 56421 rev. 2.04, Table 3).
+static void svsm_exit(uint64_t code, uint64_t info_1, uint64_t info_2, uint64_t rax) {
+    uintptr_t page = (uintptr_t)svsm_memory->ghcb;
+    volatile uint64_t *ghcb = (volatile uint64_t *)(SHARED_ALIAS + page);
+    ghcb[0x1f8 / 8] = rax;
+    ghcb[0x390 / 8] = code;
+    ghcb[0x398 / 8] = info_1;
+    ghcb[0x3a0 / 8] = info_2;
+    ghcb[0x3f0 / 8] = (uint64_t)1 << 0x1f8 / 8;
+    ghcb[0x3f8 / 8] = (uint64_t)7 << (0x390 / 8 - 64);
+    // This is version 2 of the protocol.
+    ghcb[0xff8 / 8] = (uint64_t)2 << 16;
+    ghcb_msr_request(page);
+}
+
+static void svsm_putch(char c) {
+    svsm_exit(0x7b, 0xe9 << 16 | 1 << 4, 0, (uint8_t)c);
+}
+
+// Answers SVSM_CORE_PVALIDATE (AMD SVSM 58019 rev. 1.01, 6.3), for 8 entries
+// at a time after boot services.
+static uint32_t svsm_answer_pvalidate(uintptr_t list) {
+    uint16_t count = *(uint16_t *)list;
+    volatile uint16_t *next = (uint16_t *)list + 1;
+    uint64_t *entries = (uint64_t *)list + 1;
+    if (count == 0 || *next >= count || list % 4096 + 8 + count * 8 > 4096) {
+        return 0x80000005;
+    }
+
+    for (size_t done = 0; *next < count; done++) {
+        uintptr_t page = entries[*next] & ~(uintptr_t)0xfff;
+        uint64_t is_2mib = entries[*next] & 3;
+        uint64_t validate = entries[*next] >> 2 & 1;
+        uintptr_t memory = (uintptr_t)svsm_memory;
+        if (done == 8 && svsm_calling_area[SVSM_AWKWARD] != 0) {
+            return 0x80000000;
+        }
+        if (page >= memory && page < memory + svsm_memory_size) {
+            return 0x80000003;
+        }
+
+        if (validate == 0) {
+            rmpadjust(page, is_2mib, GUEST_VMPL);
+        }
+        bool unchanged;
+        uint32_t result = pvalidate(page, is_2mib, validate, &unchanged);
+        if (result != 0) {
+            return 0x80001000 + result;
+        }
+        if (unchanged && (entries[*next] & (1 << 3)) == 0) {
+            return 0x80001010;
+        }
+        if (validate != 0) {
+            memset((void *)page, 0, is_2mib != 0 ? 0x200000 : 4096);
+            rmpadjust(page, is_2mib, GUEST_VMPL | RMP_ALLOW_ALL);
+            if (svsm_lost_page - page < (is_2mib != 0 ? 0x200000 : 4096)) {
+                ghcb_msr_request((uint64_t)2 << 52 | svsm_lost_page | 0x014);
+            }
+        }
+        (*next)++;
+    }
+    return 0;
+}
+
+// Only SVSM_CORE_PVALIDATE is answered (AMD SVSM 58019 rev. 1.01, chapter 6),
+// and after boot services at the third try, as the host need not run the SVSM
+// when asked to, and the SVSM may be busy. The firmware may give up there
+// instead.
+static void svsm_serve(void) {
+    struct vmsa *vmsa = &svsm_memory->vmsa;
+
+    for (size_t turn = 0; ; turn++) {
+        ghcb_msr_request(GUEST_VMPL << 32 | 0x016);
+        size_t try = svsm_calling_area[SVSM_AWKWARD] != 0 ? turn % 3 : 2;
+        if (try == 0 || *svsm_calling_area == 0) {
+            continue;
+        }
+        if (try == 1) {
+            vmsa->rax = 0x80000007;
+        } else {
+            vmsa->rax = vmsa->rax == 1 ? svsm_answer_pvalidate(vmsa->rcx) : 0x80000002;
+        }
+        *svsm_calling_area = 0;
+    }
+}
+
+// From here on, the host runs the VMSA in VMPL 2, by SNP AP Creation (AMD GHCB
+// 56421 rev. 2.04, 4.1.9).
+static void svsm_start(void) {
+    struct vmsa *vmsa = &svsm_memory->vmsa;
+    svsm_serves = true;
+    ghcb_msr_request((uintptr_t)svsm_memory->ghcb | 0x012);
+    svsm_exit(0x80000013, GUEST_VMPL << 16 | 1, (uintptr_t)vmsa, vmsa->sev_features);
+    svsm_serve();
+}
+
+static bool is_private(uintptr_t address) {
+    uint64_t entry;
+    asm volatile ("movq %%cr3, %[entry]" : [entry] "=r"(entry) :: "memory");
+    for (size_t level = 4; level > 0; level--) {
+        const uint64_t *table = (const uint64_t *)(uintptr_t)(entry & 0xfffffff000);
+        entry = table[address >> (level * 9 + 3) & 511];
+        if ((entry & 1) == 0 || (level != 4 && (entry & (1 << 7)) != 0)) {
+            break;
+        }
+    }
+    return (entry & 1) != 0 && (entry & C_BIT) != 0;
+}
+
+// Gives VMPL 2 all of the accepted memory.
+static void svsm_open_memory(void) {
+    static uint8_t map[0x20000];
+    size_t size = sizeof(map), key, desc_size;
+    uint32_t desc_ver;
+    bs->get_memory_map(&size, (struct efi_memory_descriptor *)map, &key, &desc_size, &desc_ver);
+    for (size_t offset = 0; offset + desc_size <= size; offset += desc_size) {
+        const struct efi_memory_descriptor *entry = (const void *)(map + offset);
+        // What cannot be write-back is no memory.
+        if (entry->type == EFI_UNACCEPTED_MEMORY_TYPE || (entry->attribute & EFI_MEMORY_WB) == 0) {
+            continue;
+        }
+        for (size_t i = 0; i < entry->number_of_pages; i++) {
+            uintptr_t page = entry->physical_start + i * 4096;
+            if (is_private(page)) {
+                rmpadjust(page, 0, GUEST_VMPL | RMP_ALLOW_ALL);
+            }
+        }
+    }
+}
+
+static efi_exit_boot_services svsm_real_exit_boot_services;
+
+EFI_API static efi_status svsm_exit_boot_services(efi_handle image, size_t key) {
+    efi_status status = svsm_real_exit_boot_services(image, key);
+    if (status == EFI_SUCCESS) {
+        svsm_calling_area[SVSM_AWKWARD] = 1;
+    }
+    return status;
+}
+
+static struct vmsa_segment read_segment(uint16_t selector) {
+    struct idtr gdtr;
+    asm volatile ("sgdtq %[gdtr]" : [gdtr] "=m"(gdtr) :: "memory");
+    uint64_t descriptor = *(const uint64_t *)(gdtr.base + (selector & ~7));
+    return (struct vmsa_segment){
+        .selector = selector,
+        .attributes = (descriptor >> 40 & 0xff) | (descriptor >> 44 & 0xf00),
+        .limit = UINT32_MAX
+    };
+}
+
+// The type of the stand-in's memory in the firmware's own memory map
+#define SVSM_MEMORY_TYPE 0x80000001
+
+static efi_allocate_pages svsm_real_allocate_pages;
+
+// The stand-in's memory is free by the memory map, but the firmware goes on
+// holding it.
+EFI_API static efi_status svsm_allocate_pages(
+    uint32_t type,
+    uint32_t memory_type,
+    size_t pages,
+    efi_physical_address *memory
+) {
+    efi_physical_address base = *memory, top = base + pages * 4096;
+    efi_physical_address held_base = (uintptr_t)svsm_memory;
+    efi_physical_address held_top = held_base + svsm_memory_size;
+    if (type != EFI_ALLOCATE_ADDRESS || top <= held_base || base >= held_top) {
+        return svsm_real_allocate_pages(type, memory_type, pages, memory);
+    }
+
+    efi_status status = EFI_SUCCESS;
+    if (base < held_base) {
+        size_t below = (held_base - base) / 4096;
+        status = svsm_real_allocate_pages(type, memory_type, below, &base);
+    }
+    if (status == EFI_SUCCESS && top > held_top) {
+        size_t above = (top - held_top) / 4096;
+        status = svsm_real_allocate_pages(type, memory_type, above, &held_top);
+    }
+    return status;
+}
+
+static void cmd_retype(const char *arg);
+
+// Has the rest of the probe, the firmware, and Limine run in VMPL 2 of an
+// SEV-SNP guest, under a minimal stand-in for an SVSM: svsm.
+static void cmd_svsm(void) {
+    static struct efi_guid blob_guid = {
+        0x067b1f5f, 0xcf26, 0x44c5, { 0x85, 0x54, 0x93, 0xd7, 0x77, 0x91, 0x2d, 0x42 }
+    };
+
+    // Unless the stand-in is hidden, its memory is free by the memory map, so
+    // that only the secrets page tells otherwise. It is below the 64MiB that
+    // Limine leaves to the firmware.
+    size_t pages = (sizeof(struct svsm_memory) + loaded->image_size + 4095) / 4096;
+    uint32_t type = svsm_is_hidden ? EFI_RESERVED_MEMORY_TYPE : SVSM_MEMORY_TYPE;
+    efi_physical_address memory = 0xfffffff, area = UINT32_MAX;
+    uint8_t *secrets = NULL;
+    for (size_t i = 0; i < st->number_of_table_entries; i++) {
+        if (memcmp(&st->configuration_table[i].vendor_guid, &blob_guid, 16) == 0) {
+            uint64_t *blob = st->configuration_table[i].vendor_table;
+            secrets = (uint8_t *)(uintptr_t)blob[1];
+            // This is the page's size, which ends it before the SVSM's fields.
+            if (svsm_is_hidden) {
+                blob[2] = 0x140;
+            }
+        }
+    }
+    if (secrets == NULL
+     || bs->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, type, pages, &memory) != EFI_SUCCESS
+     || bs->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_RESERVED_MEMORY_TYPE, 1, &area)
+         != EFI_SUCCESS) {
+        out("K error=no secrets page, or no memory\n");
+        return;
+    }
+    svsm_memory = (struct svsm_memory *)memory;
+    svsm_memory_size = pages * 4096;
+    svsm_calling_area = (volatile uint8_t *)area;
+    memset(svsm_memory, 0, svsm_memory_size);
+    memset((void *)area, 0, 4096);
+    uint64_t fields[] = { memory, svsm_memory_size, area, GUEST_VMPL << 32 | 1 };
+    memcpy(secrets + 0x140, fields, sizeof(fields));
+
+    for (size_t i = 0; i < 2; i++) {
+        svsm_memory->top_level[i] = (uintptr_t)svsm_memory->gibibytes[i] | C_BIT | 3;
+        for (size_t j = 0; j < 512; j++) {
+            svsm_memory->gibibytes[i][j] = (uint64_t)j << 30 | (i == 0 ? C_BIT : 0) | 0x83;
+        }
+    }
+
+    svsm_open_memory();
+    // No boot service may follow, as any can turn interrupts on again.
+    asm volatile ("cli" ::: "memory");
+    uint64_t ghcb = read_msr(0xc0010130);
+    struct vmsa *vmsa = &svsm_memory->vmsa;
+    struct idtr gdtr, idtr;
+    uint16_t cs, ss;
+    asm volatile ("sgdtq %[gdtr]" : [gdtr] "=m"(gdtr) :: "memory");
+    asm volatile ("sidtq %[idtr]" : [idtr] "=m"(idtr) :: "memory");
+    asm volatile ("movw %%cs, %[cs]" : [cs] "=r"(cs) :: "memory");
+    asm volatile ("movw %%ss, %[ss]" : [ss] "=r"(ss) :: "memory");
+    vmsa->cs = read_segment(cs);
+    vmsa->ds = vmsa->es = vmsa->fs = vmsa->gs = vmsa->ss = read_segment(ss);
+    vmsa->gdtr = (struct vmsa_segment){ .limit = gdtr.limit, .base = gdtr.base };
+    vmsa->idtr = (struct vmsa_segment){ .limit = idtr.limit, .base = idtr.base };
+    vmsa->tr = (struct vmsa_segment){ .attributes = 0x8b, .limit = 0xffff };
+    vmsa->vmpl = GUEST_VMPL;
+    vmsa->efer = read_msr(0xc0000080) | EFER_SVME;
+    asm volatile ("movq %%cr0, %[cr0]" : [cr0] "=r"(vmsa->cr0) :: "memory");
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(vmsa->cr3) :: "memory");
+    asm volatile ("movq %%cr4, %[cr4]" : [cr4] "=r"(vmsa->cr4) :: "memory");
+    vmsa->dr6 = 0xffff0ff0;
+    vmsa->dr7 = 0x400;
+    vmsa->rflags = 2;
+    vmsa->pat = read_msr(0x277);
+    vmsa->sev_features = read_msr(0xc0010131) >> 2;
+    vmsa->xcr0 = 1;
+    vmsa->mxcsr = 0x1f80;
+    vmsa->x87_ftw = 0xffff;
+    vmsa->x87_fcw = 0x37f;
+
+    for (size_t i = 0; i < pages; i++) {
+        rmpadjust(memory + i * 4096, 0, GUEST_VMPL);
+    }
+    rmpadjust((uintptr_t)vmsa, 0, GUEST_VMPL | RMP_VMSA);
+    bool unchanged;
+    pvalidate((uintptr_t)svsm_memory->ghcb, 0, 0, &unchanged);
+    ghcb_msr_request((uint64_t)2 << 52 | (uintptr_t)svsm_memory->ghcb | 0x014);
+    memcpy(svsm_memory->probe, loaded->image_base, loaded->image_size);
+    uintptr_t target = (uintptr_t)svsm_start - (uintptr_t)loaded->image_base;
+    efiprobe_split(
+        vmsa, (uintptr_t)svsm_memory->stack + sizeof(svsm_memory->stack), memory | C_BIT,
+        (uintptr_t)svsm_memory->probe + target
+    );
+
+    // Each VMPL registers a GHCB of its own (AMD GHCB 56421 rev. 2.04, 2.3.2).
+    ghcb_msr_request(ghcb | 0x012);
+    write_msr(0xc0010130, ghcb);
+    asm volatile ("sti" ::: "memory");
+
+    if (!svsm_is_hidden) {
+        // From SVSM_MEMORY_TYPE to EFI_CONVENTIONAL_MEMORY
+        cmd_retype("80000001:7");
+        svsm_real_allocate_pages = bs->allocate_pages;
+        bs->allocate_pages = svsm_allocate_pages;
+    }
+    svsm_real_exit_boot_services = replace_exit_boot_services(svsm_exit_boot_services);
+    out("K svsm=%x %x %x\n", memory, (uint64_t)svsm_memory_size, area);
+}
+
+// Hides the stand-in from those who look for it by the configuration table, as
+// Limine does, but not from the firmware, which could not go on: svsmhidden.
+static void cmd_svsmhidden(void) {
+    svsm_is_hidden = true;
+}
+
+// svsmloses:ADDRESS has the stand-in give a page that it accepts back to the
+// host, which stops a guest that uses it.
+static void cmd_svsmloses(const char *arg) {
+    svsm_lost_page = parse_hex(arg, NULL);
+}
+
 // tdaccept:ADDRESS accepts a page in a TD, as "K tdaccept=STATUS" (Intel TDX
 // Module ABI Specification 348551-009, 5.6.3).
 static void cmd_tdaccept(const char *arg) {
@@ -4883,6 +5282,12 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_ebspending(tok + 11);
         } else if (sprefix(tok, "snpaccept:")) {
             cmd_snpaccept(tok + 10);
+        } else if (sprefix(tok, "svsmloses:")) {
+            cmd_svsmloses(tok + 10);
+        } else if (sprefix(tok, "svsmhidden")) {
+            cmd_svsmhidden();
+        } else if (sprefix(tok, "svsm")) {
+            cmd_svsm();
         } else if (sprefix(tok, "tdaccept:")) {
             cmd_tdaccept(tok + 9);
 #endif

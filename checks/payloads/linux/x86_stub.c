@@ -409,6 +409,10 @@ static void report_unaccepted(uint64_t bp, bool accept) {
     hex(size);
     putc_('\n');
 
+    uintptr_t blob = find_efi_table(bp, 0x067b1f5f);
+    if (blob != 0) {
+        cc_find_svsm((const uint64_t *)blob);
+    }
     size_t wrong = 0;
     for (size_t i = 0; i < size * 8; i++) {
         uintptr_t unit = base + i * unit_size;

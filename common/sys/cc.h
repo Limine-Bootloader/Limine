@@ -45,6 +45,9 @@ bool cc_is_ram(uint64_t address);
 
 uint64_t cc_memory_top(void);
 
+// Gives the range that an SVSM keeps to itself, which is empty without one.
+void cc_svsm_memory(uint64_t *base, uint64_t *top);
+
 // Returns whether the address is that of a page of a UEFI memory type. Only
 // for use once boot services are gone.
 bool cc_is_page_of_type(uint64_t address, uint32_t type);

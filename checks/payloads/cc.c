@@ -373,6 +373,49 @@ bool cc_td_is_2mib_page(uint64_t physical) {
     return leaf == 0 && (mapping & 7) == 1;
 }
 
+static volatile uint64_t *svsm_calling_area;
+
+void cc_find_svsm(const uint64_t *blob) {
+    const volatile uint64_t *secrets = (const volatile uint64_t *)(uintptr_t)blob[1];
+    uintptr_t calling_area = secrets[0x150 / 8];
+    // This is the size of the SVSM's memory.
+    svsm_calling_area = secrets[0x148 / 8] != 0 ? (volatile uint64_t *)calling_area : NULL;
+}
+
+// The list goes into the calling area, behind what is the SVSM's there (AMD
+// SVSM 58019 rev. 1.01, chapter 5 and 6.3).
+static bool svsm_accept_page(uint64_t page) {
+    uint64_t ghcb = rdmsr(MSR_GHCB);
+    uint32_t result;
+    uint8_t pending;
+
+    do {
+        svsm_calling_area[1] = 1;
+        svsm_calling_area[2] = page | 1 << 2;
+        // This has the host run VMPL 0 (AMD GHCB 56421 rev. 2.04, 2.3.1).
+        wrmsr(MSR_GHCB, 0x016);
+        *(volatile uint8_t *)svsm_calling_area = 1;
+        uint64_t rax = 1;
+        asm volatile (
+            ".byte 0xf3, 0x0f, 0x01, 0xd9"
+            : [rax] "+a"(rax)
+            : [list] "c"((uintptr_t)&svsm_calling_area[1])
+            : "memory"
+        );
+        pending = 0;
+        asm volatile (
+            "xchgb %[pending], %[flag]"
+            : [pending] "+q"(pending), [flag] "+m"(*(volatile uint8_t *)svsm_calling_area)
+            :
+            : "memory"
+        );
+        wrmsr(MSR_GHCB, ghcb);
+        result = (uint32_t)rax;
+        // The host need not have run the SVSM, which may also be busy.
+    } while (pending != 0 || result == 0x80000007);
+    return result == 0;
+}
+
 bool cc_accept_page(uint64_t page) {
     if (is_td) {
         // An accepted page gives a warning.
@@ -388,6 +431,9 @@ bool cc_accept_page(uint64_t page) {
 
     if (ghcb_msr_request(page | GHCB_MSR_PAGE_PRIVATE) != GHCB_MSR_PAGE_STATE_RESPONSE) {
         return false;
+    }
+    if (svsm_calling_area != NULL) {
+        return svsm_accept_page(page);
     }
     // This is pvalidate, which sets CF for a validated page (AMD APM 24594
     // rev. 3.39, PVALIDATE).

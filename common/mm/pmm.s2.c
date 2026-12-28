@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
+#include <sys/cc.h>
 #include <sys/cpu.h>
 #include <sys/e820.h>
 #include <lib/acpi.h>
@@ -926,6 +927,18 @@ void init_memmap(void) {
     }
 
     pmm_sanitise_entries(memmap, &memmap_entries, false);
+
+#if defined(__x86_64__)
+    // Any access to the SVSM's memory stops the guest.
+    uint64_t svsm_base, svsm_top;
+    cc_svsm_memory(&svsm_base, &svsm_top);
+    if (svsm_base < svsm_top) {
+        memmap_alloc_range_in(
+            memmap, &memmap_entries, svsm_base, svsm_top - svsm_base, MEMMAP_RESERVED, 0, true,
+            false, true
+        );
+    }
+#endif
 
     // Page 0 sits at the null pointer and must never be handed out. Left to
     // the firmware, it still reaches kernels, typed by the final EFI memory map.

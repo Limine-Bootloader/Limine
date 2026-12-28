@@ -23,6 +23,10 @@ bool cc_td_is_2mib_page(uint64_t physical);
 // SEV-SNP guest or a TD. Returns whether it was unaccepted before.
 bool cc_accept_page(uint64_t page);
 
+// Has cc_accept_page() go by the SVSM that the secrets page tells of (AMD GHCB
+// 56421 rev. 2.04, 2.8; SVSM 58019 rev. 1.01, Table 1).
+void cc_find_svsm(const uint64_t *blob);
+
 // The handlers know no other access to MMIO than this.
 static inline uint32_t cc_mmio_read(const volatile uint32_t *address, uint64_t physical) {
     uint32_t value;

@@ -28,6 +28,46 @@
 static uint64_t private_bit = 0;
 static uint64_t shared_bit = 0;
 
+// AMD SVSM 58019 rev. 1.01, Table 1; all 0 without an SVSM
+static struct {
+    uint64_t base;
+    uint64_t size;
+    uint64_t calling_area;
+    uint32_t max_version;
+    uint8_t guest_vmpl;
+} svsm;
+
+#define SECRETS_SVSM ((size_t)0x140)
+
+// AMD GHCB 56421 rev. 2.04, Table 5
+#define SNP_BLOB_GUID \
+    { 0x067b1f5f, 0xcf26, 0x44c5, { 0x85, 0x54, 0x93, 0xd7, 0x77, 0x91, 0x2d, 0x42 } }
+
+struct snp_blob {
+    uint32_t header;
+    uint16_t version;
+    uint16_t reserved;
+    uint64_t secrets;
+    uint32_t secrets_size;
+};
+
+static void find_svsm(void) {
+    struct efi_guid guid = SNP_BLOB_GUID;
+
+    for (size_t i = 0; i < gST->number_of_table_entries; i++) {
+        const struct efi_configuration_table *table = &gST->configuration_table[i];
+        if (memcmp(&table->vendor_guid, &guid, sizeof(struct efi_guid)) != 0) {
+            continue;
+        }
+
+        const struct snp_blob *blob = table->vendor_table;
+        if (blob->secrets_size >= SECRETS_SVSM + sizeof(svsm)) {
+            memcpy(&svsm, (const void *)(uintptr_t)blob->secrets + SECRETS_SVSM, sizeof(svsm));
+        }
+        return;
+    }
+}
+
 // TDG.VP.INFO (Intel TDX Module ABI Specification 348551-009, 5.6.21)
 static uint64_t tdx_gpa_width(void) {
     uint64_t leaf = 1;
@@ -102,6 +142,7 @@ static int detect_guest(void) {
     }
 
     if ((status & (1 << 2)) != 0) {
+        find_svsm();
         return CC_GUEST_SEV_SNP;
     }
 
@@ -220,6 +261,12 @@ uint64_t cc_framebuffer_bit(uint64_t address) {
     // The host can make this up, and must not get at the guest's memory by it.
     uint64_t bit = hyperv_shared_bit(isolation);
     return bit != 0 && bit >= cc_memory_top() && !cc_is_ram(address) ? bit : 0;
+}
+
+void cc_svsm_memory(uint64_t *base, uint64_t *top) {
+    (void)cc_guest();
+    *base = svsm.base;
+    *top = svsm.base + svsm.size;
 }
 
 bool cc_is_page_of_type(uint64_t address, uint32_t type) {
@@ -436,6 +483,113 @@ static uint32_t rmpadjust(uintptr_t address, uint64_t attributes) {
     return (uint32_t)result;
 }
 
+// AMD GHCB 56421 rev. 2.04, 2.3.1
+#define GHCB_MSR_RUN_VMPL_0 0x016
+#define GHCB_MSR_RUN_VMPL_RESPONSE 0x017
+
+// AMD SVSM 58019 rev. 1.01, Table 4 and 6.3
+#define SVSM_SUCCESS 0
+#define SVSM_INCOMPLETE 0x80000000
+#define SVSM_BUSY 0x80000007
+#define SVSM_SIZE_MISMATCH 0x80001006
+// The host refused to run the SVSM.
+#define SVSM_NOT_RUN UINT32_MAX
+
+// AMD SVSM 58019 rev. 1.01, 6.3
+#define SVSM_CORE_PVALIDATE 1
+#define SVSM_PAGE_2MIB ((uint64_t)1 << 0)
+#define SVSM_PAGE_VALIDATE ((uint64_t)1 << 2)
+#define SVSM_PAGE_IGNORE_UNCHANGED ((uint64_t)1 << 3)
+
+// AMD SVSM 58019 rev. 1.01, Tables 2 and 8
+struct svsm_calling_area {
+    uint8_t call_pending;
+    uint8_t reserved_0[7];
+    uint16_t page_count;
+    uint16_t next_page;
+    uint32_t reserved_1;
+    uint64_t pages[510];
+};
+
+_Static_assert(sizeof(struct svsm_calling_area) == 0x1000, "The calling area is a page.");
+
+// The host may return without having run the SVSM, which only the pending flag
+// tells, or run it unasked, for which the flag is taken back in one step (AMD
+// SVSM 58019 rev. 1.01, chapter 5).
+static uint32_t svsm_call(uint64_t call, uint64_t rcx, uint64_t rdx, uint64_t r8_value) {
+    volatile struct svsm_calling_area *area = (volatile void *)(uintptr_t)svsm.calling_area;
+    uint64_t ghcb = rdmsr(MSR_GHCB);
+    uint32_t result;
+
+    do {
+        uint64_t rax = call;
+        uint8_t pending = 0;
+
+        wrmsr(MSR_GHCB, GHCB_MSR_RUN_VMPL_0);
+        area->call_pending = 1;
+        register uint64_t r8 asm ("r8") = r8_value;
+        asm volatile (
+            ".byte 0xf3, 0x0f, 0x01, 0xd9"
+            : [rax] "+a"(rax), [r8] "+r"(r8)
+            : [rcx] "c"(rcx), [rdx] "d"(rdx)
+            : "memory"
+        );
+        asm volatile (
+            "xchgb %[pending], %[call_pending]"
+            : [pending] "+q"(pending), [call_pending] "+m"(area->call_pending)
+            :
+            : "memory"
+        );
+        bool host_ran_it = rdmsr(MSR_GHCB) == GHCB_MSR_RUN_VMPL_RESPONSE;
+        wrmsr(MSR_GHCB, ghcb);
+
+        if (pending == 0) {
+            result = (uint32_t)rax;
+        } else {
+            result = host_ran_it ? SVSM_BUSY : SVSM_NOT_RUN;
+        }
+    } while (result == SVSM_BUSY || result == SVSM_INCOMPLETE);
+
+    return result;
+}
+
+static bool svsm_pvalidate(uint64_t base, uint64_t top, bool validate) {
+    volatile struct svsm_calling_area *area = (volatile void *)(uintptr_t)svsm.calling_area;
+    uint64_t flags = SVSM_PAGE_IGNORE_UNCHANGED | (validate ? SVSM_PAGE_VALIDATE : 0);
+    // What is below this goes by 4KiB.
+    uint64_t split_top = base;
+
+    while (base < top) {
+        uint64_t end = base;
+        size_t count = 0;
+        for (; count < SIZEOF_ARRAY(area->pages) && end < top; count++) {
+            uint64_t size = end < split_top ? SIZE_4KIB : largest_page_at(end, top);
+            area->pages[count] = end | flags | (size == SIZE_2MIB ? SVSM_PAGE_2MIB : 0);
+            end += size;
+        }
+        area->page_count = count;
+        area->next_page = 0;
+        area->reserved_1 = 0;
+
+        uintptr_t list = (uintptr_t)&area->page_count;
+        uint32_t result = svsm_call(SVSM_CORE_PVALIDATE, list, 0, 0);
+        if (result == SVSM_SUCCESS) {
+            base = end;
+            continue;
+        }
+
+        size_t failed = area->next_page;
+        if (result != SVSM_SIZE_MISMATCH || failed >= count
+         || (area->pages[failed] & SVSM_PAGE_2MIB) == 0) {
+            return false;
+        }
+        base = ALIGN_DOWN(area->pages[failed], SIZE_2MIB);
+        split_top = base + SIZE_2MIB;
+    }
+
+    return true;
+}
+
 static bool snp_accept_page(uint64_t address, uint64_t size) {
     return pvalidate(address, size == SIZE_2MIB, true) == 0;
 }
@@ -476,7 +630,8 @@ static bool snp_accept_memory(uint64_t base, uint64_t top) {
 
     // Outside of VMPL 0, pvalidate faults, while rmpadjust only fails. In VMPL
     // 0, this one changes nothing.
-    if (rmpadjust(ALIGN_DOWN((uintptr_t)&private_bit, SIZE_4KIB), 1) != 0) {
+    uintptr_t own_page = ALIGN_DOWN((uintptr_t)&private_bit, SIZE_4KIB);
+    if (svsm.size == 0 && rmpadjust(own_page, 1) != 0) {
         return false;
     }
 
@@ -485,7 +640,11 @@ static bool snp_accept_memory(uint64_t base, uint64_t top) {
     bool coherent = cpuid(0x8000001f, 0, &eax, &ebx, &ecx, &edx) && ebx >> 31 != 0;
 
     snp_assign_pages(ghcb, base, top);
-    accept_pages(base, top, snp_accept_page);
+    if (svsm.size == 0) {
+        accept_pages(base, top, snp_accept_page);
+    } else if (!svsm_pvalidate(base, top, true)) {
+        panic(false, "cc: The SVSM could not accept the memory from %X on", base);
+    }
     if (!coherent) {
         evict_lines(base, top);
     }
@@ -767,8 +926,10 @@ void cc_map_ap_memory(pagemap_t pagemap, bool shared) {
 // Gives a page to the host (AMD GHCB 56421 rev. 2.04, 4.1.6).
 static bool snp_share_page(uintptr_t page) {
     uint64_t request = PAGE_STATE_SHARED | page | GHCB_MSR_PAGE_STATE;
-    return pvalidate(page, false, false) == 0
-        && ghcb_msr_request(request) == GHCB_MSR_PAGE_STATE_RESPONSE;
+    bool rescinded = svsm.size != 0
+                   ? svsm_pvalidate(page, page + SIZE_4KIB, false)
+                   : pvalidate(page, false, false) == 0;
+    return rescinded && ghcb_msr_request(request) == GHCB_MSR_PAGE_STATE_RESPONSE;
 }
 
 static bool take_ghcb(void) {
