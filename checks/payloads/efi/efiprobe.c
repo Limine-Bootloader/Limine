@@ -1136,6 +1136,11 @@ static void release_low_memory(efi_handle image) {
     }
 }
 
+#if defined(__x86_64__)
+static bool unmaps_free;
+static void start_unmapping(efi_handle image);
+#endif
+
 static void cmd_chain(char *arg) {
     char *opts = arg;
     while (*opts != 0 && *opts != '@') {
@@ -1161,6 +1166,11 @@ static void cmd_chain(char *arg) {
     if (faketcg2_pending) {
         install_faketcg2();
     }
+#if defined(__x86_64__)
+    if (unmaps_free) {
+        start_unmapping(h);
+    }
+#endif
     if (have_opts) {
         struct efi_guid lig = EFI_LOADED_IMAGE_PROTOCOL_GUID;
         struct efi_loaded_image_protocol *li = NULL;
@@ -1712,6 +1722,64 @@ EFI_API static efi_status failing_input_timer(efi_event event, uint32_t type, ui
     return real_set_timer(event, type, ticks);
 }
 
+#if defined(__x86_64__)
+static void update_checksum(void) {
+    bs->hdr.crc32 = 0;
+    uint32_t crc = 0;
+    bs->calculate_crc32(bs, bs->hdr.header_size, &crc);
+    bs->hdr.crc32 = crc;
+}
+
+static size_t paging_levels(void) {
+    uint64_t cr4;
+    asm volatile ("movq %%cr4, %[cr4]" : [cr4] "=r"(cr4) :: "memory");
+    return (cr4 & (1 << 12)) != 0 ? 5 : 4;
+}
+
+struct idtr {
+    uint16_t limit;
+    uintptr_t base;
+} __attribute__((packed));
+
+struct idt_gate {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type;
+    uint16_t offset_middle;
+    uint32_t offset_high;
+    uint32_t reserved;
+};
+
+// What efiprobe_entry.S leaves on the stack.
+struct saved_registers {
+    uint64_t r11, r10, r9, r8, rdi, rsi, rbx, rdx, rcx, rax;
+};
+
+static void replace_handler(uint8_t vector, void (*entry)(void), uintptr_t *firmware) {
+    if (*firmware != 0) {
+        return;
+    }
+
+    struct idtr idtr;
+    asm volatile ("sidtq %[idtr]" : [idtr] "=m"(idtr) :: "memory");
+    struct idt_gate *gate = (struct idt_gate *)idtr.base + vector;
+    uintptr_t address = (uintptr_t)entry;
+    *firmware = (uintptr_t)gate->offset_high << 32 | (uintptr_t)gate->offset_middle << 16
+              | gate->offset_low;
+    gate->offset_low = (uint16_t)address;
+    gate->offset_middle = (uint16_t)(address >> 16);
+    gate->offset_high = (uint32_t)(address >> 32);
+}
+
+// Stands in for puts_() once boot services are gone.
+static void puts_late(const char *s) {
+    for (; *s != 0; s++) {
+        asm volatile ("outb %[c], $0xe9" :: [c] "a"(*s) : "memory");
+    }
+}
+#endif
+
 static efi_exit_boot_services real_exit_boot_services;
 static uint64_t ebs_failures, ebs_fragment_pages;
 
@@ -1743,6 +1811,291 @@ static void cmd_ebsfail(char *arg) {
     bs->hdr.crc32 = crc;
     out("K ebsfail=0\n");
 }
+
+#if defined(__x86_64__)
+#define VECTOR_PF 14
+#define PTE_P ((uint64_t)1 << 0)
+#define PTE_PS ((uint64_t)1 << 7)
+#define PTE_NX ((uint64_t)1 << 63)
+#define PTE_ADDRESS (((uint64_t)1 << 40) - 0x1000)
+#define SIZE_2MIB ((uint64_t)1 << 21)
+#define RFLAGS_IF ((uint64_t)1 << 9)
+
+// An identity map below 4GiB, as the firmware's page tables need not map
+// themselves: a table for each of the 3 upper levels, the first for 5-level
+// paging alone, and one for each GiB
+#define OWN_TABLES 7
+static uint64_t *own_tables;
+// To split large pages into
+#define SPLIT_TABLES 512
+static uint64_t *split_tables;
+static size_t split_tables_used;
+static bool interrupts_were_on;
+// Where Limine is
+static uintptr_t unmap_image, unmap_image_top;
+// The firmware's own handler, once it is replaced
+__attribute__((visibility("hidden"))) uintptr_t efiprobe_firmware_pf;
+__attribute__((visibility("hidden"))) void efiprobe_pf_entry(void);
+bool efiprobe_answer_pf(struct saved_registers *registers, uintptr_t *rip);
+
+static uint64_t *table_of(uint64_t entry) {
+    // The marks of private and shared memory are above all of the memory here.
+    return (uint64_t *)(uintptr_t)(entry & PTE_ADDRESS);
+}
+
+static bool maps_page(uint64_t entry, size_t level) {
+    return level == 1 || (level < 4 && (entry & PTE_PS) != 0);
+}
+
+static bool split_entry(uint64_t *slot, size_t level, uint64_t table_flags) {
+    if (split_tables_used == SPLIT_TABLES) {
+        puts_late(
+            "\n"
+            "K error=no page tables left\n"
+        );
+        return false;
+    }
+
+    uint64_t *table = &split_tables[split_tables_used++ * 512];
+    uint64_t entry = *slot;
+    // In entries for 4KiB, the bit for large pages is the PAT's.
+    if (level == 2) {
+        entry = (entry & ~PTE_PS & ~((uint64_t)1 << 12)) | (entry >> 12 & 1) << 7;
+    }
+    for (size_t i = 0; i < 512; i++) {
+        table[i] = entry + (i << (level * 9 - 6));
+    }
+    *slot = (uintptr_t)table | table_flags;
+    return true;
+}
+
+// Maps [base, top) in the firmware's page tables with PTE_P, and PTE_NX where
+// it is not executable, or unmaps it without them, but for what they never
+// mapped. Returns whether that changed anything. Runs on own_tables.
+static bool set_mapped(uint64_t firmware_cr3, uint64_t base, uint64_t top, uint64_t flags) {
+    uint64_t *top_level = table_of(firmware_cr3);
+    uint64_t table_flags = top_level[0] & ~PTE_ADDRESS;
+    bool changed = false;
+
+    while (base < top) {
+        size_t level = paging_levels();
+        uint64_t size = (uint64_t)1 << (level * 9 + 3);
+        uint64_t *slot = &top_level[base / size % 512];
+        for (;;) {
+            bool fits = base % size == 0 && top - base >= size;
+            if (maps_page(*slot, level) && (fits || !split_entry(slot, level, table_flags))) {
+                changed = changed || ((*slot ^ flags) & PTE_P) != 0;
+                *slot = (*slot & ~(PTE_P | PTE_NX)) | flags;
+                break;
+            }
+            if ((*slot & PTE_P) == 0) {
+                break;
+            }
+            level--;
+            size >>= 9;
+            slot = &table_of(*slot)[base / size % 512];
+        }
+        base = (base / size + 1) * size;
+    }
+
+    return changed;
+}
+
+// Interrupts go off, as the firmware's handlers need what own_tables do not
+// map. #HV comes nevertheless, so start_unmapping() refuses guests that may
+// get it. Returns the CR3 to go back to.
+static uint64_t enter_own_tables(void) {
+    uint64_t *top_level = paging_levels() == 5 ? own_tables : own_tables + 512;
+    uint64_t rflags, cr3;
+    asm volatile (
+        "pushfq\n\t"
+        "popq %[rflags]\n\t"
+        "cli\n\t"
+        "movq %%cr3, %[cr3]\n\t"
+        "movq %[own], %%cr3"
+        : [rflags] "=&r"(rflags), [cr3] "=&r"(cr3)
+        : [own] "r"(top_level)
+        : "memory"
+    );
+    interrupts_were_on = (rflags & RFLAGS_IF) != 0;
+    return cr3;
+}
+
+static void leave_own_tables(uint64_t cr3) {
+    asm volatile ("movq %[cr3], %%cr3" :: [cr3] "r"(cr3) : "memory");
+    if (interrupts_were_on) {
+        asm volatile ("sti" ::: "memory");
+    }
+}
+
+static bool change_mapping(uint64_t base, uint64_t top, uint64_t flags) {
+    uint64_t cr3 = enter_own_tables();
+    top = (top + 0xfff) & ~(uint64_t)0xfff;
+    bool changed = set_mapped(cr3, base & ~(uint64_t)0xfff, top, flags);
+    leave_own_tables(cr3);
+    return changed;
+}
+
+// Maps the page after all, as the firmware needs some by itself, and reports
+// it where the access is Limine's.
+bool efiprobe_answer_pf(struct saved_registers *registers, uintptr_t *rip) {
+    (void)registers;
+    uintptr_t address;
+    asm volatile ("movq %%cr2, %[address]" : [address] "=r"(address) :: "memory");
+    bool is_limine = *rip >= unmap_image && *rip < unmap_image_top;
+    // One report for 2MiB is enough.
+    uintptr_t size = is_limine ? SIZE_2MIB : 0x1000;
+    uintptr_t base = address & ~(size - 1);
+    // This is also how the firmware gets to the images that it loads.
+    if (!change_mapping(base, base + size, is_limine ? PTE_P | PTE_NX : PTE_P)) {
+        return false;
+    }
+
+    if (is_limine) {
+        char line[] = "\n"
+                      "K unmapped.touched=0000000000000000\n";
+        for (size_t i = 0; i < 16; i++) {
+            line[sizeof(line) - 3 - i] = "0123456789abcdef"[address >> i * 4 & 15];
+        }
+        puts_late(line);
+    }
+    return true;
+}
+
+static efi_allocate_pages unmap_real_allocate_pages;
+static efi_allocate_pool unmap_real_allocate_pool;
+static efi_free_pages unmap_real_free_pages;
+
+EFI_API static efi_status mapping_allocate_pages(
+    uint32_t type,
+    uint32_t memory_type,
+    size_t pages,
+    efi_physical_address *memory
+) {
+    efi_status status = unmap_real_allocate_pages(type, memory_type, pages, memory);
+    if (status == EFI_SUCCESS) {
+        change_mapping(*memory, *memory + pages * 0x1000, PTE_P | PTE_NX);
+    }
+    return status;
+}
+
+EFI_API static efi_status mapping_allocate_pool(uint32_t type, size_t size, void **buffer) {
+    efi_status status = unmap_real_allocate_pool(type, size, buffer);
+    if (status == EFI_SUCCESS) {
+        change_mapping((uintptr_t)*buffer, (uintptr_t)*buffer + size, PTE_P | PTE_NX);
+    }
+    return status;
+}
+
+EFI_API static efi_status unmapping_free_pages(efi_physical_address memory, size_t pages) {
+    efi_status status = unmap_real_free_pages(memory, pages);
+    if (status == EFI_SUCCESS) {
+        change_mapping(memory, memory + pages * 0x1000, 0);
+    }
+    return status;
+}
+
+// Restricted Injection gives a guest #HV for its interrupts, even while they
+// are off (AMD APM 24593 rev. 3.46, 15.36.16 and Table 15-32).
+static bool has_restricted_injection(void) {
+    uint32_t eax = 0x80000000;
+    uint32_t ebx, ecx, edx;
+    asm volatile (
+        "cpuid"
+        : [eax] "+a"(eax), [ebx] "=b"(ebx), [ecx] "=c"(ecx), [edx] "=d"(edx)
+        :
+        : "memory"
+    );
+    if (eax < 0x8000001f) {
+        return false;
+    }
+
+    eax = 0x8000001f;
+    asm volatile (
+        "cpuid"
+        : [eax] "+a"(eax), [ebx] "=b"(ebx), [ecx] "=c"(ecx), [edx] "=d"(edx)
+        :
+        : "memory"
+    );
+    if ((eax & (1 << 1)) == 0) {
+        return false;
+    }
+
+    asm volatile ("rdmsr" : [low] "=a"(eax), [high] "=d"(edx) : [msr] "c"(0xc0010131) : "memory");
+    return (eax & (1 << 5)) != 0;
+}
+
+static bool make_own_tables(void) {
+    efi_physical_address pages = UINT32_MAX;
+    if (own_tables != NULL) {
+        return true;
+    }
+    efi_status status = bs->allocate_pages(
+        EFI_ALLOCATE_MAX_ADDRESS, EFI_BOOT_SERVICES_DATA, OWN_TABLES + SPLIT_TABLES, &pages
+    );
+    if (status != EFI_SUCCESS) {
+        out("K error=no memory for page tables\n");
+        return false;
+    }
+
+    uint64_t cr3;
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    // This has the marks of private memory.
+    uint64_t flags = table_of(cr3)[0] & ~PTE_ADDRESS;
+    own_tables = (uint64_t *)pages;
+    split_tables = own_tables + OWN_TABLES * 512;
+    memset(own_tables, 0, 0x3000);
+    own_tables[0] = (uintptr_t)&own_tables[512] | flags;
+    own_tables[512] = (uintptr_t)&own_tables[2 * 512] | flags;
+    for (size_t i = 0; i < 4 * 512; i++) {
+        own_tables[2 * 512 + i / 512] = (uintptr_t)&own_tables[(3 + i / 512) * 512] | flags;
+        own_tables[3 * 512 + i] = i * SIZE_2MIB | PTE_PS | flags;
+    }
+    return true;
+}
+
+// Unmaps free memory, and maps what is allocated as not executable, for the
+// image that is started next.
+static void start_unmapping(efi_handle image) {
+    if (has_restricted_injection()) {
+        out("K error=no unmapping with Restricted Injection\n");
+        return;
+    }
+
+    struct efi_guid guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
+    struct efi_loaded_image_protocol *child = NULL;
+    if (!make_own_tables()
+     || bs->handle_protocol(image, &guid, (void **)&child) != EFI_SUCCESS) {
+        return;
+    }
+    unmap_image = (uintptr_t)child->image_base;
+    unmap_image_top = unmap_image + (uintptr_t)child->image_size;
+
+    replace_handler(VECTOR_PF, efiprobe_pf_entry, &efiprobe_firmware_pf);
+    unmap_real_allocate_pages = bs->allocate_pages;
+    bs->allocate_pages = mapping_allocate_pages;
+    unmap_real_allocate_pool = bs->allocate_pool;
+    bs->allocate_pool = mapping_allocate_pool;
+    unmap_real_free_pages = bs->free_pages;
+    bs->free_pages = unmapping_free_pages;
+    update_checksum();
+
+    static uint8_t map[0x20000];
+    size_t size = sizeof(map), key, descriptor_size;
+    uint32_t version;
+    efi_status status = bs->get_memory_map(
+        &size, (struct efi_memory_descriptor *)map, &key, &descriptor_size, &version
+    );
+    for (size_t i = 0; status == EFI_SUCCESS && i < size; i += descriptor_size) {
+        const struct efi_memory_descriptor *entry = (const void *)&map[i];
+        if (entry->type == EFI_CONVENTIONAL_MEMORY) {
+            uint64_t top = entry->physical_start + entry->number_of_pages * 0x1000;
+            change_mapping(entry->physical_start, top, 0);
+        }
+    }
+    out("K unmapfree=%x\n", (uint64_t)status);
+}
+#endif
 
 static efi_image_load real_load_image;
 static efi_status loadimagefail_status;
@@ -2675,6 +3028,13 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             nolow = true;
         } else if (sprefix(tok, "freestrict")) {
             cmd_freestrict();
+#if defined(__x86_64__)
+        } else if (sprefix(tok, "unmapfree")) {
+            // The image that chain: starts finds no free memory mapped,
+            // reported as "K unmapped.touched=ADDRESS" where it touches it,
+            // and what it allocates is not executable.
+            unmaps_free = true;
+#endif
         } else if (sprefix(tok, "takeover:")) {
             cmd_takeover(tok + 9);
         } else if (sprefix(tok, "lateacpi")) {
