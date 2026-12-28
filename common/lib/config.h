@@ -19,6 +19,10 @@ struct menu_entry {
     bool skipped;
     bool dup_index_computed;
     size_t dup_index;
+#if defined(UEFI)
+    const char *bli_id;
+    size_t bli_last_suffix;
+#endif
 };
 
 struct conf_tuple {

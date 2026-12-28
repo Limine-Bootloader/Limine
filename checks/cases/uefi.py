@@ -113,19 +113,27 @@ def uefi_bli_entry_ids(t):
     """[intent] An identifier is the entry's path, with what a filename may
     not hold made a dash: a second entry of the same name is Twin#1, so
     Twin-1; names that come out alike, as A B and A-B do, number the later
-    one; one that comes out as . or .. gets a dash. LoaderEntryDefault may
-    hold an entry path instead, as an older Limine wrote it."""
+    one, skipping identifiers already taken, even by a literal suffix.
+    One that comes out as . or .. gets a dash. LoaderEntryDefault may hold
+    an entry path instead, as an older Limine wrote it."""
     config = ('timeout: 0\ndefault_entry: 4\n' + menu_entry(1, 'Twin', 'one') + menu_entry(1, 'Twin', 'two')
-              + menu_entry(1, 'A B', 'space') + probe_entry(1, 'A-B', f'vendor:{LOADER}') + menu_entry(1, '.', 'dot')
-              + menu_entry(1, '..', 'dotdot') + menu_entry(1, '+Dir') + menu_entry(2, 'Second', 'second'))
+              + menu_entry(1, 'A B', 'space') + probe_entry(1, 'A-B', f'vendor:{LOADER}')
+              + menu_entry(1, 'A-B-2', 'literal') + menu_entry(1, 'A-B-3', 'third') + menu_entry(1, 'A!B', 'bang')
+              + menu_entry(1, '.', 'dot') + menu_entry(1, '..', 'dotdot')
+              + menu_entry(1, '+Dir') + menu_entry(2, 'Second', 'second'))
     m, _ = uefi_boot(t, config)
     r = t.kernel_report(m, begin='B EFIPROBE')
     entries = var_data(r, 'LoaderEntries')
     t.expect_eq(entries and entries.decode('utf-16-le').split('\0')[:-1],
-                ['Twin', 'Twin-1', 'A-B', 'A-B-2', '.-', '..-', 'Dir.Second'], 'LoaderEntries')
+                ['Twin', 'Twin-1', 'A-B', 'A-B-2', 'A-B-2-2', 'A-B-3', 'A-B-4', '.-', '..-', 'Dir.Second'],
+                'LoaderEntries')
     t.expect_eq(var_text(r, 'LoaderEntrySelected'), 'A-B-2', 'LoaderEntrySelected: the entry named A-B')
     m.stop()
-    m, _ = uefi_boot(t, config.replace('default_entry: 4\n', ''), [var('LoaderEntryDefault', 'Dir/Second')])
+    config = config.replace('default_entry: 4\n', '')
+    m, _ = uefi_boot(t, config, [var('LoaderEntryOneShot', 'A-B-2-2')])
+    t.expect_eq(booted_cmdline(t, m), 'literal', 'the entry named A-B-2')
+    m.stop()
+    m, _ = uefi_boot(t, config, [var('LoaderEntryDefault', 'Dir/Second')])
     t.expect_eq(booted_cmdline(t, m), 'second', 'LoaderEntryDefault holding a path')
 
 
@@ -136,9 +144,10 @@ def uefi_bli_many_entries(t):
     order, and the boot goes on."""
     from cases.config import many_entries_config
     snapshots = 3000
-    m, _ = uefi_boot(t, many_entries_config(snapshots, probe_entry(1, 'Probe', f'vendor:{LOADER}'),
-                                            'timeout: 0\ndefault_entry: Probe\n'))
+    config = many_entries_config(snapshots, probe_entry(1, 'Probe', f'vendor:{LOADER}'), 'timeout: 0\n')
+    m, _ = uefi_boot(t, config, [var('LoaderEntryOneShot', 'Probe')])
     r = t.kernel_report(m, begin='B EFIPROBE')
+    t.expect_eq(var_text(r, 'LoaderEntrySelected'), 'Probe', 'an entry beyond the end of LoaderEntries')
     data = var_data(r, 'LoaderEntries')
     t.require(data is not None, 'LoaderEntries set')
     ids = data.decode('utf-16-le').split('\0')[:-1]
