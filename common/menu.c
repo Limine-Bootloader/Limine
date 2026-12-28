@@ -1213,7 +1213,7 @@ static bool bli_publish_entries_walk(struct menu_entry *node) {
 // Parse one component from an escaped path string.
 // Writes the unescaped name into name_buf and the duplicate index into *dup_index.
 // Returns a pointer to the remainder of the path (past the separator).
-static const char *parse_path_component(const char *path, char **name_out, size_t *dup_index) {
+static const char *parse_path_component(const char *path, char **name_out, uint64_t *dup_index) {
     *dup_index = 0;
     const char *p = path;
 
@@ -1285,7 +1285,7 @@ static bool find_entry_by_path(const char *path, struct menu_entry *current_entr
                                 size_t base_index, struct menu_entry **found_entry,
                                 size_t *found_index, bool expand_dirs) {
     char *comp_name;
-    size_t dup_index = 0;
+    uint64_t dup_index = 0;
     const char *rest = parse_path_component(path, &comp_name, &dup_index);
     bool is_last = (*rest == '\0');
 
@@ -1991,12 +1991,12 @@ noreturn void _menu(bool first_run) {
                 }
             }
             if (is_index) {
-                selected_entry = strtoui(default_entry, NULL, 10);
+                uint64_t entry_number = strtoui(default_entry, NULL, 10);
                 // Indices are 1-based, so 0 names no entry.
-                if (selected_entry == 0) {
+                if (entry_number == 0 || entry_number > SIZE_MAX) {
                     default_entry_unresolved = true;
                 } else {
-                    selected_entry--;
+                    selected_entry = entry_number - 1;
                 }
             } else {
                 // Copy the path since find_entry_by_path calls

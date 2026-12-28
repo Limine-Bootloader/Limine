@@ -447,7 +447,8 @@ def wait_menu(t, m, timeout=30):
 def config_default_entry_unbootable(t):
     """A default_entry naming nothing bootable, an index or path matching
     nothing or a directory, disables autoboot even with timeout 0."""
-    for default in ('0', '9', 'Nope', 'Directory/Nope', 'Directory'):
+    # Truncating the last two indices to 32 bits would select 3 and Same#1.
+    for default in ('0', '9', 'Nope', 'Directory/Nope', 'Directory', '4294967299', 'Same#4294967297'):
         tree = with_kernel(t)
         tree.add('/boot/limine.conf', tree_config(default))
         m = t.boot(t.boot_disk(tree))
