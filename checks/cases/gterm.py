@@ -103,6 +103,10 @@ def gterm_font_width(t):
                           ('1x16\nterm_font_spacing: 8', Font(data=data, spacing=1)),
                           ('6x16', Font()),
                           ('16x16', Font()),
+                          ('4294967305x16', Font()),
+                          ('9x16x32', Font()),
+                          ('9x16px', Font()),
+                          ('9+16', Font()),
                           ('9x16\nterm_font_spacing: 8', Font(spacing=8))):
         m = boot_menu(t, menu(f'term_font: boot():/boot/font.bin\nterm_font_size: {options}\n'),
                       files={'/boot/font.bin': data})
@@ -228,6 +232,16 @@ def gterm_resolution(t):
     t.wait_text(m, 'ARROWS')
     img = m.screendump()
     t.check((img.width, img.height) != (1234, 777), f'[spec] another resolution: {img.width}x{img.height}')
+    m.stop()
+
+    # A bad suffix does not select the mode named by the prefix.
+    other = '640x480' if img.width == 800 else '800x600'
+    for bad in (other + 'x32x8', other + 'x', other + 'px'):
+        m = boot_menu(t, menu(f'interface_resolution: {bad}\n'))
+        t.wait_text(m, 'ARROWS')
+        actual = m.screendump()
+        t.expect_eq((actual.width, actual.height), (img.width, img.height), f'[intent] automatic mode for {bad}')
+        m.stop()
 
 
 @check(ports=['bios'], tags=['gterm'])
