@@ -219,7 +219,7 @@ def console_serial_baudrate(t):
     firmware = uart_divisor(m)
     m.stop()
     for value, divisor in ((None, 1), ('9600', 12), ('50', 2304), ('300', 384), ('110', 1), ('56000', 1),
-                           ('230400', 1), ('25', 1), ('fast', 1)):
+                           ('230400', 1), ('25', 1), ('fast', 1), ('9600.5', 1)):
         option = '' if value is None else f'serial_baudrate: {value}\n'
         m = boot_menu(t, tree_menu('timeout: no\nserial: yes\n' + option))
         t.wait_serial_text(m, 'ARROWS')
