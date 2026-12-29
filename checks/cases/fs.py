@@ -161,8 +161,9 @@ def fs_fat_unicode_names(t):
     """Long names are UTF-16 (Microsoft FAT Specification of 30 August 2005,
     section 7), matched against paths in UTF-8: names of two and three byte
     characters, and of one past the BMP, held as a surrogate pair. A
-    surrogate without its other half reads as U+FFFD [intent]."""
-    names = {'é-two-bytes.bin': None, 'JJ-three.bin': ('JJ-th', [0x65e5, 0x672c]),
+    surrogate without its other half reads as U+FFFD [intent]. The 255
+    code units a name can hold are not a limit on its size in UTF-8."""
+    names = {'é-two-bytes.bin': None, 'é' * 140 + '.bin': None, 'JJ-three.bin': ('JJ-th', [0x65e5, 0x672c]),
              'QQ-emoji.bin': ('QQ-em', [0xd83d, 0xde00]), 'H-lone-high.bin': ('H-lon', [0xd800]),
              'L-lone-low.bin': ('L-lon', [0xdc00])}
     read_as = {'JJ-three.bin': '日本-three.bin', 'QQ-emoji.bin': '😀-emoji.bin',

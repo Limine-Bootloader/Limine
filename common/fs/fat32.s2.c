@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <fs/fat32.h>
+#include <fs/file.h>
 #include <lib/misc.h>
 #include <drivers/disk.h>
 #include <lib/libc.h>
@@ -10,7 +11,8 @@
 #include <stdbool.h>
 
 #define FAT32_LFN_MAX_ENTRIES 20
-#define FAT32_LFN_MAX_FILENAME_LENGTH (FAT32_LFN_MAX_ENTRIES * 13 + 1)
+// One UTF-16 code unit can take three bytes in UTF-8, a pair only four.
+#define FAT32_LFN_MAX_BYTES (FAT32_LFN_MAX_ENTRIES * 13 * 3)
 
 #define FAT32_ATTRIBUTE_SUBDIRECTORY 0x10
 #define FAT32_LFN_ATTRIBUTE 0x0F
@@ -97,8 +99,6 @@ struct fat32_lfn_entry {
     uint16_t first_cluster;
     char name3[4];
 } __attribute__((packed));
-
-static int fat32_open_in(struct fat32_context* context, struct fat32_directory_entry* directory, struct fat32_directory_entry* file, const char* name);
 
 static int fat32_init_context(struct fat32_context* context, struct volume *part) {
     context->part = part;
@@ -460,12 +460,12 @@ static bool fat32_cp437_encodes(uint16_t c) {
     return false;
 }
 
-static bool fat32_filename_to_8_3(uint16_t *dest, const char *src) {
+static bool fat32_filename_to_8_3(uint16_t *dest, const char *src, size_t src_len) {
     // A name that fits 8.3 is at most 12 characters with its dot, each a
     // single code unit, so a longer src cannot match.
     uint16_t src16[8 + 1 + 3 + 1];
     size_t len;
-    if (!utf8_to_utf16(src16, SIZEOF_ARRAY(src16), src, strlen(src), &len)) {
+    if (!utf8_to_utf16(src16, SIZEOF_ARRAY(src16), src, src_len, &len)) {
         return false;
     }
 
@@ -500,7 +500,13 @@ static bool fat32_filename_to_8_3(uint16_t *dest, const char *src) {
     return true;
 }
 
-static int fat32_open_in(struct fat32_context* context, struct fat32_directory_entry* directory, struct fat32_directory_entry* file, const char* name) {
+static int fat32_open_in(
+    struct fat32_context *context,
+    struct fat32_directory_entry *directory,
+    struct fat32_directory_entry *file,
+    const char *name,
+    size_t name_len
+) {
     size_t block_size = context->sectors_per_cluster * context->bytes_per_sector;
     uint16_t current_lfn[FAT32_LFN_MAX_ENTRIES * 13];
     unsigned int lfn_expected = 0;
@@ -553,6 +559,8 @@ static int fat32_open_in(struct fat32_context* context, struct fat32_directory_e
         }
     }
 
+    uint16_t sfn[8 + 3];
+    bool has_sfn = name != NULL && fat32_filename_to_8_3(sfn, name, name_len);
     int ret;
 
     for (size_t i = 0; i < (dir_chain_len * block_size) / sizeof(struct fat32_directory_entry); i++) {
@@ -619,14 +627,16 @@ static int fat32_open_in(struct fat32_context* context, struct fat32_directory_e
                 continue;
 
             // A truncated name would match a request for a prefix of it.
-            char lfn_utf8[FAT32_LFN_MAX_FILENAME_LENGTH];
-            if (!utf16_to_utf8(lfn_utf8, sizeof(lfn_utf8), current_lfn, SIZEOF_ARRAY(current_lfn), NULL)) {
+            char lfn_utf8[FAT32_LFN_MAX_BYTES + 1];
+            size_t len;
+            bool complete = utf16_to_utf8(
+                lfn_utf8, sizeof(lfn_utf8), current_lfn, SIZEOF_ARRAY(current_lfn), &len
+            );
+            if (!complete || len != name_len) {
                 continue;
             }
 
-            int (*strcmpfn)(const char *, const char *) = case_insensitive_fopen ? strcasecmp : strcmp;
-
-            if (strcmpfn(lfn_utf8, name) == 0) {
+            if ((case_insensitive_fopen ? strncasecmp : strncmp)(lfn_utf8, name, len) == 0) {
                 // A set that does not validly name the entry after it decides
                 // nothing: the name being looked for can still appear further
                 // down the directory, so keep scanning rather than give up.
@@ -654,12 +664,7 @@ static int fat32_open_in(struct fat32_context* context, struct fat32_directory_e
             // It is a volume label, skip
             continue;
         }
-        // SFN
-        uint16_t fn[8+3];
-        if (!fat32_filename_to_8_3(fn, name)) {
-            continue;
-        }
-        if (fat32_sfn_matches(directory_entries[i].file_name_and_ext, fn)) {
+        if (has_sfn && fat32_sfn_matches(directory_entries[i].file_name_and_ext, sfn)) {
             *file = directory_entries[i];
             ret = 0;
             goto out;
@@ -698,7 +703,10 @@ char *fat32_get_label(struct volume *part) {
     }
 
     char *label;
-    if (fat32_open_in(&context, current_directory, (struct fat32_directory_entry *)&label, NULL) != 0) {
+    int ret = fat32_open_in(
+        &context, current_directory, (struct fat32_directory_entry *)&label, NULL, 0
+    );
+    if (ret != 0) {
         return NULL;
     }
 
@@ -719,12 +727,9 @@ struct file_handle *fat32_open(struct volume *part, const char *path) {
     struct fat32_directory_entry _current_directory;
     struct fat32_directory_entry *current_directory;
     struct fat32_directory_entry current_file;
-    unsigned int current_index = 0;
-    char current_part[FAT32_LFN_MAX_FILENAME_LENGTH];
 
-    // skip leading slashes
-    while (path[current_index] == '/') {
-        current_index++;
+    while (*path == '/') {
+        path++;
     }
 
     // walk down the directory tree
@@ -743,47 +748,29 @@ struct file_handle *fat32_open(struct volume *part, const char *path) {
     }
 
     for (;;) {
-        bool expect_directory = false;
-        bool found_terminator = false;
-
-        for (unsigned int i = 0; i < SIZEOF_ARRAY(current_part) - 1; i++) {
-            // Check for overflow before computing path index
-            unsigned int path_idx;
-            path_idx = CHECKED_ADD(i, current_index, return NULL);
-
-            if (path[path_idx] == 0) {
-                memcpy(current_part, path + current_index, i);
-                current_part[i] = 0;
-                expect_directory = false;
-                found_terminator = true;
-                break;
+        size_t len = 0;
+        while (path[len] != '\0' && path[len] != '/') {
+            if (len == FAT32_LFN_MAX_BYTES) {
+                return NULL;
             }
-
-            if (path[path_idx] == '/') {
-                memcpy(current_part, path + current_index, i);
-                current_part[i] = 0;
-                current_index = CHECKED_ADD(current_index, i + 1, return NULL);
-                expect_directory = true;
-                found_terminator = true;
-                break;
-            }
+            len++;
         }
 
-        // If loop completed without finding terminator, path component is too long
-        if (!found_terminator) {
+        if (len == 0) {
+            return NULL;
+        }
+        if (fat32_open_in(&context, current_directory, &current_file, path, len) != 0) {
             return NULL;
         }
 
-        if ((r = fat32_open_in(&context, current_directory, &current_file, current_part)) != 0) {
-            return NULL;
-        }
-
+        bool expect_directory = path[len] == '/';
         bool is_directory = (current_file.attribute & FAT32_ATTRIBUTE_SUBDIRECTORY) != 0;
         if (is_directory != expect_directory) {
             return NULL;
         }
 
         if (expect_directory) {
+            path += len + 1;
             _current_directory = current_file;
             current_directory = &_current_directory;
         } else {
