@@ -364,6 +364,21 @@ def cc_linux_lapic_unmapped(t, kind, mapping='none'):
         t.require(hexint(r, 'reg.esi') >= 3 << 30, f"Limine's memory above 3GiB, here the zero page: {r['reg.esi']}")
 
 
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux'])
+def cc_linux_high_lapic(t):
+    """The registers of a local APIC above 4GiB (Intel SDM 325462-093 Vol. 3A,
+    13.4.5), where the firmware maps nothing, are mapped before Limine gets to
+    them, here to take the APIC out of x2APIC mode, in which the firmware needs
+    no mapping. Only QEMU for guests can have it there."""
+    base = 1 << 39
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, f'unmap:{base:x}:{base + 4096:x} wrmsr:1b:{base | 0xd00:x}', config,
+                          {'/bzImage': bzimage(t)}, cc='paravisor-tdx')
+    r = x86_report(t, m)
+    t.require('K unmap=0' in m.stream('debugcon').text(), 'the firmware maps nothing there')
+    t.expect_eq(hexint(r, 'apic_base'), base | 0x900, 'IA32_APIC_BASE')
+
+
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux'],
        each={'kind': STATE_PROTECTED, 'machine': ('without-8259s',)})
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux'], each={'kind': ('sev-es',), 'machine': ('with-8259s',)})
