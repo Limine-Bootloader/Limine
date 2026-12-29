@@ -262,7 +262,7 @@ static uint64_t pte_set_pat(uint64_t e, int idx, bool leaf4k) {
 }
 
 // Children inherit the parent mapping so memory sharing the leaf keeps its type.
-static uint64_t *split_leaf(uint64_t e, int lvl) {
+static void split_leaf(uint64_t *t, uint64_t e, int lvl) {
     uint64_t leaf_sz = (uint64_t)1 << ((lvl - 1) * 9 + 12);
     uint64_t phys_base = e & PT_ADDR_MASK & ~(leaf_sz - 1);
     int idx = pte_pat_index(e, false);
@@ -272,7 +272,6 @@ static uint64_t *split_leaf(uint64_t e, int lvl) {
     uint64_t child_sz = (uint64_t)1 << ((child_lvl - 1) * 9 + 12);
     bool child_4k = child_lvl == 1;
 
-    uint64_t *t = ext_mem_alloc(0x1000);
     for (int i = 0; i < 512; i++) {
         uint64_t c = (phys_base + (uint64_t)i * child_sz) | flags;
         if (!child_4k) {
@@ -280,26 +279,31 @@ static uint64_t *split_leaf(uint64_t e, int lvl) {
         }
         t[i] = pte_set_pat(c, idx, child_4k);
     }
-    return t;
 }
 
 // The memory map that a kernel gets may be final once boot services are gone,
-// so nothing is allocated then. By then, only devices may lack tables.
+// so nothing is allocated then. By then, only devices and framebuffers may
+// lack tables.
 #define SPARE_TABLES_COUNT 64
+// The rest is for the framebuffer that a panic maps, which takes two tables of
+// each level at most.
+#define DEVICE_TABLES_COUNT 56
 static uint64_t *spare_tables = NULL;
 static size_t spare_tables_used = 0;
 
-static uint64_t *new_table(void) {
+// Only takes one of the first max_spare spare tables.
+static uint64_t *new_table(size_t max_spare) {
     if (!efi_boot_services_exited) {
         return ext_mem_alloc(0x1000);
     }
-    if (spare_tables_used == SPARE_TABLES_COUNT) {
+    if (spare_tables_used >= max_spare) {
         panic(false, "efi_pt: No page tables are left to map devices with");
     }
     return &spare_tables[spare_tables_used++ * 512];
 }
 
-// pristine: inside firmware tables (saved); tables we allocate are not.
+// pristine: inside firmware tables (saved); tables we allocate are not, nor
+// are any once boot services are gone.
 static void wc_walk(
     uint64_t entry,
     int lvl,
@@ -351,11 +355,9 @@ static void wc_walk(
         if (pristine) {
             save_entry(&fb_entries, entry, lvl, i, *e);
         }
-        uint64_t *child;
+        uint64_t *child = new_table(SPARE_TABLES_COUNT);
         if (present) {
-            child = split_leaf(*e, lvl);
-        } else {
-            child = ext_mem_alloc(0x1000);
+            split_leaf(child, *e, lvl);
         }
         *e = (uint64_t)child | PTE_P | PTE_RW | PTE_US;
         wc_walk(*e, lvl - 1, va, base, end, false);
@@ -401,7 +403,8 @@ void efi_pt_set_fb_wc(uint64_t base, uint64_t size) {
     bool has_slot = ensure_wc_pat_slot();
     if (has_slot) {
         gib_supported = gib_pages_supported();
-        wc_walk(firmware_cr3, la57_enabled() ? 5 : 4, 0, base, end, true);
+        bool pristine = !efi_boot_services_exited;
+        wc_walk(firmware_cr3, la57_enabled() ? 5 : 4, 0, base, end, pristine);
     }
 
     close_window();
@@ -487,7 +490,7 @@ static void add_range(
                     uint64_t leaf = base | flags | (lvl > 1 ? PTE_PS : 0);
                     *e = pte_set_pat(leaf, pat_index, lvl == 1);
                 } else {
-                    uint64_t *next = new_table();
+                    uint64_t *next = new_table(DEVICE_TABLES_COUNT);
                     *e = (uintptr_t)next | PTE_P | PTE_RW | PTE_ADDED;
                 }
             }

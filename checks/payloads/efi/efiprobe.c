@@ -2256,6 +2256,14 @@ static void cmd_unmap(const char *arg) {
     out("K unmap=0\n");
 }
 
+// Has the firmware's page tables not map the framebuffer of fakegop:.
+static void cmd_unmapgop(void) {
+    if (make_own_tables()) {
+        change_mapping(fake_fb, fake_fb + 1280 * 1024 * 4, FORGET);
+        out("K unmapgop=0\n");
+    }
+}
+
 // Reports the firmware's page tables, which reading them by their own map
 // could change.
 static void put_tables(const char *tag) {
@@ -3431,6 +3439,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_mapentry(tok + 9);
         } else if (sprefix(tok, "unmap:")) {
             cmd_unmap(tok + 6);
+        } else if (sprefix(tok, "unmapgop")) {
+            cmd_unmapgop();
         } else if (sprefix(tok, "pagetables")) {
             // The page tables are reported for the image that chain: starts,
             // as "K pagetables.TAG=", with a TAG of before, menu, or after.

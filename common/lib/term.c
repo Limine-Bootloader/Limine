@@ -31,6 +31,9 @@ static struct flanterm_context *fallback_terms[1];
 #if defined(UEFI)
 // Built while the allocator is live, for panic() to use once it is not.
 static struct flanterm_context *post_ebs_term = NULL;
+#if defined(__x86_64__)
+static const struct fb_info *post_ebs_fb;
+#endif
 #endif
 
 int term_backend = _NOT_READY;
@@ -516,6 +519,9 @@ void term_prepare_post_ebs(void) {
     if (post_ebs_term != NULL) {
         flanterm_fb_set_flush_callback(post_ebs_term, fb_flush_cb);
     }
+#if defined(__x86_64__)
+    post_ebs_fb = fb;
+#endif
 }
 #endif
 
@@ -596,6 +602,12 @@ void term_fallback(void) {
         if (post_ebs_term == NULL) {
             goto fail;
         }
+
+#if defined(__x86_64__)
+        uint64_t fb_size = (uint64_t)post_ebs_fb->framebuffer_pitch
+                         * post_ebs_fb->framebuffer_height;
+        efi_pt_set_fb_wc(post_ebs_fb->framebuffer_addr, fb_size);
+#endif
 
         terms[0] = post_ebs_term;
         term_backend = FALLBACK;
