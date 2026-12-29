@@ -266,6 +266,16 @@ def uefi_page_tables_unmapped(t):
 UNMAP_HIGH = 'unmap:100000000:800000000000'
 
 
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory'],
+       each={'what': ('linux', 'multiboot2', 'limine', 'chainload'), 'beside': ('nothing', 'unmapfree', 'unmaptables')})
+def uefi_high_memory_unmapped(t, what, beside):
+    """All that Limine boots works where the firmware maps nothing above 4GiB,
+    also where it maps no free memory, or none of its page tables, beside."""
+    commands = UNMAP_HIGH if beside == 'nothing' else f'{UNMAP_HIGH} {beside}'
+    told = boot_with_unmapped(t, commands, what, memory='6G')
+    t.expect_eq(told.get('unmapped.touched', []), [], 'what Limine got to that is not mapped')
+
+
 @check(ports=['uefi-x86-64'], tags=['uefi', 'linux', 'memory'],
        each={'above_4gib': ('kernel', 'initrd'), 'commands': ('unmapfree', 'unmaphigh', 'unmaphigh-unmaptables')})
 @check(ports=['uefi-x86-64'], tags=['uefi', 'linux', 'memory'],
