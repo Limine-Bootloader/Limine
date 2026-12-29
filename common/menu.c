@@ -1744,8 +1744,9 @@ noreturn void _menu(bool first_run) {
         } else {
             // A rate the clock does not divide exactly programs a different
             // one; 50 is the slowest standard rate and bounds the wait.
-            uint64_t baudrate = strtoui(baudrate_s, NULL, 10);
-            if (baudrate < 50 || baudrate > 115200 || 115200 % baudrate != 0) {
+            const char *end;
+            uint64_t baudrate = strtoui(baudrate_s, &end, 10);
+            if (*end != '\0' || baudrate < 50 || baudrate > 115200 || 115200 % baudrate != 0) {
                 baudrate = 115200;
             }
             serial_baudrate = baudrate;
