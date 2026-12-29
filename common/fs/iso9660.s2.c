@@ -501,8 +501,8 @@ static struct iso9660_directory_entry *iso9660_find(void *buffer, uint32_t size,
             continue;
         }
 
-        char entry_filename[256];
-        bool rr = load_name(entry_filename, 256, entry, context);
+        char entry_filename[ROCK_RIDGE_MAX_FILENAME + 1];
+        bool rr = load_name(entry_filename, sizeof(entry_filename), entry, context);
 
         if (rr && !case_insensitive_fopen) {
             if (strcmp(filename, entry_filename) == 0) {
@@ -554,7 +554,7 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
     uint32_t next_sector = 0;
     uint32_t next_size = 0;
 
-    char filename[ROCK_RIDGE_MAX_FILENAME];
+    char filename[ROCK_RIDGE_MAX_FILENAME + 1];
     while (true) {
         // Skip any consecutive slashes
         while (*path == '/') {
@@ -574,7 +574,7 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
         }
 
         char *aux = filename;
-        char *aux_end = filename + ROCK_RIDGE_MAX_FILENAME - 1;
+        char *aux_end = filename + sizeof(filename) - 1;
         while (!(*path == '/' || *path == '\0')) {
             if (aux >= aux_end) {
                 panic(false, "iso9660: Path component exceeds maximum length");
@@ -619,7 +619,7 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
             // load_name returns false on the ISO-9660 fallback path but
             // still populates the buffer; treat an empty buffer as the only
             // "no usable name" case.
-            char base_name[256];
+            char base_name[ROCK_RIDGE_MAX_FILENAME + 1];
             load_name(base_name, sizeof(base_name), entry, ret->context);
 
             while (e->flags & ISO9660_FLAG_MULTI_EXTENT) {
@@ -629,7 +629,7 @@ struct file_handle *iso9660_open(struct volume *vol, const char *path) {
                 // Per ECMA-119, multi-extent continuation records must share
                 // the file identifier of the first record. Refuse to splice
                 // in unrelated entries.
-                char next_name[256];
+                char next_name[ROCK_RIDGE_MAX_FILENAME + 1];
                 load_name(next_name, sizeof(next_name), next, ret->context);
                 if (base_name[0] == '\0' || strcmp(base_name, next_name) != 0) {
                     break;

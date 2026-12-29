@@ -285,10 +285,14 @@ def fs_iso9660_rock_ridge(t):
     data = b'rock ridge module\n' * 40
     tree = kernel_tree(t)
     tree.add('/Mixed/Case-Name.Module', data)
-    tree.add('/boot/limine.conf', modules_config([('boot():/Mixed/Case-Name.Module', 'rr')]))
+    longest = 'a' * 251 + '.bin'
+    tree.add('/Mixed/' + longest, b'long name')
+    mods = [('boot():/Mixed/Case-Name.Module', 'rr'), ('boot():/Mixed/' + longest, 'long')]
+    tree.add('/boot/limine.conf', modules_config(mods))
     m = iso_boot(t, tree)
     r = boot_report(t, m)
     t.expect_eq(r['module.00.hash'], fnv1a(data), 'Rock Ridge name found as written')
+    t.expect_eq(r['module.01.hash'], fnv1a(b'long name'), 'a 255-byte Rock Ridge name')
     t.expect_eq(r.int('module.00.media_type'), 1, '[spec] media type optical (PROTOCOL.md)')
     m.stop()
     tree = kernel_tree(t)
