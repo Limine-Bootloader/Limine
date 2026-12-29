@@ -7,6 +7,7 @@
 #include <sys/cpu.h>
 #include <lib/misc.h>
 #include <lib/acpi.h>
+#include <mm/efi_pt.h>
 #include <mm/pmm.h>
 
 #define LAPIC_REG_LVT_CMCI    0x2f0
@@ -591,6 +592,9 @@ static void io_apic_clear_remote_irr(size_t io_apic, uintptr_t ioredtbl,
 
 void io_apic_mask_all(bool mask_nmi_and_extint) {
     for (size_t i = 0; i < max_io_apics; i++) {
+#if defined(UEFI) && defined(__x86_64__)
+        efi_pt_map_device(io_apics[i]->address, 0x1000);
+#endif
         if (io_apic_is_absent(i)) {
             continue;
         }

@@ -1407,8 +1407,10 @@ EFI_API static efi_status fake_start_image(efi_handle handle, size_t *size, uint
 }
 
 #if defined(__x86_64__)
-static bool unmaps_free;
+static bool unmaps_free, maps_executable;
 static void start_unmapping(efi_handle image);
+static bool tells_tables;
+static void start_telling_tables(void);
 #endif
 
 static bool orphan_image;
@@ -1503,6 +1505,9 @@ static void cmd_chain(char *arg) {
 #if defined(__x86_64__)
     if (unmaps_free) {
         start_unmapping(h);
+    }
+    if (tells_tables) {
+        start_telling_tables();
     }
 #endif
     if (have_opts) {
@@ -1968,6 +1973,17 @@ static void cmd_fakeiommu(char *arg) {
     out("K fakeiommu=%x\n", (uint64_t)regs);
 }
 
+// iommuat:ADDRESS moves the DMAR's first remapping unit to an address (hex).
+static void cmd_iommuat(const char *arg) {
+    uint64_t base = parse_hex(arg, NULL);
+    uint8_t *table = (uint8_t *)acpi_table("DMAR");
+    if (table != NULL) {
+        memcpy(table + 48 + 8, &base, 8);
+        acpi_checksum(table);
+    }
+    out("K iommuat=%x\n", (uint64_t)(table != NULL ? EFI_SUCCESS : EFI_NOT_FOUND));
+}
+
 // The first remapping unit of the DMAR, or of the IVRS, moved to the
 // configuration space of the last bus the MCFG covers, its base that of bus 0
 // (PCI Firmware 3.3 section 4.1.2): with nothing on that bus, every read there
@@ -2284,6 +2300,7 @@ static void cmd_ebsfail(char *arg) {
 #define PTE_PS ((uint64_t)1 << 7)
 #define PTE_NX ((uint64_t)1 << 63)
 #define PTE_ADDRESS (((uint64_t)1 << 40) - 0x1000)
+#define FORGET ((uint64_t)1 << 9)
 #define SIZE_2MIB ((uint64_t)1 << 21)
 #define RFLAGS_IF ((uint64_t)1 << 9)
 
@@ -2337,7 +2354,8 @@ static bool split_entry(uint64_t *slot, size_t level, uint64_t table_flags) {
 
 // Maps [base, top) in the firmware's page tables with PTE_P, and PTE_NX where
 // it is not executable, or unmaps it without them, but for what they never
-// mapped. Returns whether that changed anything. Runs on own_tables.
+// mapped. FORGET clears the entries. Returns whether that changed what is
+// mapped. Runs on own_tables.
 static bool set_mapped(uint64_t firmware_cr3, uint64_t base, uint64_t top, uint64_t flags) {
     uint64_t *top_level = table_of(firmware_cr3);
     uint64_t table_flags = top_level[0] & ~PTE_ADDRESS;
@@ -2349,6 +2367,10 @@ static bool set_mapped(uint64_t firmware_cr3, uint64_t base, uint64_t top, uint6
         uint64_t *slot = &top_level[base / size % 512];
         for (;;) {
             bool fits = base % size == 0 && top - base >= size;
+            if (fits && flags == FORGET) {
+                *slot = 0;
+                break;
+            }
             if (maps_page(*slot, level) && (fits || !split_entry(slot, level, table_flags))) {
                 changed = changed || ((*slot ^ flags) & PTE_P) != 0;
                 *slot = (*slot & ~(PTE_P | PTE_NX)) | flags;
@@ -2432,6 +2454,10 @@ static efi_allocate_pages unmap_real_allocate_pages;
 static efi_allocate_pool unmap_real_allocate_pool;
 static efi_free_pages unmap_real_free_pages;
 
+static void map_allocated(uintptr_t base, size_t size) {
+    change_mapping(base, base + size, maps_executable ? PTE_P : PTE_P | PTE_NX);
+}
+
 EFI_API static efi_status mapping_allocate_pages(
     uint32_t type,
     uint32_t memory_type,
@@ -2440,7 +2466,7 @@ EFI_API static efi_status mapping_allocate_pages(
 ) {
     efi_status status = unmap_real_allocate_pages(type, memory_type, pages, memory);
     if (status == EFI_SUCCESS) {
-        change_mapping(*memory, *memory + pages * 0x1000, PTE_P | PTE_NX);
+        map_allocated(*memory, pages * 0x1000);
     }
     return status;
 }
@@ -2448,7 +2474,7 @@ EFI_API static efi_status mapping_allocate_pages(
 EFI_API static efi_status mapping_allocate_pool(uint32_t type, size_t size, void **buffer) {
     efi_status status = unmap_real_allocate_pool(type, size, buffer);
     if (status == EFI_SUCCESS) {
-        change_mapping((uintptr_t)*buffer, (uintptr_t)*buffer + size, PTE_P | PTE_NX);
+        map_allocated((uintptr_t)*buffer, size);
     }
     return status;
 }
@@ -2549,6 +2575,100 @@ static bool make_own_tables(void) {
         own_tables[3 * 512 + i] = i * SIZE_2MIB | PTE_PS | flags;
     }
     return true;
+}
+
+// unmap:BASE:TOP has the firmware's page tables have no entry for [BASE, TOP)
+// (hex), as if they had never mapped it.
+static void cmd_unmap(const char *arg) {
+    if (!make_own_tables()) {
+        return;
+    }
+
+    const char *end;
+    uint64_t base = parse_hex(arg, &end);
+    change_mapping(base, parse_hex(end + 1, NULL), FORGET);
+    out("K unmap=0\n");
+}
+
+// Reports the firmware's page tables, which reading them by their own map
+// could change.
+static void put_tables(const char *tag) {
+    if (make_own_tables()) {
+        uint64_t cr3 = enter_own_tables();
+        size_t levels = paging_levels();
+        put_entries("pagetables", tag, cr3, levels, 0, 0, (uint64_t)1 << (levels * 9 + 11));
+        leave_own_tables(cr3);
+    }
+}
+
+// Reports the page tables that are in free memory. Runs on own_tables.
+static void find_free_tables(
+    const uint64_t *table,
+    size_t level,
+    const uint8_t *map,
+    size_t size,
+    size_t stride
+) {
+    for (size_t i = 0; i < 512; i++) {
+        if ((table[i] & PTE_P) == 0 || maps_page(table[i], level)) {
+            continue;
+        }
+        const uint64_t *next = table_of(table[i]);
+        for (size_t offset = 0; offset < size; offset += stride) {
+            const struct efi_memory_descriptor *entry = (const void *)&map[offset];
+            if (entry->type == EFI_CONVENTIONAL_MEMORY && (uintptr_t)next >= entry->physical_start
+             && (uintptr_t)next < entry->physical_start + entry->number_of_pages * 0x1000) {
+                out("K pagetables.free=%x\n", (uint64_t)(uintptr_t)next);
+            }
+        }
+        find_free_tables(next, level - 1, map, size, stride);
+    }
+}
+
+// Also allocates a page of the firmware's above 4GiB, which is to stay mapped
+// where the firmware maps what is allocated.
+static void put_tables_in_menu(const char *tag) {
+    put_tables(tag);
+    efi_physical_address page = 0x140000000;
+    efi_status status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_BOOT_SERVICES_DATA, 1, &page);
+    out("K pagetables.page=%x\n", status == EFI_SUCCESS ? page : 0);
+}
+
+static efi_image_load tables_real_load_image;
+
+EFI_API static efi_status telling_load_image(
+    bool boot_policy,
+    efi_handle parent,
+    struct efi_device_path_protocol *path,
+    void *source,
+    size_t size,
+    efi_handle *image
+) {
+    put_tables("after");
+
+    static uint8_t map[0x20000];
+    size_t map_size = sizeof(map), key, stride;
+    uint32_t version;
+    efi_status status = bs->get_memory_map(
+        &map_size, (struct efi_memory_descriptor *)map, &key, &stride, &version
+    );
+    uint64_t cr3 = enter_own_tables();
+    find_free_tables(table_of(cr3), paging_levels(), map, map_size, stride);
+    leave_own_tables(cr3);
+    out("K pagetables.checked=%x\n", (uint64_t)status);
+    return tables_real_load_image(boot_policy, parent, path, source, size, image);
+}
+
+// Reports the page tables before the image that is started next, in its menu,
+// and when it loads another image.
+static void start_telling_tables(void) {
+    put_tables("before");
+    tell_in_menu = put_tables_in_menu;
+    real_set_timer = bs->set_timer;
+    bs->set_timer = telling_input_timer;
+    tables_real_load_image = bs->load_image;
+    bs->load_image = telling_load_image;
+    update_checksum();
 }
 
 // Unmaps free memory, and maps what is allocated as not executable, for the
@@ -3265,6 +3385,81 @@ static void cmd_memattr(char *arg) {
     out("K memattr=%x %x\n", (uint64_t)base, (uint64_t)MEMATTR_PAGES * 4096);
 }
 
+#if defined(__x86_64__)
+#define ADDED_ENTRIES 32
+static struct efi_memory_descriptor added_entries[ADDED_ENTRIES];
+static size_t added_entry_count;
+static efi_get_memory_map unextended_get_memory_map;
+
+EFI_API static efi_status extended_get_memory_map(
+    size_t *size,
+    struct efi_memory_descriptor *map,
+    size_t *key,
+    size_t *desc_size,
+    uint32_t *desc_version
+) {
+    size_t room = *size;
+    efi_status status = unextended_get_memory_map(size, map, key, desc_size, desc_version);
+    if (status != EFI_SUCCESS && status != EFI_BUFFER_TOO_SMALL) {
+        return status;
+    }
+
+    size_t old_size = *size;
+    *size += 2 * added_entry_count * *desc_size;
+    if (status != EFI_SUCCESS || *size > room) {
+        return EFI_BUFFER_TOO_SMALL;
+    }
+    *size = old_size;
+    for (size_t i = 0; i < added_entry_count; i++) {
+        const struct efi_memory_descriptor *added = &added_entries[i];
+        uint64_t top = added->physical_start + added->number_of_pages * 4096;
+        struct efi_memory_descriptor *entry = NULL;
+        for (size_t offset = 0; offset < *size; offset += *desc_size) {
+            entry = (void *)((uint8_t *)map + offset);
+            if (added->physical_start > entry->physical_start
+             && top < entry->physical_start + entry->number_of_pages * 4096) {
+                break;
+            }
+            entry = NULL;
+        }
+        if (entry != NULL) {
+            struct efi_memory_descriptor *rest = (void *)((uint8_t *)map + *size);
+            memcpy(rest, entry, *desc_size);
+            entry->number_of_pages = (added->physical_start - entry->physical_start) / 4096;
+            rest->physical_start = top;
+            rest->number_of_pages -= entry->number_of_pages + added->number_of_pages;
+            *size += *desc_size;
+        }
+        struct efi_memory_descriptor *last = (void *)((uint8_t *)map + *size);
+        memset(last, 0, *desc_size);
+        memcpy(last, added, sizeof(struct efi_memory_descriptor));
+        *size += *desc_size;
+    }
+    return EFI_SUCCESS;
+}
+
+// mapentry:TYPE:BASE:PAGES[:ATTRIBUTES] (all hex) adds memory to the memory
+// map, uncacheable unless told otherwise, and splits the entry that it is in.
+static void cmd_mapentry(const char *arg) {
+    if (added_entry_count == ADDED_ENTRIES) {
+        out("K error=too many entries\n");
+        return;
+    }
+
+    const char *end;
+    struct efi_memory_descriptor *entry = &added_entries[added_entry_count++];
+    entry->type = (uint32_t)parse_hex(arg, &end);
+    entry->physical_start = parse_hex(end + 1, &end);
+    entry->number_of_pages = parse_hex(end + 1, &end);
+    entry->attribute = *end == ':' ? parse_hex(end + 1, NULL) : EFI_MEMORY_UC;
+    if (added_entry_count == 1) {
+        unextended_get_memory_map = bs->get_memory_map;
+        bs->get_memory_map = extended_get_memory_map;
+        update_checksum();
+    }
+}
+#endif
+
 // n (hex) single pages, of types that stay apart once boot services are gone
 // and so leave a memory map of as many entries: fragment:n.
 static void cmd_fragment(char *arg) {
@@ -3596,8 +3791,9 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
         } else if (sprefix(tok, "unmapfree")) {
             // The image that chain: starts finds no free memory mapped,
             // reported as "K unmapped.touched=ADDRESS" where it touches it,
-            // and what it allocates is not executable.
+            // and what it allocates is not executable, but for unmapfree:x.
             unmaps_free = true;
+            maps_executable = tok[9] == ':';
         } else if (sprefix(tok, "unmaptables")) {
             // The page tables are unmapped too, but for the top-level one.
             unmaps_free = true;
@@ -3636,6 +3832,14 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             out("K spinpen=%x\n", (uint64_t)cmd_spinpen(tok + 8));
 #endif
 #if defined(__x86_64__)
+        } else if (sprefix(tok, "mapentry:")) {
+            cmd_mapentry(tok + 9);
+        } else if (sprefix(tok, "unmap:")) {
+            cmd_unmap(tok + 6);
+        } else if (sprefix(tok, "pagetables")) {
+            // The page tables are reported for the image that chain: starts,
+            // as "K pagetables.TAG=", with a TAG of before, menu, or after.
+            tells_tables = true;
         } else if (sprefix(tok, "fbmap:")) {
             cmd_fbmap(tok + 6);
         } else if (sprefix(tok, "la57")) {
@@ -3654,6 +3858,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_madtnmi(tok + 8);
         } else if (sprefix(tok, "fakeiommu:")) {
             cmd_fakeiommu(tok + 10);
+        } else if (sprefix(tok, "iommuat:")) {
+            cmd_iommuat(tok + 8);
         } else if (sprefix(tok, "deadiommu:")) {
             cmd_deadiommu(tok + 10);
 #else

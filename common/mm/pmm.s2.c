@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cpu.h>
 #include <sys/e820.h>
@@ -1041,8 +1042,77 @@ static void pmm_reclaim_uefi_mem(struct memmap_entry *m, size_t *_count, bool ra
     *_count = count;
 }
 
+#if defined(__x86_64__)
+static void pmm_reread_uefi_memmap(void) {
+    size_t room = 0;
+
+    for (;;) {
+        size_t key;
+        efi_mmap_size = room;
+        efi_status status = gBS->get_memory_map(
+            &efi_mmap_size, efi_mmap, &key, &efi_desc_size, &efi_desc_ver
+        );
+        if (status == EFI_SUCCESS) {
+            return;
+        }
+
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            // Allocating the buffer may add entries.
+            room = efi_mmap_size + 4096;
+            gBS->free_pool(efi_mmap);
+            status = gBS->allocate_pool(EFI_LOADER_DATA, room, (void **)&efi_mmap);
+        }
+        if (status != EFI_SUCCESS) {
+            panic(false, "pmm: Failed to read the memory map (%X)", (uint64_t)status);
+        }
+    }
+}
+
+const struct efi_memory_descriptor *pmm_find_uefi_memory(uint64_t address, uint64_t *top) {
+    const struct efi_memory_descriptor *found = NULL;
+
+    for (size_t offset = 0; offset < efi_mmap_size; offset += efi_desc_size) {
+        const struct efi_memory_descriptor *entry = (const void *)efi_mmap + offset;
+        uint64_t entry_base = entry->physical_start;
+        uint64_t entry_top = entry_base + entry->number_of_pages * PAGE_SIZE;
+
+        if (address >= entry_base && address < entry_top) {
+            found = entry;
+            *top = MIN(*top, entry_top);
+        } else if (address < entry_base) {
+            *top = MIN(*top, entry_base);
+        }
+    }
+
+    return found;
+}
+
+bool pmm_is_free(uint64_t base, uint64_t top) {
+    while (base < top) {
+        uint64_t next = top;
+        const struct efi_memory_descriptor *entry = pmm_find_uefi_memory(base, &next);
+        if (entry == NULL) {
+            return false;
+        }
+
+        uint64_t run_base, run_top;
+        if (entry->type != EFI_CONVENTIONAL_MEMORY
+         && pmm_first_unclaimed(base, next, &run_base, &run_top)) {
+            return false;
+        }
+        base = next;
+    }
+    return true;
+}
+#endif
+
 void pmm_release_uefi_mem(void) {
     efi_status status;
+
+#if defined(__x86_64__)
+    pmm_reread_uefi_memmap();
+    efi_pt_unmap_all();
+#endif
 
     for (size_t i = 0; i < untouched_memmap_entries; i++) {
         if (untouched_memmap[i].type != MEMMAP_USABLE

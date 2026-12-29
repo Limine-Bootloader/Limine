@@ -94,7 +94,7 @@ def run_one(env, check, port, coverage, keep):
     try:
         signal.setitimer(signal.ITIMER_REAL, 1, 1)
         try:
-            check.func(ctx)
+            check.func(ctx, **check.args)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if ctx.soft_failures:

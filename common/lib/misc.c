@@ -17,6 +17,7 @@
 #include <lib/term.h>
 #include <lib/tpm.h>
 #include <fs/file.h>
+#include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <libfdt.h>
 
@@ -81,18 +82,6 @@ void prepare_spinup_tramp(void) {
 
     spinup_tramp_buf = ext_mem_alloc(total);
     spinup_tramp_off = 0;
-
-    // spinup_go32 runs from here in compatibility mode, before it turns paging
-    // off, so the firmware page tables still govern it. An EfiLoaderCode
-    // allocation is not on its own a promise that the pages are executable.
-    struct efi_guid mem_attr_guid = EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID;
-    struct efi_memory_attribute_protocol *mem_attr = NULL;
-    if (gBS->locate_protocol(&mem_attr_guid, NULL, (void **)&mem_attr) == EFI_SUCCESS) {
-        mem_attr->clear_memory_attributes(mem_attr,
-            (efi_physical_address)(uintptr_t)spinup_tramp_buf,
-            ALIGN_UP(total, 4096, panic(false, "spinup: trampoline overflow")),
-            EFI_MEMORY_XP);
-    }
 
     spinup_low_go32 = (uintptr_t)spinup_stow(spinup_go32, spinup_go32_end);
 
@@ -632,6 +621,10 @@ bool efi_leave_boot_services(void) {
     // The firmware may have allocated what we never claimed, and anything
     // allocated from here on must not land on it.
     pmm_leave_firmware_allocations();
+
+#if defined(__x86_64__)
+    efi_pt_map_all();
+#endif
 
     printv("efi: Exited boot services.\n");
 

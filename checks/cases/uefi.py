@@ -7,7 +7,7 @@ from harness import efivars
 from harness.efivars import GLOBAL, LOADER, load_option, utf16z
 from harness.media import HostFile, Tree
 from harness.ports import UEFI_PORTS
-from harness.report import Report
+from harness.report import Report, fnv1a
 from cases._common import (boot_entry, check_report_clean, countdown_start, countdown_stopped,
                            entry, kernel_file, limine_version, screen_text, wait_panic)
 from cases.menu import LIMINE_VENDOR, booted_cmdline, menu_entry, nothing_booted, tree_menu
@@ -263,6 +263,46 @@ def uefi_page_tables_unmapped(t):
         t.expect_eq(told.get('unmapped.touched', []), [], f'{what}: what Limine got to that is not mapped')
 
 
+UNMAP_HIGH = 'unmap:100000000:800000000000'
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'linux', 'memory'],
+       each={'above_4gib': ('kernel', 'initrd'), 'commands': ('unmapfree', 'unmaphigh', 'unmaphigh-unmaptables')})
+@check(ports=['uefi-x86-64'], tags=['uefi', 'linux', 'memory'],
+       each={'above_4gib': ('kernel',), 'commands': ('unmaphigh', 'unmaphigh-unmaptables'), 'levels': (5,)})
+def uefi_unmapped_64bit_linux(t, above_4gib, commands, levels=4):
+    """A Linux kernel that is entered in 64-bit mode, as it or its initrd is
+    above 4GiB, finds all memory mapped as writable and executable, also where
+    the firmware maps little."""
+    from cases.chainload import probe_then_limine
+    from cases.linux import bzimage, check_page_tables, hexint, initrd_image, patched_bzimage, x86_report
+    kernel, initrd = bzimage(t, 'above4g'), b'initrd'
+    if above_4gib == 'initrd':
+        kernel = patched_bzimage(t, {0x258: struct.pack('<Q', 0x1000000), 0x260: struct.pack('<I', 0x78000000)},
+                                 'above4g')
+        initrd = bytes(range(251)) * ((24 << 20) // 251)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage',
+                                    modules=[('boot():/initrd', None)])
+    commands = commands.replace('unmaphigh', UNMAP_HIGH).replace('-', ' ')
+    # Single pages far apart: of the types that Limine maps once boot services
+    # are gone, which take more page tables than it can still add by then, and
+    # of others
+    kinds = (1, 2, 3, 4, 5, 6, 9, 10) * 3 + (0, 8, 11, 12, 13, 14, 0x70000000)
+    pages = {(8 + i << 39) + 0x1000: kind for i, kind in enumerate(kinds)}
+    commands = ' '.join([*(f'mapentry:{kind:x}:{base:x}:1:f' for base, kind in pages.items()), commands])
+    m = probe_then_limine(t, ('la57 ' if levels == 5 else '') + commands, config,
+                          {'/bzImage': kernel, '/initrd': initrd}, memory='6G', cpu='max' if levels == 5 else None)
+    r = x86_report(t, m)
+    text = m.stream('debugcon').text()
+    t.expect_eq(re.findall(r'K unmapped.touched=(\S+)', text), [], 'what Limine got to that is not mapped')
+    for what, address in (('kernel', 'load_address'), ('initrd', 'bp.ramdisk_image')):
+        t.require((hexint(r, address) >= 1 << 32) == (what == above_4gib), f'the {what} at {r[address]}')
+    t.expect_eq(hexint(r, 'ramdisk.hash'), int(fnv1a(initrd_image([(None, initrd)])), 16), 'the initrd')
+    check_page_tables(t, r, levels)
+    others = [base for base in r.multi.get('tables.other', []) if int(base, 16) in pages]
+    t.expect_eq(others, [], 'the pages of other types that are mapped')
+
+
 def read_entries(r, key):
     """The entries of page tables that the EFI probe reported, as (level,
     address, entry)."""
@@ -272,6 +312,184 @@ def read_entries(r, key):
         step = 1 << 12 + 9 * (level - 1)
         entries += [(level, address + i * step, entry + i * step) for i in range(count)]
     return entries
+
+
+# Memory above 4GiB, two entries of the memory map beyond it for free memory
+# that is not there, and the registers of devices
+HIGH_MEMORY = 1 << 32, 6 << 30
+FAR_MEMORY = 0x8000000000, 0x8080001000
+FAR_DEVICES = 0xc000000000, 0xc040000000
+# Single pages that the memory map also has: of all types but free memory, and
+# free with these cacheability attributes
+HELD_TYPES = 0xa000000000, (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 0x70000000)
+CACHEABILITY = 0xa000200000, (0x0, 0x7, 0x3, 0x1, 0x10)
+# EFI_MEMORY_SP, which has Limine leave free memory alone
+SPECIFIC_PURPOSE = 0x40000
+# A PAT whose sixth entry is write-combining
+WC_PAT = 'wrmsr:277:7010600070406'
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
+       each={'commands': ('nothing', 'unmaphigh', 'unmaphigh-wcpat', 'unmapfree', 'unmapfree:x', 'unmaphigh-unmaptables')})
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
+       each={'commands': ('unmaphigh', 'unmaphigh-unmaptables'), 'cpu': ('qemu64',)})
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
+       each={'commands': ('nothing', 'unmaphigh', 'unmaphigh-unmaptables'), 'levels': (5,)})
+def uefi_page_tables(t, commands, cpu='max', levels=4):
+    """Limine adds to the firmware's page tables what they lack of free memory,
+    by the largest pages that fit, cached as its attributes have it, and changes
+    nothing that is there. An image that it starts finds them as Limine did, but
+    for memory that the firmware has taken since."""
+    from cases.chainload import probe, probe_then_limine
+    config = 'timeout: 0.937\n' + entry('Probe', protocol='efi', path='boot():/probe.efi', cmdline='name:inner')
+    entries = [(7, FAR_MEMORY[0], 0x30000, SPECIFIC_PURPOSE | 0xf),
+               (7, FAR_MEMORY[0] + (0x30000 << 12), 0x50001, SPECIFIC_PURPOSE | 0x8),
+               (11, FAR_DEVICES[0], 0x40000, 0x1), (7, 0xa0200000, 0x200, SPECIFIC_PURPOSE | 0xf)]
+    entries += [(kind, HELD_TYPES[0] + i * 0x2000, 1, 0xf) for i, kind in enumerate(HELD_TYPES[1])]
+    entries += [(7, CACHEABILITY[0] + i * 0x2000, 1, SPECIFIC_PURPOSE | attribute)
+                for i, attribute in enumerate(CACHEABILITY[1])]
+    maps = ' '.join('mapentry:' + ':'.join(f'{field:x}' for field in fields) for fields in entries)
+    probe_commands = commands.replace('nothing', '').replace('wcpat', WC_PAT).replace('unmaphigh', UNMAP_HIGH)
+    probe_commands = probe_commands.replace('-', ' ')
+    m = probe_then_limine(t, f'{"la57 " if levels == 5 else ""}{maps} unmap:a0000000:a0400000 {probe_commands} '
+                             'pagetables name:outer', config,
+                          {'/probe.efi': probe(t)}, memory='6G', cpu=cpu, display=False)
+    t.kernel_report(m)
+    r = Report(m.stream(t.kernel_channel).text(), 'K unmap=0')
+    maps = {tag: read_entries(r, f'pagetables.{tag}') for tag in ('before', 'menu', 'after')}
+    present = {tag: {(level, address): value for level, address, value in maps[tag] if value & 1} for tag in maps}
+
+    changed = [(place, value, present['menu'].get(place)) for place, value in present['before'].items()
+               if present['menu'].get(place) != value]
+    t.expect_eq(changed[:1], [], 'the first entry that Limine changed')
+
+    added = {}
+    for (level, address), value in present['menu'].items():
+        step = 1 << 12 + 9 * (level - 1)
+        if (level, address) not in present['before'] and (level == 1 or (level <= 3 and value & 1 << 7)):
+            t.expect_eq(value & (1 << 52) - step & ~(1 << 12 if level > 1 else 0), address, 'an address of its own')
+            added[address] = (address + step, level, value & (1 << 63 | 0x7f if level > 1 else 1 << 63 | 0xff))
+    t.expect_eq((added.pop(0xa0000000, None), added.pop(0xa0200000, None)), (None, (0xa0400000, 2, 0x3)),
+                'what is below 4GiB and no memory, and memory there')
+    if UNMAP_HIGH in probe_commands:
+        largest = 3 if cpu == 'max' else 2
+        size = 1 << 12 + 9 * (largest - 1)
+        for base, top in (HIGH_MEMORY, FAR_MEMORY):
+            while base < top:
+                end, level, flags = added.get(base, (0, 0, 0))
+                t.require((level, flags) == ((largest if base + size <= top else 1), 0x3),
+                          f'memory at {base:#x} by an entry of level {level} with {flags:#x}')
+                base = end
+
+        def flags_of_pages(base, count):
+            return [added.get(base + i * 0x2000, (0, 0, None))[2] for i in range(count)]
+
+        t.expect_eq(flags_of_pages(HELD_TYPES[0], 15), [None] * 15, 'what is not free')
+        # Write-back, write-through, write-combining if the PAT has it, and
+        # uncacheable
+        t.expect_eq(flags_of_pages(CACHEABILITY[0], 5),
+                    [0x3, 0xb, 0x8b if 'wcpat' in commands else 0x1b, 0x1b, None], 'memory by its cacheability')
+    t.expect_eq([hex(a) for a in added if FAR_DEVICES[0] <= a < FAR_DEVICES[1]], [], 'devices mapped above 4GiB')
+    if commands == 'nothing':
+        t.expect_eq([hex(a) for a in added], [], 'what the firmware lacks nothing of')
+
+    # What stays in use of the tables that Limine added is not given back.
+    page = r.hex('pagetables.page')
+    t.require(r['pagetables.checked'] == '0' and page != 0, "a page of the firmware's above 4GiB")
+    t.expect_eq(r.multi.get('pagetables.free', []), [], 'page tables in free memory')
+    leaves = {address: (address + (1 << 12 + 9 * (level - 1)), value) for (level, address), value in present['after'].items()
+              if level == 1 or (level <= 3 and value & 1 << 7)}
+    if 'unmap' in commands:
+        t.require(any(base <= page < top for base, (top, _) in leaves.items()), "the firmware's page is mapped")
+
+    # This firmware maps what is allocated by itself, in one case just as
+    # Limine does.
+    if commands == 'unmapfree:x':
+        return
+    left = [hex(base) for base, (top, value) in leaves.items()
+            if base not in {address for _, address in present['before']} and not value >> 63
+            and not base <= page < top
+            and (base >= 1 << 32 or 'unmaptables' not in commands)]
+    t.expect_eq(left[:1], [], 'the first page that Limine left mapped for no reason')
+    if 'unmapfree' not in commands and 'unmaptables' not in commands:
+        t.expect_eq([place for place in present['before'] if place not in present['after']], [], 'entries that are gone')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'chainload', 'memory', 'paging'], each={'limines': (1, 2)})
+def uefi_page_tables_in_use(t, limines):
+    """A page table of Limine's that the firmware has come to use is the
+    firmware's when Limine starts an image, also another Limine: it leads to no
+    table that was given back, and maps nothing for Limine any more."""
+    from cases.chainload import probe, probe_then_limine
+    second = f'/EFI/second/{t.port.efi_name}'
+    config = 'timeout: 0.937\n' + entry('Next', protocol='efi', cmdline='name:inner',
+                                        path='boot():/probe.efi' if limines == 1 else f'boot():{second}')
+    m = probe_then_limine(t, f'mapentry:0:150001000:1 {UNMAP_HIGH} unmapfree pagetables name:outer', config, {
+        '/probe.efi': probe(t),
+        second: HostFile(t.env.bin(t.port.efi_name)),
+        '/EFI/second/limine.conf': 'timeout: 0\n' + entry('Probe', protocol='efi', cmdline='name:inner',
+                                                               path='boot():/probe.efi')
+    }, memory='6G')
+    t.kernel_report(m)
+    r = Report(m.stream(t.kernel_channel).text(), 'K unmap=0')
+    t.expect_eq(r.multi['pagetables.checked'], ['0'] * limines, 'the images that were loaded')
+    t.require(r['pagetables.page'] != '0', "a page of the firmware's above 4GiB")
+    t.expect_eq(r.multi.get('pagetables.free', []), [], 'page tables in free memory')
+
+    # The firmware has only mapped more there as not executable.
+    left = [(level, hex(address)) for level, address, value in read_entries(r, 'pagetables.after')
+            if address >= 1 << 32 and value & 1 and (level == 1 or value & 1 << 7) and not value >> 63]
+    t.expect_eq(left[:1], [], 'the first entry that Limine left')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'chainload', 'memory'])
+def uefi_page_tables_after_failed_boot(t):
+    """Limine still knows what it has added to the firmware's page tables after
+    a boot that failed and led back to the menu, which gives back what was
+    allocated since it was there first. As many entries as added here fill
+    Limine's list of them before it has to grow."""
+    from cases.chainload import probe, probe_then_limine
+    base = 0x90000000
+    config = ('timeout: no\n' + entry('Broken', path='boot():/nothing.elf')
+              + entry('Probe', protocol='efi', path='boot():/probe.efi', cmdline='name:inner'))
+    m = probe_then_limine(t, f'unmap:{base:x}:{base + 384 * (2 << 20):x}', config, {'/probe.efi': probe(t)})
+    t.wait_text(m, 'ARROWS')
+    m.press('ret')
+    wait_panic(t, m)
+    m.press('ret')
+    t.wait_text(m, 'ARROWS')
+    m.press('down')
+    m.press('ret')
+    m.wait_for('debugcon', 'K name=inner', 60)
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory'], each={'beside': ('nothing', 'unmaptables')})
+def uefi_iommu_unmapped(t, beside):
+    """The registers of an IOMMU above 4GiB, where the firmware maps nothing,
+    are mapped before Limine gets to them."""
+    commands = f'{UNMAP_HIGH} iommuat:8000000000' + ('' if beside == 'nothing' else f' {beside}')
+    boot_with_unmapped(t, commands, 'multiboot2', extra=['-device', 'intel-iommu'])
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'memory'])
+def uefi_io_apic_unmapped(t):
+    """The registers of an I/O APIC that the firmware does not map are mapped
+    before Limine gets to them."""
+    boot_with_unmapped(t, 'unmap:fec00000:fec01000', 'limine')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'linux', 'memory'])
+def uefi_local_apic_unmapped(t):
+    """The registers of the local APIC, which firmware that uses its x2APIC mode
+    need not map, are mapped before Limine takes it out of that mode for
+    Linux."""
+    from cases.chainload import probe_then_limine
+    from cases.linux import bzimage, hexint, x86_report
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, 'wrmsr:1b:fee00d00 unmap:fee00000:fee01000', config, {'/bzImage': bzimage(t)}, cpu='max')
+    r = x86_report(t, m)
+    t.require('K unmap=0' in m.stream('debugcon').text(), 'the firmware maps nothing there')
+    t.expect_eq(hexint(r, 'apic_base'), 0xfee00900, 'IA32_APIC_BASE')
 
 
 @check(ports=UEFI_PORTS, tags=['uefi', 'chainload', 'memory'])

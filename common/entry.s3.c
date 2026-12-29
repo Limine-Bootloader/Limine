@@ -17,6 +17,7 @@
 #include <lib/print.h>
 #include <fs/file.h>
 #include <lib/elf.h>
+#include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <menu.h>
 #include <pxe/pxe.h>
@@ -48,6 +49,10 @@ noreturn void uefi_entry(efi_handle image_handle, struct efi_system_table *syste
     init_memmap();
 
     term_fallback();
+
+#if defined(__x86_64__)
+    efi_pt_map_all();
+#endif
 
     status = gBS->set_watchdog_timer(0, 0x10000, 0, NULL);
     if (status) {

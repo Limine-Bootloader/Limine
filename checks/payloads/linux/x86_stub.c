@@ -123,38 +123,146 @@ static void dump_efi_tables(uint64_t bp) {
 }
 
 #if defined(__x86_64__)
-// Where va maps to, or ~0 if it does not. 4-level or 5-level paging, with
-// large pages at the PDPT and PD levels (Intel SDM 325462-093 vol. 3A,
-// tables 5-15 to 5-20).
-static uint64_t translate(uint64_t va) {
-    uint64_t cr3, cr4;
-    asm volatile ("mov %%cr3, %0" : "=r"(cr3));
-    asm volatile ("mov %%cr4, %0" : "=r"(cr4));
-    int levels = (cr4 & (1 << 12)) ? 5 : 4;
-    uint64_t table = cr3 & 0x000ffffffffff000;
-    for (int level = levels; level >= 1; level--) {
-        int shift = 12 + 9 * (level - 1);
-        uint64_t e = rd64(table + ((va >> shift) & 511) * 8);
-        if (!(e & 1)) {
-            return ~(uint64_t)0;
+#define CR4_LA57 ((uint64_t)1 << 12)
+
+static uint64_t read_cr3(void) {
+    uint64_t cr3;
+    asm volatile ("movq %%cr3, %[cr3]" : [cr3] "=r"(cr3) :: "memory");
+    return cr3;
+}
+
+static size_t paging_levels(void) {
+    uint64_t cr4;
+    asm volatile ("movq %%cr4, %[cr4]" : [cr4] "=r"(cr4) :: "memory");
+    return (cr4 & CR4_LA57) != 0 ? 5 : 4;
+}
+
+static uintptr_t entry_address(uint64_t entry) {
+    return entry & 0x000ffffffffff000;
+}
+
+struct page_walk {
+    uint64_t physical;
+    uint64_t page_size;
+    bool is_writable;
+    bool is_executable;
+    bool is_cached;
+};
+
+// Walks page tables of 4 or 5 levels (Intel SDM 325462-093 Vol. 3A, Tables
+// 5-15 to 5-20).
+static bool walk(uint64_t va, struct page_walk *w) {
+    uint64_t entry = read_cr3();
+    w->is_writable = true;
+    w->is_executable = true;
+
+    for (size_t level = paging_levels(); ; level--) {
+        w->page_size = (uint64_t)1 << (level * 9 + 3);
+        entry = rd64(entry_address(entry) + va / w->page_size % 512 * 8);
+        if ((entry & 1) == 0) {
+            return false;
         }
-        if (level == 1 || ((level == 2 || level == 3) && (e & 0x80))) {
-            uint64_t mask = ((uint64_t)1 << shift) - 1;
-            return ((e & 0x000ffffffffff000) & ~mask) | (va & mask);
+        w->is_writable = w->is_writable && (entry & 2) != 0;
+        w->is_executable = w->is_executable && entry >> 63 == 0;
+        if (level == 1 || (level <= 3 && (entry & 0x80) != 0)) {
+            break;
         }
-        table = e & 0x000ffffffffff000;
     }
-    return ~(uint64_t)0;
+
+    uint64_t offset_mask = w->page_size - 1;
+    w->physical = (entry_address(entry) & ~offset_mask) | (va & offset_mask);
+    // The first entry of the PAT is write-back.
+    w->is_cached = (entry & 0x18) == 0;
+    return true;
 }
 
 // The first page of [base, base + len) not identity mapped, or ~0 if none.
 static uint64_t first_unmapped(uint64_t base, uint64_t len) {
-    for (uint64_t va = base & ~(uint64_t)0xfff; va < base + len; va += 0x1000) {
-        if (translate(va) != va) {
+    uint64_t va = base & ~(uint64_t)0xfff;
+    while (va < base + len) {
+        struct page_walk w;
+        if (!walk(va, &w) || w.physical != va) {
             return va;
         }
+        va = (va | (w.page_size - 1)) + 1;
     }
     return ~(uint64_t)0;
+}
+
+// Returns whether all of [base, top) that the page tables can map is mapped at
+// its own address, as writable, executable, and write-back.
+static bool check_mapping(uint64_t base, uint64_t top) {
+    uint64_t limit = (uint64_t)1 << (paging_levels() * 9 + 11);
+    top = top < limit ? top : limit;
+
+    while (base < top) {
+        struct page_walk w = { 0 };
+        if (!walk(base, &w) || w.physical != base || !w.is_writable || !w.is_executable
+         || !w.is_cached) {
+            puts_("K tables.wrong=");
+            hex(base);
+            putc_(' ');
+            hex(w.physical);
+            puts_(w.is_writable ? " writable" : " read-only");
+            puts_(w.is_executable ? " executable" : " not-executable");
+            puts_(w.is_cached ? " cached\n" : " uncached\n");
+            return false;
+        }
+        base = (base | (w.page_size - 1)) + 1;
+    }
+    return true;
+}
+
+static void check_page_tables(uint64_t bp) {
+    uint64_t map = rd32(bp + 0x1d0) | (uint64_t)rd32(bp + 0x1dc) << 32;
+    size_t size = rd32(bp + 0x1d4);
+    size_t stride = rd32(bp + 0x1c8);
+
+    fact("tables.levels", paging_levels());
+    bool ok = true;
+    for (size_t offset = 0; ok && stride != 0 && offset + stride <= size; offset += stride) {
+        // These are the types from EfiLoaderCode to EfiConventionalMemory,
+        // EfiACPIReclaimMemory, and EfiACPIMemoryNVS.
+        uint32_t type = rd32(map + offset);
+        uint64_t base = rd64(map + offset + 8);
+        struct page_walk w;
+        if ((type >= 1 && type <= 7) || type == 9 || type == 10) {
+            ok = check_mapping(base, base + rd64(map + offset + 24) * 0x1000);
+        } else if (walk(base, &w)) {
+            puts_("K tables.other=");
+            hex(base);
+            putc_('\n');
+        }
+    }
+    fact("tables.ok", ok ? 1 : 0);
+}
+
+// Kernels change the number of page table levels by code in the last page of
+// usable memory below 1MiB.
+static void run_low_code(uint64_t bp) {
+    // leaq -7(%rip), %rax and retq, which return the code's address
+    static const uint8_t code[] = { 0x48, 0x8d, 0x05, 0xf9, 0xff, 0xff, 0xff, 0xc3 };
+    uintptr_t page = 0;
+
+    for (size_t i = 0; i < rd8(bp + 0x1e8); i++) {
+        uint64_t entry = bp + 0x2d0 + i * 20;
+        uint64_t base = rd64(entry);
+        uint64_t top = (base + rd64(entry + 8)) & ~(uint64_t)0xfff;
+        top = top < 0x100000 ? top : 0x100000;
+        if (rd32(entry + 16) == 1 && base + 0x1000 <= top && top - 0x1000 > page) {
+            page = top - 0x1000;
+        }
+    }
+
+    fact("low_code.page", page);
+    struct page_walk w;
+    if (page == 0 || !walk(page, &w) || !w.is_writable || !w.is_executable) {
+        return;
+    }
+    for (size_t i = 0; i < sizeof(code); i++) {
+        ((volatile uint8_t *)page)[i] = code[i];
+    }
+    fact("low_code.ran_at", ((uintptr_t (*)(void))page)());
 }
 #endif
 
@@ -218,6 +326,8 @@ void stub_main(void) {
     fact("idmap.kernel", first_unmapped(x86_regs[20], rd32(bp + 0x260)));
     fact("idmap.zero_page", first_unmapped(bp, 4096));
     fact("idmap.cmdline", first_unmapped(cmdline, cmdline_len + 1));
+    check_page_tables(bp);
+    run_low_code(bp);
 #endif
     uint64_t rd_image = rd32(bp + 0x218) | ((uint64_t)rd32(bp + 0x0c0) << 32);
     uint64_t rd_size = rd32(bp + 0x21c) | ((uint64_t)rd32(bp + 0x0c4) << 32);
