@@ -243,3 +243,7 @@ def gterm_rotation(t):
         m = boot_menu(t, menu(f'interface_rotation: {degrees}\n'))
         t.wait_text(m, 'ARROWS', rotate=360 - degrees)
         m.stop()
+    for bad in ('90.5', '4294967386'):
+        m = boot_menu(t, menu(f'interface_rotation: {bad}\n'))
+        t.wait_text(m, 'ARROWS')
+        m.stop()
