@@ -4,8 +4,8 @@ from harness.api import check
 from harness.report import Report
 from cases._common import entry, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
-from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page, hexint,
-                         versioned_bzimage, x86_report)
+from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
+                         guid_bzimage, hexint, versioned_bzimage, x86_report)
 from cases.uefi import UNMAP_HIGH, boot_fbmap, check_fbmap
 
 # Limine in confidential computing guests.
@@ -455,6 +455,87 @@ def cc_unaccepted_memory(t, kind, accepted, ghcb='address', host='plain'):
     t.expect_eq(hexint(r, 'e820.high_pages'), size // 4096, 'pages that work')
     if kind == 'tdx-huge-pages':
         t.expect_eq(hexint(r, 'e820.high_2mib_pages'), 64 if accepted == 'none' else 63, 'pages of 2MiB')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp', 'vtom', 'tdx'), 'memory': ('whole', 'cut')})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp', 'tdx'), 'memory': ('whole',),
+             'image': ('old-version', 'without-version', 'behind-payload')})
+def cc_unaccepted_memory_table(t, kind, memory, image='before-payload'):
+    """A kernel whose uncompressed part has half of the GUID of the table of
+    unaccepted memory gets that table, whatever its version, and accepts the
+    memory in it, in units of 2MiB, itself. Limine accepts what is less than a
+    unit at either end of a range."""
+    base, pages, unit = 1 << 32, 129 << 8, 1 << 9
+    # One range of these ends in the unit after the one that it starts in.
+    cuts, accepted = {
+        'whole': ([], []),
+        'cut': ([(0x345, 7), (0x4f5, 1)], [0x200, 0x344, 0x34c, 0x34d, 0x4f6, 0x80ff])
+    }[memory]
+    commands = [f'mapentry:0:{base + first * 4096:x}:{count:x}' for first, count in cuts] + ['memmap']
+    commands += [f'{"tdaccept" if kind == "tdx" else "snpaccept"}:{base + page * 4096:x}' for page in accepted]
+    versions = {'old-version': '5.14.0', 'without-version': None}
+    kernel = versioned_bzimage(t, versions.get(image, '6.12.0'), 'below4g')
+    kernel = guid_bzimage(t, 'before-payload' if image in versions else image, kernel)
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline='highpages')
+    m = probe_then_limine(t, ' '.join(commands), config, {'/bzImage': kernel}, cc=kind, memory='641M',
+                          machine_opts=['max-ram-below-4g=512M'])
+    r = x86_report(t, m)
+
+    # What is unaccepted, and what is not, by the numbers of pages
+    left = types_of_pages([(e[0], e[1], e[2] * 4096) for e in numbers(probe_report(t, m).multi['memmap'])], base, pages)
+    t.expect_eq([kind for _, kind in runs(left)], [0xf, 0] * len(cuts) + [0xf], 'what the firmware leaves unaccepted')
+    units = [first for first in range(0, pages, unit) if left[first:first + unit] == [0xf] * unit]
+    efi, e820 = list(left), [1 if kind == 0xf else 2 for kind in left]
+    for page in range(pages):
+        if left[page] == 0xf and page // unit * unit not in units:
+            efi[page] = 7
+
+    version, unit_size, phys_base, bitmap_size = numbers(r.multi['unaccepted.table'])[0]
+    t.expect_eq((version, unit_size, phys_base % unit_size), (1, unit * 4096, 0), 'the fields of the table')
+    t.check(phys_base <= base and phys_base + bitmap_size * 8 * unit_size >= base + pages * 4096,
+            f'the bitmap has room for all of the memory: {bitmap_size} bytes from {phys_base:#x} on')
+    t.expect_eq([(int(u, 16) - base) // 4096 for u in r.multi.get('unaccepted.unit', [])], units, 'units in the table')
+    for name, table_type, expected, entries in zip(('e820', 'EFI'), (3, 9), (e820, efi), memory_maps(r)):
+        t.expect_eq(runs(types_of_pages(entries, base, pages)), runs(expected), f'the memory in the {name} map')
+        t.expect_eq(types_of_pages(entries, hexint(r, 'unaccepted.table_at') & ~0xfff, 1), [table_type],
+                    f'the memory of the table in the {name} map')
+    t.expect_eq(hexint(r, 'unaccepted.wrong'), 0, 'pages of units that were accepted before, or cannot be')
+    t.expect_eq(hexint(r, 'e820.high_pages'), e820.count(1), 'pages that work')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('tdx',), 'image': ('in-payload', 'without-payload', 'payload-outside', 'table-refused'),
+             'accepted_by': ('limine',)})
+@check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'],
+       each={'kind': ('sev-snp',), 'image': ('in-payload', 'without-payload', 'payload-outside', 'table-refused'),
+             'accepted_by': ('limine', 'firmware')})
+def cc_unaccepted_memory_without_table(t, kind, image, accepted_by):
+    """All memory is accepted, without a table, for a kernel that has that GUID
+    in its compressed part alone, or whose header does not tell what is
+    compressed, and where the firmware refuses the table. Firmware for SEV-SNP
+    guests accepts it itself when boot services are left, unless a loader asks
+    it not to. Where Limine does, the last 1MiB, no whole unit, is an entry of
+    its own in the EFI map."""
+    commands = []
+    if kind == 'sev-snp' and accepted_by == 'limine':
+        commands = ['uninstall:c5a010fe-38a7-4531-8a4a-0500d2fd1649', 'ebsignore']
+    if image == 'table-refused':
+        commands.append('refusetable:d5d1de3c')
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage', cmdline='highpages')
+    kernel = read(bzimage(t, 'below4g').path)
+    kernel = guid_bzimage(t, 'before-payload' if image == 'table-refused' else image, kernel)
+    m = probe_then_limine(t, ' '.join(commands), config, {'/bzImage': kernel}, cc=kind, memory='641M',
+                          machine_opts=['max-ram-below-4g=512M'])
+    r = x86_report(t, m)
+    t.expect_eq(r.multi.get('unaccepted.table', []), [], 'the table of unaccepted memory')
+    for name, usable, entries in zip(('e820', 'EFI'), (1, 7), memory_maps(r)):
+        t.expect_eq(runs(types_of_pages(entries, 1 << 32, 129 << 8)), [(0, usable)], f'the memory in the {name} map')
+    _, efi = memory_maps(r)
+    t.expect_eq(len([e for e in efi if e[0] == 7 and e[1] >= 1 << 32]), 1 if accepted_by == 'firmware' else 2,
+                'entries of the EFI map for it')
+    t.expect_eq(hexint(r, 'e820.high_pages'), 129 << 8, 'pages that work')
 
 
 @check(ports=['uefi-x86-64'], tags=['cc', 'linux', 'memory'], each={'kind': ('sev-snp',)})

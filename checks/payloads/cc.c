@@ -31,6 +31,8 @@
 // GHCB MSR protocol (AMD GHCB 56421 rev. 2.04, 2.3.1)
 #define GHCB_MSR_CPUID_REQUEST 0x004
 #define GHCB_MSR_CPUID_RESPONSE 0x005
+#define GHCB_MSR_PAGE_PRIVATE ((uint64_t)1 << 52 | 0x014)
+#define GHCB_MSR_PAGE_STATE_RESPONSE 0x015
 
 #define MSR_GHCB 0xc0010130
 #define MSR_SEV_STATUS 0xc0010131
@@ -53,10 +55,11 @@
 #define GHCB_USAGE ((size_t)0xffc)
 
 // TDCALL leaves (Intel TDX Module ABI Specification 348551-009, 5.6.21,
-// 5.6.25, 5.6.26, and 5.6.4)
+// 5.6.25, 5.6.26, 5.6.4, and 5.6.3)
 #define TDCALL_VMCALL 0
 #define TDCALL_INFO 1
 #define TDCALL_VEINFO_GET 3
+#define TDCALL_PAGE_ACCEPT 6
 #define TDCALL_PAGE_ATTR_RD 23
 
 // Exit reasons, and functions of TDG.VP.VMCALL (Intel SDM 325462-093 Vol. 3D,
@@ -368,6 +371,36 @@ bool cc_td_is_2mib_page(uint64_t physical) {
         : "rdx", "r8", "r9", "r10", "r11", "memory"
     );
     return leaf == 0 && (mapping & 7) == 1;
+}
+
+bool cc_accept_page(uint64_t page) {
+    if (is_td) {
+        // An accepted page gives a warning.
+        uint64_t status = TDCALL_PAGE_ACCEPT;
+        asm volatile (
+            ".byte 0x66, 0x0f, 0x01, 0xcc"
+            : [status] "+a"(status)
+            : [page] "c"(page)
+            : "cc", "memory"
+        );
+        return status == 0;
+    }
+
+    if (ghcb_msr_request(page | GHCB_MSR_PAGE_PRIVATE) != GHCB_MSR_PAGE_STATE_RESPONSE) {
+        return false;
+    }
+    // This is pvalidate, which sets CF for a validated page (AMD APM 24594
+    // rev. 3.39, PVALIDATE).
+    uint64_t result = page;
+    bool unchanged;
+    asm volatile (
+        ".byte 0xf2, 0x0f, 0x01, 0xff\n\t"
+        "setcb %[unchanged]"
+        : [result] "+a"(result), [unchanged] "=qm"(unchanged)
+        : [is_2mib] "c"((uint64_t)0), [validate] "d"((uint64_t)1)
+        : "cc", "memory"
+    );
+    return (uint32_t)result == 0 && !unchanged;
 }
 
 void cc_init(uintptr_t (*map_shared)(uint64_t physical)) {

@@ -36,8 +36,8 @@ xloadflags:         dw XLOADFLAGS
 cmdline_size:       dd 2047
 hardware_subarch:   dd 0
 hardware_subarch_data: dq 0
-payload_offset:     dd 0
-payload_length:     dd 0
+payload_offset:     dd payload_start - pm_start
+payload_length:     dd payload_end - payload_start
 setup_data:         dq 0
 pref_address:       dq PREF_ADDRESS
 init_size:          dd 0x40000
@@ -50,4 +50,9 @@ kernel_version_str: db '6.12.0-limine-test (test@limine) #1 SMP', 0
     times 1024 - ($ - $$) db 0
 pm_start:
     incbin "pm.bin"
+; This stands in for the compressed kernel, and the code that follows it.
+payload_start:
+    times 64 db 0
+payload_end:
+    times 64 db 0
 pm_end:

@@ -1,5 +1,6 @@
 #if defined(__x86_64__) || defined(__i386__)
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdnoreturn.h>
@@ -70,8 +71,8 @@ struct setup_header {
     uint8_t reserved_238[4];
     uint8_t reserved_23c[4];
     uint8_t reserved_240[8];
-    uint8_t reserved_248[4];
-    uint8_t reserved_24c[4];
+    uint32_t payload_offset;
+    uint32_t payload_length;
     uint64_t setup_data;
     uint64_t pref_address;
     uint32_t init_size;
@@ -251,9 +252,114 @@ static uint32_t linux_version_of(struct file_handle *kernel_file,
 }
 
 #if defined(UEFI) && defined(__x86_64__)
-// The E820 map reserves unaccepted memory, as kernels need not know of it
-// (UEFI 2.11 section 7.2).
-static void hand_over_unaccepted_memory(void) {
+// Linux takes unaccepted memory (UEFI 2.11 section 7.2) by this configuration
+// table.
+#define LINUX_EFI_UNACCEPTED_MEMORY_GUID \
+    { 0xd5d1de3c, 0x105c, 0x44f9, { 0x9e, 0xa9, 0xbc, 0xef, 0x98, 0x12, 0x00, 0x31 } }
+
+struct linux_efi_unaccepted_memory {
+    uint32_t version;
+    uint32_t unit_size;
+    uint64_t phys_base;
+    // Of the bitmap, which has a bit for each unaccepted unit from phys_base
+    uint64_t size;
+    uint8_t bitmap[];
+};
+
+// EDK2 accepts all memory of SEV-SNP guests in ExitBootServices() unless this
+// is called.
+#define OVMF_SEV_MEMORY_ACCEPTANCE_PROTOCOL_GUID \
+    { 0xc5a010fe, 0x38a7, 0x4531, { 0x8a, 0x4a, 0x05, 0x00, 0xd2, 0xfd, 0x16, 0x49 } }
+
+struct ovmf_sev_memory_acceptance_protocol {
+    efi_status (EFI_API *allow_unaccepted_memory)(
+        struct ovmf_sev_memory_acceptance_protocol *this
+    );
+};
+
+static bool find_unaccepted_memory(uint64_t *base, uint64_t *top) {
+    if (cc_guest() != CC_GUEST_TDX && cc_guest() != CC_GUEST_SEV_SNP) {
+        return false;
+    }
+
+    *base = UINT64_MAX;
+    *top = 0;
+    for (size_t offset = 0; offset < efi_mmap_size; offset += efi_desc_size) {
+        const struct efi_memory_descriptor *entry = (const void *)efi_mmap + offset;
+        if (entry->type == EFI_UNACCEPTED_MEMORY_TYPE) {
+            *base = MIN(*base, entry->physical_start);
+            *top = MAX(*top, entry->physical_start + entry->number_of_pages * 4096);
+        }
+    }
+    return *base < *top;
+}
+
+// Distributions have added this to older kernels, so the version does not
+// tell, but the uncompressed part of the image has the GUID in its code.
+// Compilers may split it, so only its first half is looked for.
+static bool takes_unaccepted_memory(
+    const struct file_handle *kernel_file,
+    const struct setup_header *setup_header,
+    size_t real_mode_code_size
+) {
+    struct efi_guid guid = LINUX_EFI_UNACCEPTED_MEMORY_GUID;
+    const uint8_t *image = kernel_file->fd;
+    uint64_t payload = (uint64_t)real_mode_code_size + setup_header->payload_offset;
+    uint64_t payload_top = payload + setup_header->payload_length;
+
+    if (setup_header->version < 0x208 || setup_header->payload_length == 0
+     || payload_top > kernel_file->size) {
+        return false;
+    }
+
+    for (size_t i = 0; i + 8 <= kernel_file->size; i++) {
+        if (i + 8 > payload && i < payload_top) {
+            i = payload_top - 1;
+        } else if (memcmp(&image[i], &guid, 8) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Installs the table with no unit marked, and has the firmware leave memory
+// unaccepted, or returns NULL.
+static struct linux_efi_unaccepted_memory *install_unaccepted_memory_table(
+    uint64_t base,
+    uint64_t top
+) {
+    base = ALIGN_DOWN(base, MISC_UNACCEPTED_UNIT);
+    uint64_t bitmap_size = (top - base) / (MISC_UNACCEPTED_UNIT * 8) + 1;
+    size_t table_size = sizeof(struct linux_efi_unaccepted_memory) + bitmap_size;
+    struct linux_efi_unaccepted_memory *table;
+    efi_status status = gBS->allocate_pool(EFI_ACPI_RECLAIM_MEMORY, table_size, (void **)&table);
+    if (status != EFI_SUCCESS) {
+        return NULL;
+    }
+
+    memset(table, 0, table_size);
+    table->version = 1;
+    table->unit_size = MISC_UNACCEPTED_UNIT;
+    table->phys_base = base;
+    table->size = bitmap_size;
+    struct efi_guid table_guid = LINUX_EFI_UNACCEPTED_MEMORY_GUID;
+    if (gBS->install_configuration_table(&table_guid, table) != EFI_SUCCESS) {
+        gBS->free_pool(table);
+        return NULL;
+    }
+
+    struct efi_guid guid = OVMF_SEV_MEMORY_ACCEPTANCE_PROTOCOL_GUID;
+    struct ovmf_sev_memory_acceptance_protocol *protocol;
+    if (gBS->locate_protocol(&guid, NULL, (void **)&protocol) == EFI_SUCCESS) {
+        protocol->allow_unaccepted_memory(protocol);
+    }
+    return table;
+}
+
+// Unaccepted memory is reserved in the E820 map unless the kernel gets it
+// here: by the table, or accepted where it is less than a unit or there is no
+// table.
+static void hand_over_unaccepted_memory(struct linux_efi_unaccepted_memory *table) {
     for (size_t offset = 0; offset < efi_mmap_size; offset += efi_desc_size) {
         struct efi_memory_descriptor *entry = (void *)efi_mmap + offset;
         if (entry->type != EFI_UNACCEPTED_MEMORY_TYPE) {
@@ -262,10 +368,17 @@ static void hand_over_unaccepted_memory(void) {
 
         uint64_t base = entry->physical_start;
         uint64_t length = entry->number_of_pages * 4096;
-        if (!cc_accept_memory(base, base + length)) {
+        if (table != NULL && base % MISC_UNACCEPTED_UNIT == 0
+         && length >= MISC_UNACCEPTED_UNIT) {
+            size_t first = (base - table->phys_base) / MISC_UNACCEPTED_UNIT;
+            for (size_t unit = first; unit < first + length / MISC_UNACCEPTED_UNIT; unit++) {
+                table->bitmap[unit / 8] |= 1 << (unit % 8);
+            }
+        } else if (cc_accept_memory(base, base + length)) {
+            entry->type = EFI_CONVENTIONAL_MEMORY;
+        } else {
             continue;
         }
-        entry->type = EFI_CONVENTIONAL_MEMORY;
         memmap_alloc_range_in(
             untouched_memmap, &untouched_memmap_entries, base, length, MEMMAP_USABLE, 0, true,
             false, true
@@ -440,6 +553,13 @@ noreturn void linux_load(char *config, char *cmdline) {
         }
         use_64_bit_proto = true;
     }
+
+    // The file is still open here.
+    uint64_t unaccepted_base, unaccepted_top;
+    bool leaves_unaccepted = find_unaccepted_memory(&unaccepted_base, &unaccepted_top)
+                          && takes_unaccepted_memory(
+                                 kernel_file, setup_header, real_mode_code_size
+                             );
 #endif
     uintptr_t kernel_search_start = 0x100000;
     if (setup_header->version >= 0x20a
@@ -747,10 +867,17 @@ no_fb:;
     ///////////////////////////////////////
 #if defined(UEFI)
     linux_install_efi_tpm_event_log();
+#if defined(__x86_64__)
+    struct linux_efi_unaccepted_memory *unaccepted = NULL;
+    if (leaves_unaccepted) {
+        unaccepted = install_unaccepted_memory_table(unaccepted_base, unaccepted_top);
+    }
+#endif
+
     efi_leave_boot_services();
 
 #if defined(__x86_64__)
-    hand_over_unaccepted_memory();
+    hand_over_unaccepted_memory(unaccepted);
 
     memcpy(&boot_params->efi_info.efi_loader_signature, "EL64", 4);
 #elif defined(__i386__)

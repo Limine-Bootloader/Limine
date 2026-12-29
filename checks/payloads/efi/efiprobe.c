@@ -2224,6 +2224,25 @@ static uint64_t read_msr(uint32_t msr) {
     return (uint64_t)high << 32 | low;
 }
 
+static uint32_t refused_table_guid;
+static efi_install_configuration_table real_install_table;
+
+EFI_API static efi_status refusing_install_table(struct efi_guid *guid, void *table) {
+    if (log_u32((const uint8_t *)guid) == refused_table_guid) {
+        return EFI_OUT_OF_RESOURCES;
+    }
+    return real_install_table(guid, table);
+}
+
+// refusetable:GUID has the firmware take no configuration table whose GUID
+// starts so (hex).
+static void cmd_refusetable(const char *arg) {
+    refused_table_guid = (uint32_t)parse_hex(arg, NULL);
+    real_install_table = bs->install_configuration_table;
+    bs->install_configuration_table = refusing_install_table;
+    update_checksum();
+}
+
 static efi_get_memory_map host_real_get_memory_map;
 
 EFI_API static efi_status host_get_memory_map(
@@ -4322,6 +4341,8 @@ efi_status efi_main(efi_handle image, struct efi_system_table *system_table) {
             cmd_fbmap(tok + 6);
         } else if (sprefix(tok, "la57")) {
             cmd_la57();
+        } else if (sprefix(tok, "refusetable:")) {
+            cmd_refusetable(tok + 12);
         } else if (sprefix(tok, "hostcpuid:")) {
             cmd_hostcpuid(tok + 10);
         } else if (sprefix(tok, "hostports")) {
