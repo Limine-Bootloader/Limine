@@ -329,7 +329,7 @@ static uint32_t brighten_rgb(uint32_t rgb) {
 no_unwind bool booting_from_editor = false;
 static no_unwind bool booting_from_blank = false;
 static no_unwind char saved_orig_entry[EDITOR_MAX_BUFFER_SIZE];
-static no_unwind char saved_title[256];
+no_unwind static char saved_entry_path[MENU_PATH_MAX];
 
 static size_t get_line_offset(size_t *displacement, size_t index, const char *buffer) {
     size_t offset = 0;
@@ -499,7 +499,6 @@ char *config_entry_editor(const char *title, const char *orig_entry) {
 
     if (booting_from_editor) {
         orig_entry = saved_orig_entry;
-        title = saved_title;
     }
 
     size_t cursor_offset  = 0;
@@ -854,15 +853,6 @@ tab_part:
         case GETCHAR_F10:
             memcpy(saved_orig_entry, buffer, buffer_len);
             saved_orig_entry[buffer_len] = 0;
-            size_t title_len = strlen(title);
-            if (title_len >= sizeof(saved_title)) {
-                title_len = sizeof(saved_title) - 4;
-                memcpy(saved_title, title, title_len);
-                memcpy(saved_title + title_len, "...", 4);
-            } else {
-                memcpy(saved_title, title, title_len);
-                saved_title[title_len] = 0;
-            }
             pmm_free(cell_map, cell_map_size);
             mouse_erase_pointer();
             editor_no_term_reset ? editor_no_term_reset = false : reset_term();
@@ -992,7 +982,6 @@ static size_t count_visible_entries(struct menu_entry *entry, struct menu_entry 
     return count;
 }
 
-#if defined(UEFI)
 // Count same-named non-skipped siblings preceding this entry (for #N suffix).
 static size_t get_sibling_dup_index(struct menu_entry *entry) {
     if (entry->dup_index_computed) {
@@ -1054,6 +1043,7 @@ truncated:
     return buf_size;
 }
 
+#if defined(UEFI)
 // systemd takes a boot loader entry identifier only as a filename within
 // [a-zA-Z0-9+_.@-], so the canonical entry path is mapped onto that set:
 // '/' becomes '.', any other byte outside it '-'. Where two entries map to
@@ -1911,6 +1901,20 @@ noreturn void _menu(bool first_run) {
     }
 #endif
 
+    // The menu was rebuilt. Reopen the edited entry, expanding its parents, or
+    // keep the edits in the blank editor if the entry is gone.
+    if (booting_from_editor && !booting_from_blank) {
+        struct menu_entry *found = NULL;
+        size_t index;
+        find_entry_by_path(saved_entry_path, menu_tree, 0, &found, &index, true);
+        if (found != NULL && found->sub == NULL) {
+            selected_entry = index;
+            has_entry = true;
+        } else {
+            booting_from_blank = true;
+        }
+    }
+
 #if defined(UEFI)
     if (!has_entry) {
         char *remember_last = config_get_value(NULL, 0, "REMEMBER_LAST_ENTRY");
@@ -2423,8 +2427,13 @@ timeout_aborted:
                     char *new_body = config_entry_editor(selected_menu_entry->name, selected_menu_entry->body);
                     // Drop half-delivered mouse input left over from the editor.
                     mouse_flush();
-                    if (new_body == NULL)
+                    if (new_body == NULL) {
                         goto refresh;
+                    }
+                    size_t len = get_entry_path(
+                        selected_menu_entry, saved_entry_path, sizeof(saved_entry_path)
+                    );
+                    booting_from_blank = len >= sizeof(saved_entry_path);
                     selected_menu_entry->body = new_body;
                     selected_menu_entry->skipped_computed = false;
                     selected_menu_entry->dup_index_computed = false;

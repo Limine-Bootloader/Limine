@@ -359,6 +359,46 @@ def menu_long_names(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_editor_return(t):
+    """A failed boot from the editor brings back the edited entry, even
+    inside a directory that was collapsed when the menu opened."""
+    config = ('timeout: no\n/Folder\n' + menu_entry(2, 'Same', 'other')
+              + '//Same\n    cmdline: original\n    comment: second child\n')
+    m = boot_menu(t, config)
+    wait_menu(t, m)
+    m.press('right', 'end')
+    t.wait_text(m, 'second child')
+    m.press('e')
+    t.wait_text(m, 'cmdline: original')
+    m.press('end')
+    type_in(t, m, ' edited', 'cmdline: original')
+    m.press('f10')
+    msg, _ = wait_panic(t, m)
+    t.expect_eq(msg, 'Boot protocol not specified for this entry', 'refused')
+    m.press('ret')
+    t.wait_text(m, 'cmdline: original edited')
+    m.press('esc')
+    scr = wait_menu(t, m)
+    t.check('second child' in screen_text(scr), 'the edited entry is still selected')
+    m.press('e')
+    scr = t.wait_text(m, 'cmdline: original')
+    t.check('original edited' not in screen_text(scr), 'Esc discarded the edit')
+    m.stop()
+
+    # A saved prefix must not select a different entry.
+    prefix = 'N' * 1023
+    m = boot_menu(t, 'timeout: no\n' + menu_entry(1, prefix, 'other') + f'/{prefix}X\n    cmdline: long\n')
+    wait_menu(t, m)
+    m.press('end', 'e')
+    t.wait_text(m, 'cmdline: long')
+    m.press('f10')
+    wait_panic(t, m)
+    m.press('ret')
+    scr = t.wait_text(m, 'cmdline: long')
+    t.check('Blank Entry' in screen_text(scr), 'an unidentifiable entry comes back as a blank one')
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_deep_tree(t):
     """Directories three deep draw their branches: a line down past an
     ancestor with entries after it, a gap past one without [intent]."""
