@@ -1240,9 +1240,15 @@ static void *ext_mem_alloc_impl(uint64_t count, uint32_t type, size_t alignment,
         panic(false, "Memory allocations disallowed");
 
 #if defined(__x86_64__) || defined(__i386__)
-    // Try below 4GiB first to avoid relying on firmware identity-mapping
-    // memory above 4GiB (some buggy UEFI implementations don't).
+    // On IA-32, each access above 4GiB has to switch page tables, so that
+    // comes last. So it does on x86-64 for EFI images, the only reserved
+    // allocations, as the firmware may map nothing there.
     uint64_t limit = 0x100000000;
+#if defined(__x86_64__)
+    if (allow_high_allocs && type != MEMMAP_RESERVED) {
+        limit = UINT64_MAX;
+    }
+#endif
 
 again:
 #else

@@ -1,9 +1,12 @@
 import gzip
 import hashlib
+import re
 
 from harness.api import check
-from harness.report import fnv1a
-from cases._common import boot_kernel, check_report_clean, entry
+from harness.report import fnv1a, unescape
+from harness.media import HostFile
+from cases._common import boot_kernel, check_report_clean, entry, kernel_file, read
+from cases.uefi import UNMAP_HIGH
 
 # Memory above 4GiB as the Limine protocol's modules can use it; with the RAM
 # below 4GiB cut to 128MiB, modules larger than that are loaded above it.
@@ -45,3 +48,55 @@ def modules_above_4g(t):
         t.check(phys >= 1 << 32, f'{prefix} above 4GiB: {phys:#x}')
         t.expect_eq(r.int(prefix + '.size'), len(data), f'{prefix} size')
         t.expect_eq(r[prefix + '.hash'], fnv1a(data), f'{prefix} contents')
+
+
+@check(ports=['uefi-x86-64'], tags=['limine-protocol', 'uefi', 'memory'],
+       each={'commands': ('nothing', 'unmapfree', 'unmaphigh', 'unmaphigh-unmaptables')})
+def modules_above_4g_first(t, commands):
+    """Modules go above 4GiB wherever there is room, though there is some
+    below, also where the firmware maps nothing above 4GiB, no free memory, or
+    none of its page tables."""
+    from cases.chainload import probe_then_limine
+    data = pattern(5 << 20)
+    config = 'timeout: 0\n' + entry('Test', path='boot():/kernel.elf', modules=[('boot():/module', 'x')])
+    commands = commands.replace('nothing', '').replace('unmaphigh', UNMAP_HIGH).replace('-', ' ')
+    m = probe_then_limine(t, commands, config, {'/kernel.elf': HostFile(kernel_file(t, 'full')), '/module': data},
+                          memory='6G')
+    r = t.kernel_report(m)
+    check_report_clean(t, r)
+    phys = int(r['module.00.address'], 16) - int(r['hhdm.offset'], 16)
+    t.check(phys >= 1 << 32, f'the module above 4GiB: {phys:#x}')
+    t.expect_eq(r['module.00.hash'], fnv1a(data), 'its contents')
+
+
+def boot_efi_image(t, commands, padding=0, **machine):
+    """Boot an EFI image, with that many bytes after it, by a Limine behind the
+    EFI probe, and return where LoadImage() was given it."""
+    from cases.chainload import probe, probe_report, probe_then_limine
+    config = 'timeout: 0\n' + entry('Probe', protocol='efi', path='boot():/image.efi', cmdline='name:inner info')
+    image = read(probe(t).path) + bytes(padding)
+    r = probe_report(t, probe_then_limine(t, commands, config, {'/image.efi': image}, **machine))
+    t.expect_eq(r['name'], 'inner', 'the image ran')
+    path = unescape(r['loaded_image_device_path'])
+    return int(re.match(r'MemoryMapped\(\w+,(\w+),', path)[1], 16)
+
+
+@check(ports=['uefi-x86-64', 'uefi-aarch64', 'uefi-riscv64', 'uefi-loongarch64'], tags=['chainload', 'uefi', 'memory'])
+def efi_image_with_room_below_4g(t):
+    """On x86-64, an EFI image goes below 4GiB where it fits, as the firmware,
+    which reads it, may map nothing above. Elsewhere, where there need not be
+    memory below 4GiB, it goes to the top of memory."""
+    base = boot_efi_image(t, '', memory='6G')
+    t.expect_eq(base < 1 << 32, t.port.name == 'uefi-x86-64', f'the image, at {base:#x}, below 4GiB')
+
+
+@check(ports=['uefi-x86-64'], tags=['chainload', 'uefi', 'memory'],
+       each={'commands': ('nothing', 'unmapfree', 'unmaphigh', 'unmaphigh-unmaptables')})
+def efi_image_above_4g(t, commands):
+    """An EFI image too large for the memory below 4GiB goes above it, also
+    where the firmware, which reads it there, maps nothing above 4GiB, no free
+    memory, or none of its page tables."""
+    commands = commands.replace('nothing', '').replace('unmaphigh', UNMAP_HIGH).replace('-', ' ')
+    base = boot_efi_image(t, commands, padding=48 << 20, memory='1536M',
+                          machine_opts=[f'max-ram-below-4g={LOW_RAM >> 20}M'])
+    t.check(base >= 1 << 32, f'the image above 4GiB: {base:#x}')
