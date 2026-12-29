@@ -204,3 +204,19 @@ def gop_mode_information_unwritten(t):
     r = boot_fake_gop_only(t, FAKEGOP_MODE1_UNWRITTEN | FAKEGOP_MODE1_CURRENT)
     outputs_set_to_null(r, 'the current mode')
     t.expect_eq(r.flag('framebuffer.response'), False, 'no framebuffer response')
+
+
+@check(ports=['uefi-x86-64'], tags=['uefi', 'gop', 'gterm', 'multiboot1'])
+def gop_framebuffer_unmapped(t):
+    """A framebuffer that the firmware does not map shows Limine's menu, and
+    what it panics with once boot services are gone, here at a memory map with
+    more entries than Multiboot 1 takes."""
+    from cases.fb_quirks import wait_fake_text
+    from cases.multiboot import mb1_kernel
+    config = 'timeout: no\n' + entry('Test', protocol='multiboot1', path='boot():/kernel', cmdline='x')
+    m = probe_then_limine(t, 'fakegop:2 unmapgop fragment:180', config, {'/kernel': HostFile(mb1_kernel(t, 'video'))},
+                          display=False)
+    wait_fake_text(t, m, 'ARROWS', 800, 600, 3200)
+    m.press('ret')
+    wait_fake_text(t, m, 'Too many memory map entries', 800, 600, 3200)
+    t.require('K unmapgop=0' in m.stream('debugcon').text(), 'the firmware does not map the framebuffer')
