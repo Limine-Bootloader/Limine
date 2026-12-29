@@ -1,14 +1,19 @@
-#if defined(UEFI) && defined(__x86_64__)
+#if defined(UEFI) && (defined(__x86_64__) || defined(__aarch64__))
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <efi.h>
+#include <libfdt.h>
 #include <sys/cc.h>
+#include <lib/acpi.h>
+#include <lib/libc.h>
 #include <lib/misc.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cpu.h>
+
+#if defined(__x86_64__)
 
 #define MSR_GHCB 0xc0010130
 #define MSR_SEV_STATUS 0xc0010131
@@ -123,6 +128,39 @@ int cc_guest(void) {
     }
 
     return guest;
+}
+
+const char *cc_guest_name(void) {
+    switch (cc_guest()) {
+        case CC_GUEST_TDX: {
+            return "TDX";
+        }
+        case CC_GUEST_SEV: {
+            return "SEV";
+        }
+        case CC_GUEST_SEV_ES: {
+            return "SEV-ES";
+        }
+        case CC_GUEST_SEV_SNP: {
+            return "SEV-SNP";
+        }
+        default: {
+            break;
+        }
+    }
+
+    // Type 1 is isolated by Hyper-V alone (mu_msvm v26.0.80, HvGuestCpuid.h).
+    switch (isolation & 0xf) {
+        case 2: {
+            return "SEV-SNP";
+        }
+        case 3: {
+            return "TDX";
+        }
+        default: {
+            return NULL;
+        }
+    }
 }
 
 uint64_t cc_private_bit(void) {
@@ -446,5 +484,77 @@ bool cc_accept_memory(uint64_t base, uint64_t top) {
         }
     }
 }
+
+#elif defined(__aarch64__)
+
+// Arm SMCCC DEN0028 1.6 G, 7.2; PSCI DEN0022F.b, 5.1.1 and 5.1.15; RMM DEN0137
+// 2.0-rel0, B5.4.22
+#define SMCCC_VERSION 0x80000000
+#define PSCI_VERSION 0x84000000
+#define PSCI_FEATURES 0x8400000a
+#define RSI_VERSION 0xc4000190
+
+#define VERSION_1_0 0x10000
+#define VERSION_1_1 0x10001
+
+// An SMC may be undefined where the firmware's tables do not ask for it.
+static bool psci_uses_smc(void) {
+    uint8_t *fadt = acpi_get_table("FACP", 0);
+    if (fadt != NULL) {
+        uint32_t fadt_length;
+        memcpy(&fadt_length, fadt + 4, sizeof(uint32_t));
+        // Bit 0 is PSCI_COMPLIANT, and bit 1 is PSCI_USE_HVC (ACPI 6.6, Tables
+        // 5.9 and 5.12).
+        return fadt_length >= 131 && (fadt[129] & 3) == 1;
+    }
+
+    void *dtb = get_device_tree_blob(NULL, 0, false, false);
+    if (dtb == NULL) {
+        return false;
+    }
+
+    int psci = fdt_node_offset_by_compatible(dtb, -1, "arm,psci-1.0");
+    const char *method = fdt_getprop(dtb, psci, "method", NULL);
+    bool ret = method != NULL && strcmp(method, "smc") == 0;
+
+    pmm_free(dtb, fdt_totalsize(dtb));
+    return ret;
+}
+
+static int32_t smc(uint32_t function, uint32_t argument) {
+    register uint64_t x0 asm ("x0") = function;
+    register uint64_t x1 asm ("x1") = argument;
+    // SMCCC 1.0 leaves x4 to x17 unpredictable (Arm DEN0028 1.6 G, 2.7).
+    asm volatile (
+        "smc #0"
+        : [x0] "+r"(x0), [x1] "+r"(x1)
+        :
+        : "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+          "x16", "x17", "memory"
+    );
+    return (int32_t)x0;
+}
+
+// Realms run at EL1, and their monitor has RSI_VERSION, whose errors are
+// positive (Arm RMM DEN0137 2.0-rel0, B1.1). Before SMCCC 1.1, firmware need
+// not take unknown functions well (DEN0028 1.6 G, Appendix B).
+static bool is_realm(void) {
+    return current_el() == 1 && smc(PSCI_VERSION, 0) >= VERSION_1_0
+        && smc(PSCI_FEATURES, SMCCC_VERSION) >= 0 && smc(SMCCC_VERSION, 0) >= VERSION_1_1
+        && smc(RSI_VERSION, VERSION_1_0) >= 0;
+}
+
+const char *cc_guest_name(void) {
+    static bool sought = false;
+    static const char *name = NULL;
+
+    if (!sought) {
+        name = psci_uses_smc() && is_realm() ? "CCA Realm" : NULL;
+        sought = true;
+    }
+    return name;
+}
+
+#endif
 
 #endif

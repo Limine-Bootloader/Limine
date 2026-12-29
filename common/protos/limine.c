@@ -24,6 +24,7 @@
 #include <lib/term.h>
 #include <flanterm_backends/fb.h>
 #include <sys/pic.h>
+#include <sys/cc.h>
 #include <sys/lapic.h>
 #include <sys/iommu.h>
 #include <sys/idt.h>
@@ -579,6 +580,13 @@ static void *_get_request(uint64_t id[4], size_t size) {
 #define FEAT_END } while (0);
 
 noreturn void limine_load(char *config, char *cmdline) {
+#if defined(UEFI) && (defined(__x86_64__) || defined(__aarch64__))
+    const char *guest = cc_guest_name();
+    if (guest != NULL) {
+        panic(true, "limine: Not supported in confidential computing guests (%s)", guest);
+    }
+#endif
+
 #if defined(UEFI)
     if (cmdline != NULL) {
         tpm_measure(TPM_PCR_BOOT_AUTH, TPM_EV_IPL,

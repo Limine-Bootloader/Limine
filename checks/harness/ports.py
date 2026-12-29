@@ -132,12 +132,14 @@ CC_GUESTS = {
     'paravisor-snp': (_SEV_CPU, 'paravisor-guest,id=cc0,isolation=sev-snp'),
     'paravisor-tdx': ('SapphireRapids', 'paravisor-guest,id=cc0,isolation=tdx'),
     'tdx-52bit': ('SapphireRapids,phys-bits=52', _TDX),
-    'tdx-huge-pages': ('SapphireRapids', f'{_TDX},huge-pages=on')
+    'tdx-huge-pages': ('SapphireRapids', f'{_TDX},huge-pages=on'),
+    'realm': ('max', 'rme-guest,id=cc0')
 }
 # QEMU stands in for their paravisor, and their firmware is that of ordinary
 # machines.
 PARAVISOR_GUESTS = ('paravisor-snp', 'paravisor-tdx')
 CC_MACHINE_OPT = 'confidential-guest-support=cc0'
+REALM_FIRMWARE = 'ovmf-kernel-aarch64.fd'
 
 
 def cc_qemu(port):
@@ -149,7 +151,10 @@ def cc_qemu(port):
 
 def cc_firmware(env, port, workdir, vars_file=None, code_file=None):
     """The options that give these guests their firmware: flash under a
-    paravisor, and else a ROM image, made in workdir."""
+    paravisor, an image that QEMU loads as a kernel for a Realm, and else a ROM
+    image, made in workdir."""
+    if port.arch == 'aarch64':
+        return ['-kernel', env.ovmf(REALM_FIRMWARE)]
     path = os.path.join(workdir, 'firmware.fd')
     with open(path, 'wb') as rom:
         for part in (vars_file or env.ovmf(port.vars), code_file or env.ovmf(port.code)):
