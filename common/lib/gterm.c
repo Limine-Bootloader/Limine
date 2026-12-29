@@ -544,7 +544,11 @@ struct gterm_config {
 int gterm_get_rotation(char *config, struct fb_info *fb) {
     char *rotation_str = config_get_value(config, 0, "INTERFACE_ROTATION");
     if (rotation_str != NULL) {
-        int rotation_val = strtoui(rotation_str, NULL, 10);
+        const char *end;
+        uint64_t rotation_val = strtoui(rotation_str, &end, 10);
+        if (*end != '\0') {
+            return FLANTERM_FB_ROTATE_0;
+        }
         switch (rotation_val) {
             case 90: return FLANTERM_FB_ROTATE_90;
             case 180: return FLANTERM_FB_ROTATE_180;
