@@ -295,8 +295,29 @@ def versioned_bzimage(t, version, variant='default'):
     return with_bytes(data, 0x200 + struct.unpack_from('<H', data, 0x20e)[0], version.encode() + b'\0')
 
 
+# What a kernel that takes the table of unaccepted memory has of its GUID in
+# the uncompressed part of its image
+UNACCEPTED_GUID = bytes.fromhex('3cded1d55c10f944')
+
+
 def with_bytes(data, offset, new):
     return data[:offset] + new + data[offset + len(new):]
+
+
+def guid_bzimage(t, place, data):
+    """A bzImage with that GUID there or in its compressed part, or whose
+    header does not say which part is compressed, or says that it reaches past
+    the file's end."""
+    offset, length = struct.unpack_from('<2I', data, 0x248)
+    payload = 512 * (data[0x1f1] + 1) + offset
+    where = {'in-payload': payload + 21, 'behind-payload': payload + length}.get(place, 0x3a5)
+    t.require(data[where:where + 8] == bytes(8), f'nothing is in the way at {where:#x}')
+    data = with_bytes(data, where, UNACCEPTED_GUID)
+    if place == 'without-payload':
+        return with_bytes(data, 0x24c, struct.pack('<I', 0))
+    if place == 'payload-outside':
+        return with_bytes(data, 0x24c, struct.pack('<I', len(data) - payload + 1))
+    return data
 
 
 def boot_bzimage(t, variant='default', cmdline='console=ttyS0 root=/dev/sda1', modules=(), extra='',
@@ -455,6 +476,26 @@ def linux_x86_64bit_entry(t):
         t.expect_eq(hexint(r, f'idmap.{what}'), 0xffffffffffffffff, f'[spec] {what} identity mapped')
     check_zero_page(t, r, 'x', [('/initrd.img', b'hi there')])
     check_page_tables(t, r)
+
+
+@check(ports=['uefi-x86-64'], tags=['linux', 'memory'])
+def linux_x86_unaccepted_memory_reserved(t):
+    """Memory that the firmware leaves unaccepted (UEFI 2.11 section 7.2), on a
+    machine that has no way to accept it, is reserved in the E820 map, and no
+    table tells the kernel of it. The kernel is above 4GiB to be entered in
+    64-bit mode, as it does not look for tables in 32-bit mode."""
+    from cases.chainload import probe_then_limine
+    base = 5 << 30
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    kernel = guid_bzimage(t, 'before-payload', read(bzimage(t, 'above4g').path))
+    m = probe_then_limine(t, f'memattr:f:f:{base:x}', config, {'/bzImage': kernel}, memory='6G')
+    r = x86_report(t, m)
+    t.require(f'K memattr={base:x} 40000' in m.stream('debugcon').text(), 'the EFI probe holds the pages')
+    entries = [[int(v, 16) for v in e.split()] for e in r.multi['e820']]
+    t.expect_eq([kind for start, size, kind in entries if start <= base < start + size], [2],
+                'the type of the memory in the E820 map')
+    t.require('efi.table' in r.multi, 'the kernel tells of the tables')
+    t.expect_eq(r.multi.get('unaccepted.table', []), [], 'the table of unaccepted memory')
 
 
 @check(ports=['uefi-x86-64'], tags=['linux'])

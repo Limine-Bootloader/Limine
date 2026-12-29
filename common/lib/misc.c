@@ -580,7 +580,7 @@ bool efi_leave_boot_services(void) {
         // others held as loader memory.
         for (uint64_t cur = base; cur < top;) {
             uint64_t run_top = top;
-            bool owned = false;
+            uint32_t type = orig_entry->type;
 
             for (size_t j = 0; j < untouched_memmap_entries; j++) {
                 if (untouched_memmap[j].type != MEMMAP_USABLE)
@@ -590,7 +590,7 @@ bool efi_leave_boot_services(void) {
                 uint64_t reg_top = CHECKED_ADD(reg_base, untouched_memmap[j].length, continue);
 
                 if (cur >= reg_base && cur < reg_top) {
-                    owned = true;
+                    type = EFI_CONVENTIONAL_MEMORY;
                     if (reg_top < run_top) {
                         run_top = reg_top;
                     }
@@ -602,14 +602,24 @@ bool efi_leave_boot_services(void) {
                 }
             }
 
+#if defined(__x86_64__)
+            // See MISC_UNACCEPTED_UNIT.
+            if (type == EFI_UNACCEPTED_MEMORY_TYPE) {
+                uint64_t unit_top = cur + MISC_UNACCEPTED_UNIT - cur % MISC_UNACCEPTED_UNIT;
+                if (cur % MISC_UNACCEPTED_UNIT == 0 && unit_top <= run_top) {
+                    run_top = ALIGN_DOWN(run_top, MISC_UNACCEPTED_UNIT);
+                } else {
+                    run_top = MIN(run_top, unit_top);
+                }
+            }
+#endif
+
             struct efi_memory_descriptor *new_entry = (void *)efi_copy
                                                     + efi_copy_i * efi_desc_size;
             memcpy(new_entry, orig_entry, efi_desc_size);
             new_entry->physical_start = cur;
             new_entry->number_of_pages = (run_top - cur) / 4096;
-            if (owned) {
-                new_entry->type = EFI_CONVENTIONAL_MEMORY;
-            }
+            new_entry->type = type;
             if (cur != base) {
                 new_entry->virtual_start = 0;
             }

@@ -374,6 +374,55 @@ static void report_high_pages(uint64_t bp) {
     fact("e820.high_2mib_pages", huge);
 }
 
+// Returns the EFI configuration table whose GUID starts so, or 0.
+static uintptr_t find_efi_table(uint64_t bp, uint32_t guid_start) {
+    uintptr_t systab = rd32(bp + 0x1c4) | (uint64_t)rd32(bp + 0x1d8) << 32;
+
+    for (size_t i = 0; systab != 0 && i < rd64(systab + 104); i++) {
+        uintptr_t entry = rd64(systab + 112) + i * 24;
+        if (rd32(entry) == guid_start) {
+            return rd64(entry + 16);
+        }
+    }
+    return 0;
+}
+
+// Reports the table's version, unit size, base, and size, and the units that
+// are unaccepted, which are accepted if the kernel is to use all memory.
+static void report_unaccepted(uint64_t bp, bool accept) {
+    uintptr_t table = find_efi_table(bp, 0xd5d1de3c);
+    if (table == 0) {
+        return;
+    }
+
+    uint32_t unit_size = rd32(table + 4);
+    uintptr_t base = rd64(table + 8);
+    size_t size = rd64(table + 16);
+    fact("unaccepted.table_at", table);
+    puts_("K unaccepted.table=");
+    hex(rd32(table));
+    putc_(' ');
+    hex(unit_size);
+    putc_(' ');
+    hex(base);
+    putc_(' ');
+    hex(size);
+    putc_('\n');
+
+    size_t wrong = 0;
+    for (size_t i = 0; i < size * 8; i++) {
+        uintptr_t unit = base + i * unit_size;
+        if ((rd8(table + 24 + i / 8) >> i % 8 & 1) == 0) {
+            continue;
+        }
+        fact("unaccepted.unit", unit);
+        for (uintptr_t page = unit; accept && page < unit + unit_size; page += 0x1000) {
+            wrong += !cc_accept_page(page);
+        }
+    }
+    fact("unaccepted.wrong", wrong);
+}
+
 // Reports the EFI memory map, as "K efi.mmap=TYPE BASE PAGES".
 static void dump_efi_memmap(uint64_t bp) {
     uint64_t map = rd32(bp + 0x1d0) | (uint64_t)rd32(bp + 0x1dc) << 32;
@@ -555,8 +604,10 @@ void stub_main(void) {
     dump_efi_tables(bp);
 #if defined(__x86_64__)
     dump_efi_memmap(bp);
+    bool uses_high_pages = starts_with(cmdline, "highpages");
+    report_unaccepted(bp, uses_high_pages);
     report_iommu(cmdline);
-    if (starts_with(cmdline, "highpages")) {
+    if (uses_high_pages) {
         report_high_pages(bp);
     }
 #endif
