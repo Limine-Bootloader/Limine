@@ -168,7 +168,7 @@ def func(t):
     exec(sys.argv[1])
 
 qemu.QMP_TIMEOUT = 5
-result = runner.run_one(Env(sys.argv[2], sys.argv[3]), CheckDef(func, ['bios'], [], 1, 'alone'), 'bios', None, False)
+result = runner.run_one(Env(sys.argv[2], sys.argv[3]), CheckDef(func, {}, ['bios'], [], 1, 'alone'), 'bios', None, False)
 print(result.status, result.detail)
 """
 

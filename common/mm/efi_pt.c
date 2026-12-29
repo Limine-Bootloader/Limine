@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <efi.h>
 #include <mm/efi_pt.h>
 #include <mm/pmm.h>
 #include <sys/cpu.h>
@@ -20,11 +21,19 @@
 #define PTE_PS ((uint64_t)1 << 7)
 #define PTE_PAT_4K ((uint64_t)1 << 7)
 #define PTE_PAT_BIG ((uint64_t)1 << 12)
+// Marks an entry for a table of Limine's; ignored by the processor
+#define PTE_ADDED ((uint64_t)1 << 9)
 #define PTE_NX ((uint64_t)1 << 63)
 #define PT_ADDR_MASK ((uint64_t)0x000FFFFFFFFFF000)
 
 #define IA32_PAT_MSR 0x277
+#define PAT_TYPE_UC 0x00
 #define PAT_TYPE_WC 0x01
+#define PAT_TYPE_WT 0x04
+#define PAT_TYPE_WB 0x06
+#define PAT_ENTRIES ((size_t)8)
+// The entry that PTE_PCD and PTE_PWT select
+#define PAT_INDEX_UC ((size_t)3)
 
 static bool la57_enabled(void) {
     uint64_t cr4;
@@ -102,6 +111,8 @@ struct saved_entries {
 };
 
 static struct saved_entries fb_entries;
+// Filled before there is a menu, as returning to that frees later allocations.
+static struct saved_entries added_entries;
 static uint64_t saved_pat = 0;
 static bool pat_modified = false;
 
@@ -272,6 +283,22 @@ static uint64_t *split_leaf(uint64_t e, int lvl) {
     return t;
 }
 
+// The memory map that a kernel gets may be final once boot services are gone,
+// so nothing is allocated then. By then, only devices may lack tables.
+#define SPARE_TABLES_COUNT 64
+static uint64_t *spare_tables = NULL;
+static size_t spare_tables_used = 0;
+
+static uint64_t *new_table(void) {
+    if (!efi_boot_services_exited) {
+        return ext_mem_alloc(0x1000);
+    }
+    if (spare_tables_used == SPARE_TABLES_COUNT) {
+        panic(false, "efi_pt: No page tables are left to map devices with");
+    }
+    return &spare_tables[spare_tables_used++ * 512];
+}
+
 // pristine: inside firmware tables (saved); tables we allocate are not.
 static void wc_walk(
     uint64_t entry,
@@ -412,6 +439,235 @@ void efi_pt_restore(void) {
 
     pat_modified = false;
     wc_pat_index = -1;
+}
+
+// Returns PAT_ENTRIES where the PAT has no such entry.
+static size_t find_pat_index(uint8_t type) {
+    // efi_pt_restore() takes back what ensure_wc_pat_slot() has changed.
+    uint64_t pat = pat_modified ? saved_pat : rdmsr(IA32_PAT_MSR);
+    size_t index = 0;
+    while (index < PAT_ENTRIES && (uint8_t)(pat >> (index * 8)) != type) {
+        index++;
+    }
+    return index;
+}
+
+// Maps [base, end) at its own address, with these flags, where nothing is
+// mapped. Without PTE_P among them, only adds the page tables for that. With
+// make_rwx, makes all of it writable and executable, too.
+static void add_range(
+    uint64_t base,
+    uint64_t end,
+    uint64_t flags,
+    size_t pat_index,
+    bool make_rwx
+) {
+    while (base < end) {
+        uint64_t table = firmware_cr3 & PT_ADDR_MASK;
+        uint64_t size;
+
+        for (size_t lvl = la57_enabled() ? 5 : 4; ; lvl--) {
+            size = (uint64_t)1 << ((lvl - 1) * 9 + 12);
+            size_t i = base / size % 512;
+            uint64_t *e = &table_at(table, lvl)[i];
+
+            if ((*e & PTE_P) == 0) {
+                // As in map_pages(), no large page spans the first MiB.
+                bool can_be_leaf = lvl == 1 || (lvl <= (gib_supported ? 3 : 2) && base != 0);
+                bool is_new_leaf = can_be_leaf && base % size == 0 && end - base >= size;
+                if (is_new_leaf && (flags & PTE_P) == 0) {
+                    break;
+                }
+
+                // What is in a table of Limine's goes with it.
+                if (!efi_boot_services_exited && (table & PTE_ADDED) == 0) {
+                    save_entry(&added_entries, table, lvl, i, *e);
+                }
+                if (is_new_leaf) {
+                    uint64_t leaf = base | flags | (lvl > 1 ? PTE_PS : 0);
+                    *e = pte_set_pat(leaf, pat_index, lvl == 1);
+                } else {
+                    uint64_t *next = new_table();
+                    *e = (uintptr_t)next | PTE_P | PTE_RW | PTE_ADDED;
+                }
+            }
+
+            bool is_leaf = lvl == 1 || (lvl <= 3 && (*e & PTE_PS) != 0);
+            if (make_rwx) {
+                *e = (*e | PTE_RW) & ~PTE_NX;
+            }
+            if (is_leaf) {
+                break;
+            }
+            table = *e;
+        }
+
+        base = ALIGN_DOWN(base, size) + size;
+    }
+}
+
+// Returns the entry of the PAT for memory with these attributes, or
+// PAT_ENTRIES. What cannot be write-back is the first of write-through,
+// write-combining, and uncacheable that it can be. No cacheability attribute
+// at all says nothing.
+static size_t memory_pat_index(uint64_t attribute) {
+    uint64_t cacheability = EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB
+                          | EFI_MEMORY_UCE;
+    if ((attribute & cacheability) == 0 || (attribute & EFI_MEMORY_WB) != 0) {
+        return find_pat_index(PAT_TYPE_WB);
+    }
+
+    size_t pat_index = PAT_ENTRIES;
+    if ((attribute & EFI_MEMORY_WT) != 0) {
+        pat_index = find_pat_index(PAT_TYPE_WT);
+    }
+    if (pat_index == PAT_ENTRIES && (attribute & EFI_MEMORY_WC) != 0) {
+        pat_index = find_pat_index(PAT_TYPE_WC);
+    }
+    if (pat_index == PAT_ENTRIES && (attribute & EFI_MEMORY_UC) != 0) {
+        pat_index = find_pat_index(PAT_TYPE_UC);
+    }
+    return pat_index;
+}
+
+static bool is_mapped_type(uint32_t type) {
+    switch (type) {
+        // This is Limine, and what it has loaded.
+        case EFI_LOADER_CODE:
+        case EFI_LOADER_DATA:
+        // Limine allocates this, and kernels use it before they have page
+        // tables.
+        case EFI_CONVENTIONAL_MEMORY:
+        // Limine's stack, the GDT, and configuration tables are here.
+        case EFI_BOOT_SERVICES_CODE:
+        case EFI_BOOT_SERVICES_DATA:
+        // The system table and the SMBIOS tables are here.
+        case EFI_RUNTIME_SERVICES_CODE:
+        case EFI_RUNTIME_SERVICES_DATA:
+        // The ACPI tables are here.
+        case EFI_ACPI_RECLAIM_MEMORY:
+        case EFI_ACPI_MEMORY_NVS: {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+// Returns the entry of the PAT for memory at an address, or PAT_ENTRIES where
+// nothing is to be mapped, sets *held to whether the firmware still has it,
+// and lowers *top to where either changes.
+static size_t find_memory(uint64_t address, uint64_t *top, bool *held) {
+    uint64_t end = *top;
+    uint64_t base = address;
+    size_t found = PAT_ENTRIES;
+
+    while (base < end) {
+        uint64_t next = end;
+        const struct efi_memory_descriptor *entry = pmm_find_uefi_memory(base, &next);
+        size_t found_here = PAT_ENTRIES;
+        bool held_here = false;
+        if (entry != NULL && is_mapped_type(entry->type)) {
+            found_here = memory_pat_index(entry->attribute);
+            held_here = !efi_boot_services_exited && entry->type != EFI_CONVENTIONAL_MEMORY;
+        }
+        if (base == address) {
+            found = found_here;
+            *held = held_here;
+        } else if (found_here != found || held_here != *held) {
+            break;
+        }
+        *top = next;
+        base = next;
+    }
+    return found;
+}
+
+void efi_pt_map_all(void) {
+    if (spare_tables == NULL) {
+        spare_tables = ext_mem_alloc(SPARE_TABLES_COUNT * 0x1000);
+        gib_supported = gib_pages_supported();
+    }
+
+    // This is where the lower half ends.
+    uint64_t limit = (uint64_t)1 << (la57_enabled() ? 56 : 47);
+    uint64_t base = 0;
+
+    open_window();
+    while (base < limit) {
+        uint64_t top = limit;
+        bool held = false;
+        size_t pat_index = find_memory(base, &top, &held);
+        if (pat_index != PAT_ENTRIES) {
+            // What the firmware holds and does not map, such as a guard page,
+            // stays so while there are boot services.
+            uint64_t flags = held ? 0 : PTE_P | PTE_RW;
+            add_range(base, top, flags, pat_index, efi_boot_services_exited);
+        }
+        base = top;
+    }
+    // Unlike other devices, this one is used by all processors, so it is
+    // mapped before others start.
+    if (efi_boot_services_exited) {
+        uint64_t lapic = rdmsr(0x1b) & PT_ADDR_MASK;
+        add_range(lapic, lapic + 0x1000, PTE_P | PTE_RW, PAT_INDEX_UC, false);
+    }
+    close_window();
+}
+
+void efi_pt_map_device(uint64_t base, uint64_t size) {
+    open_window();
+    add_range(ALIGN_DOWN(base, 0x1000), base + size, PTE_P | PTE_RW, PAT_INDEX_UC, false);
+    close_window();
+}
+
+// Returns whether the entry stays, as it maps memory that the firmware has
+// taken since. Its table is then left to the firmware.
+static bool remove_added(uint64_t *e, size_t lvl) {
+    if ((*e & PTE_P) == 0) {
+        return false;
+    }
+
+    if (lvl == 1 || (lvl <= 3 && (*e & PTE_PS) != 0)) {
+        uint64_t size = (uint64_t)1 << ((lvl - 1) * 9 + 12);
+        uintptr_t base = ALIGN_DOWN(*e & PT_ADDR_MASK, size);
+        if (!pmm_is_free(base, base + size)) {
+            return true;
+        }
+        *e &= ~PTE_P;
+        return false;
+    }
+
+    bool in_use = false;
+    for (size_t i = 0; i < 512; i++) {
+        in_use = remove_added(&table_at(*e, lvl - 1)[i], lvl - 1) || in_use;
+    }
+    if (in_use && (*e & PTE_ADDED) != 0) {
+        uint64_t table = *e & PT_ADDR_MASK;
+        memmap_alloc_range_in(
+            untouched_memmap, &untouched_memmap_entries, table, 0x1000, MEMMAP_EFI_RECLAIMABLE,
+            MEMMAP_USABLE, true, false, false
+        );
+        // A chainloaded Limine would take the table for its own.
+        *e &= ~PTE_ADDED;
+    } else if ((*e & PTE_ADDED) != 0) {
+        // The table is about to be freed.
+        *e = 0;
+    }
+    return in_use;
+}
+
+void efi_pt_unmap_all(void) {
+    open_window();
+    while (added_entries.count > 0) {
+        const struct saved_entry *saved = &added_entries.entries[--added_entries.count];
+        uint64_t *e = &table_at(saved->table, saved->lvl)[saved->index];
+        if (!remove_added(e, saved->lvl)) {
+            *e = saved->value;
+        }
+    }
+    close_window();
 }
 
 #endif

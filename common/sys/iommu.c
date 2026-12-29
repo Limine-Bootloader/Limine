@@ -8,6 +8,7 @@
 #include <lib/acpi.h>
 #include <lib/libc.h>
 #include <lib/print.h>
+#include <mm/efi_pt.h>
 
 #define IOMMU_TIMEOUT_US 1000000
 
@@ -160,6 +161,9 @@ void vtd_disable_all(void) {
         if (type == 0 && length >= 16) {
             uint64_t reg_base;
             memcpy(&reg_base, ptr + 8, sizeof(reg_base));
+#if defined(UEFI) && defined(__x86_64__)
+            efi_pt_map_device(reg_base, 0x1000);
+#endif
             vtd_disable_unit((uintptr_t)reg_base);
         }
 
@@ -246,6 +250,9 @@ void amdvi_disable_all(void) {
         if ((type == 0x10 || type == 0x11 || type == 0x40) && length >= 16) {
             uint64_t mmio_base;
             memcpy(&mmio_base, ptr + 8, sizeof(mmio_base));
+#if defined(UEFI) && defined(__x86_64__)
+            efi_pt_map_device(mmio_base, 0x3000);
+#endif
             amdvi_disable_unit((uintptr_t)mmio_base);
         }
 

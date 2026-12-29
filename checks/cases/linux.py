@@ -382,6 +382,16 @@ def check_zero_page(t, r, cmdline, modules):
     t.expect_eq(hexint(r, 'si.flags'), 1, '[intent] VIDEO_FLAGS_NOCURSOR')
 
 
+def check_page_tables(t, r, levels=4):
+    """A kernel finds all memory mapped at its own address, as writable,
+    executable, and write-back, at its 64-bit entry point, by as many levels as
+    before, whatever the firmware's page tables map."""
+    t.expect_eq(hexint(r, 'tables.levels'), levels, 'levels of page tables')
+    t.expect_eq((r.multi.get('tables.wrong', []), r['tables.ok']), ([], '0x1'),
+                'the first page that is not mapped as it has to be')
+    t.expect_eq(r.multi.get('low_code.ran_at', []), [r['low_code.page']], 'code run from memory below 1MiB')
+
+
 def check_relocated(t, r):
     """[spec] A relocatable kernel goes somewhere kernel_alignment allows;
     where pref_address is free, there. [intent] Never below pref_address."""
@@ -431,6 +441,7 @@ def linux_x86_64bit_entry(t):
     for what in ('kernel', 'zero_page', 'cmdline'):
         t.expect_eq(hexint(r, f'idmap.{what}'), 0xffffffffffffffff, f'[spec] {what} identity mapped')
     check_zero_page(t, r, 'x', [('/initrd.img', b'hi there')])
+    check_page_tables(t, r)
 
 
 @check(ports=['uefi-x86-64'], tags=['linux'])

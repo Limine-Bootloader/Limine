@@ -1,3 +1,4 @@
+import itertools
 import os
 import re
 import time
@@ -35,8 +36,9 @@ class CheckFailure(AssertionError):
 
 
 class CheckDef:
-    def __init__(self, func, ports, tags, timeout, name):
+    def __init__(self, func, args, ports, tags, timeout, name):
         self.func = func
+        self.args = args
         self.ports = ports
         self.tags = tags
         self.timeout = timeout
@@ -48,11 +50,18 @@ class CheckDef:
         return f'{self.module}.{self.name}'
 
 
-def check(ports=None, tags=(), timeout=180, name=None):
+def check(ports=None, tags=(), timeout=180, name=None, each=None):
     """Register a check function, run once per port in ports, and stopped
-    timeout seconds after its start or its latest machine's."""
+    timeout seconds after its start or its latest machine's. each gives the
+    values that further parameters of the function take: every combination of
+    them is a check of its own, named after its values."""
     def wrap(func):
-        REGISTRY.append(CheckDef(func, list(ports or PORTS), list(tags), timeout, name or func.__name__))
+        params = each or {}
+        for values in itertools.product(*params.values()):
+            args = dict(zip(params, values))
+            words = [value if isinstance(value, str) else f'{param}{value}' for param, value in args.items()]
+            run_name = '.'.join([name or func.__name__, *words])
+            REGISTRY.append(CheckDef(func, args, list(ports or PORTS), list(tags), timeout, run_name))
         return func
     return wrap
 

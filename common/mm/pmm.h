@@ -79,6 +79,17 @@ void *pmm_realloc(void *old_ptr, uint64_t old_size, uint64_t new_size);
 void pmm_release_uefi_mem(void);
 void pmm_claim_all_usable(void);
 void pmm_leave_firmware_allocations(void);
+
+#if defined(__x86_64__)
+struct efi_memory_descriptor;
+
+// Returns the entry of the last memory map read that has the address, or NULL,
+// and lowers *top to where that changes.
+const struct efi_memory_descriptor *pmm_find_uefi_memory(uint64_t address, uint64_t *top);
+// Returns whether, by that map, a range is free, or given back by
+// pmm_release_uefi_mem().
+bool pmm_is_free(uint64_t base, uint64_t top);
+#endif
 #endif
 
 bool check_usable_memory(uint64_t base, uint64_t top);

@@ -5,6 +5,18 @@
 
 #if defined(__x86_64__) && defined(UEFI)
 
+// Adds an identity map of free memory to the firmware's page tables. To be
+// called again once boot services are gone, when it maps all memory that
+// Limine or a kernel may use, as writable and executable, and the local APIC.
+void efi_pt_map_all(void);
+
+// Undoes that before memory is given back to the firmware.
+void efi_pt_unmap_all(void);
+
+// Maps a device's registers, uncached, where nothing is mapped. Only for use
+// once boot services are gone.
+void efi_pt_map_device(uint64_t base, uint64_t size);
+
 void efi_pt_set_fb_wc(uint64_t base, uint64_t size);
 void efi_pt_restore(void);
 
