@@ -7,8 +7,8 @@ import traceback
 from harness import media
 from harness.env import Skip
 from harness.media import Disk, Part, Fat, Iso, HostFile, Tree, ESP_TYPE
-from harness.ports import (PARAVISOR_GUESTS, PORTS, MachineSpec, Drive, build_machine, cc_firmware, cc_qemu,
-                           cc_refusal, qemu_version, quoted)
+from harness.ports import (PARAVISOR_GUESTS, PORTS, REALM_FIRMWARE, MachineSpec, Drive, build_machine,
+                           cc_firmware, cc_qemu, cc_refusal, qemu_version, quoted)
 from harness.report import Report
 from harness.tpm import SoftwareTpm
 from harness.bootserver import BootServer
@@ -223,6 +223,8 @@ class Context:
     def need_cc_guest(self, kind):
         """Skips the check where QEMU cannot run this kind of confidential
         computing guest, or fails it where LIMINE_CHECK_CC_QEMU is set."""
+        if kind == 'realm' and not os.path.exists(self.env.ovmf(REALM_FIRMWARE)):
+            self.skip(f'no firmware image for Realms ({REALM_FIRMWARE})')
         firmware = [] if kind in PARAVISOR_GUESTS else cc_firmware(self.env, self.port, self.workdir)
         refusal = cc_refusal(self.port, kind, firmware)
         if refusal is None:

@@ -2,7 +2,7 @@ import re
 
 from harness.api import check
 from harness.report import Report
-from cases._common import entry, read, wait_panic
+from cases._common import boot_entry, entry, read, wait_panic
 from cases.chainload import probe, probe_report, probe_then_limine
 from cases.linux import (boot_bzimage, bzimage, check_flat_segments, check_page_tables, check_zero_page,
                          guid_bzimage, hexint, versioned_bzimage, x86_report)
@@ -32,6 +32,9 @@ X2APIC_ONLY = ('secure-avic', 'restricted-injection', 'tdx', 'tdx-52bit')
 # The EFI probe's command for page tables of that many levels, as the firmware
 # only uses 4, and the CPU that an SEV guest takes for it
 PAGING = {4: ('', None), 5: ('la57', 'EPYC-Genoa')}
+CC_NAMES = {'sev': 'SEV', 'sev-es': 'SEV-ES', 'sev-snp': 'SEV-SNP', 'vtom': 'SEV-SNP',
+            'secure-avic': 'SEV-SNP', 'restricted-injection': 'SEV-SNP', 'tdx': 'TDX', 'realm': 'CCA Realm',
+            'paravisor-snp': 'SEV-SNP', 'paravisor-tdx': 'TDX'}
 GOP = '9042a9de-23dc-4a38-96fb-7aded080516a'
 
 
@@ -554,3 +557,14 @@ def cc_ghcb_elsewhere(t, kind, address='plain'):
     t.require('K hostghcb=1' in m.stream('debugcon').text(), 'Limine wrote to the page that the MSR named')
     e820, _ = memory_maps(x86_report(t, m))
     t.expect_eq([e for e in e820 if base <= e[1] < base + size], [(2, base, size)], 'the memory in the e820 map')
+
+
+@check(ports=['uefi-x86-64'], tags=['cc', 'limine-protocol'],
+       each={'kind': (*CC_KINDS, *PARAVISOR_KINDS), 'smp': (1, 4)})
+@check(ports=['uefi-aarch64'], tags=['cc', 'limine-protocol'], each={'kind': ('realm',), 'smp': (1, 4)})
+def cc_limine_refused(t, kind, smp):
+    """The Limine protocol is refused in every kind of guest, and a key then
+    leads back to the menu."""
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf')
+    m, _ = boot_entry(t, config, cc=kind, smp=smp)
+    check_refusal(t, m, f'limine: Not supported in confidential computing guests ({CC_NAMES[kind]})')

@@ -4,6 +4,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if defined(UEFI) && (defined(__x86_64__) || defined(__aarch64__))
+
+// Returns the name of the kind of guest, or NULL outside of one. To be called
+// once before boot services are left.
+const char *cc_guest_name(void);
+
+#endif
+
 #if defined(UEFI) && defined(__x86_64__)
 
 // Kinds of confidential computing guest
