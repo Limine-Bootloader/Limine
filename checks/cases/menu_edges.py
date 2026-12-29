@@ -232,12 +232,34 @@ def menu_editor_highlighting(t):
 
 
 @check(ports=ALL_PORTS, tags=['menu'])
+def menu_entry_name_measure(t):
+    """[intent] An entry name is centred and shortened by the cells it
+    occupies, in both the menu and the editor's frame."""
+    for name in ('Café', 'é' * 300):
+        title = f'\x1b[32m{name}\x1b[0m'
+        m = boot_menu(t, 'timeout: no\n' + menu_entry(1, title, 'named'))
+        scr = wait_menu(t, m)
+        cols = scr.cols
+        shown = name if len(name) <= cols - 6 else name[:cols - 9] + '...'
+        x = (cols - len(shown)) // 2 if shown == name else 5
+        t.expect_eq([sx for sx, _ in scr.find(shown)], [x], 'name on its menu row')
+        m.press('e')
+        scr = t.wait_text(m, 'cmdline: named')
+        shown = name if len(name) <= cols - 4 else name[:cols - 7] + '...'
+        frame = next((row for row in scr.lines() if row.startswith('┌')), '')
+        t.expect_eq(frame.find('┤' + shown + '├'), (cols - len(shown)) // 2 - 1, 'centred title')
+        t.check(frame.endswith('┐'), f'the frame reaches the last column: {frame!r}')
+        m.stop()
+
+
+@check(ports=ALL_PORTS, tags=['menu'])
 def menu_editor_tall_line(t):
     """A line taller than the editor window: with the cursor at its end the
     window begins partway through it, its first row marked as continuing
     [intent]; without highlighting the rows wrap the same."""
     cmdline = ''.join(f'{i:04}-' for i in range(600))
-    m = boot_menu(t, 'timeout: no\ninterface_resolution: 640x480\neditor_highlighting: no\n' + editor_entry(cmdline))
+    config = 'timeout: no\ninterface_resolution: 640x480\neditor_highlighting: no\n'
+    m = boot_menu(t, config + menu_entry(1, 'T' * 150, cmdline))
     wait_menu(t, m)
     m.press('e')
     t.wait_text(m, 'cmdline: 0000-')
@@ -246,6 +268,7 @@ def menu_editor_tall_line(t):
     top = next((i for i, row in enumerate(rows) if '┐' in row), None)
     first = rows[top + 1] if top is not None else ''
     t.check(first[:1] == '←', f'the window begins inside the line: {first!r}')
+    t.check(top is not None and '↑↑↑' in rows[top] and 'TTT...├' in rows[top], 'arrows and title both shown')
     m.type_text('X')
     m.press('f10')
     t.expect_eq(booted_cmdline(t, m), cmdline + 'X', 'the whole line booted, edited at its end')

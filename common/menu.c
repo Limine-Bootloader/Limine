@@ -553,35 +553,24 @@ refresh:
         print("\n\n");
     }
 
+    // Leave room on both sides for the arrows so the title stays centred.
+    size_t max_title = terms[0]->cols - 4 - (window_row > 0 ? 8 : 0);
+    size_t keep;
+    size_t width = display_width(title, max_title - 3, &keep);
+    size_t shown = width > max_title ? max_title : width;
     print(SERIAL_CONSOLE ? "/" : "┌");
     for (size_t i = 0; i < terms[0]->cols - 2; i++) {
-        switch (i) {
-            case 1: case 2: case 3:
-                if (window_row > 0) {
-                    print(SERIAL_CONSOLE ? "^" : "↑");
-                    break;
-                }
-                // FALLTHRU
-            default: {
-                size_t title_length = strlen(title);
-                size_t max_title = terms[0]->cols - 4;
-                size_t display_length = title_length;
-                bool truncated = false;
-                if (display_length > max_title && max_title > 3) {
-                    display_length = max_title;
-                    truncated = true;
-                }
-                if (i == (terms[0]->cols - display_length - 4) / 2) {
-                    if (truncated) {
-                        print(SERIAL_CONSOLE ? "|%S...|" : "┤%S...├", title, (size_t)(display_length - 3));
-                    } else {
-                        print(SERIAL_CONSOLE ? "|%s|" : "┤%s├", title);
-                    }
-                    i += (display_length + 2) - 1;
-                } else {
-                    print(SERIAL_CONSOLE ? "-" : "─");
-                }
+        if (window_row > 0 && i >= 1 && i <= 3) {
+            print(SERIAL_CONSOLE ? "^" : "\u2191");
+        } else if (i == (terms[0]->cols - shown - 4) / 2) {
+            if (width > max_title) {
+                print(SERIAL_CONSOLE ? "|%S...\e[0m|" : "\u2524%S...\e[0m\u251c", title, keep);
+            } else {
+                print(SERIAL_CONSOLE ? "|%s\e[0m|" : "\u2524%s\e[0m\u251c", title);
             }
+            i += shown + 1;
+        } else {
+            print(SERIAL_CONSOLE ? "-" : "\u2500");
         }
     }
     size_t tmpx, tmpy;
@@ -1388,15 +1377,19 @@ static size_t print_tree(size_t offset, size_t window, const char *shift, size_t
             if (!no_print) print("\e[7m");
         }
         {
-            size_t name_len = strlen(current_entry->name);
+            size_t max_name = 0;
             if (!no_print) {
-                size_t prefix_len = shift ? strlen(shift) : 0;
-                size_t used = prefix_len + cur_len + 1 + 1; // shift + decorations + space before + space after
-                size_t max_name = (terms[0]->cols > used) ? terms[0]->cols - used : 0;
+                size_t used = strlen(shift) + cur_len + 2;
+                max_name = terms[0]->cols > used ? terms[0]->cols - used : 0;
+            }
+            size_t keep;
+            size_t limit = max_name > 3 ? max_name - 3 : 0;
+            size_t name_len = display_width(current_entry->name, limit, &keep);
+            if (!no_print) {
                 if (name_len > max_name && max_name > 3) {
-                    print(" %S...\e[27m\n", current_entry->name, (size_t)(max_name - 3));
+                    print(" %S...\e[0m\n", current_entry->name, keep);
                 } else {
-                    print(" %s \e[27m\n", current_entry->name);
+                    print(" %s \e[0m\n", current_entry->name);
                 }
             }
             (*max_height)++;
