@@ -76,12 +76,16 @@ def gterm_font_scale(t):
 @check(ports=ALL_PORTS, tags=['gterm'])
 def gterm_font_file(t):
     """term_font loads a font, of term_font_size if given; a width other
-    than 8, a size without term_font, a missing file, or one too short for
-    the size leaves the built-in font."""
+    than 8, a malformed size, a size without term_font, a missing file, or
+    one too short for the size leaves the built-in font."""
     files = {'/boot/f8.bin': font8(), '/boot/shifted.bin': font_shifted()}
     for options, font in (('term_font: boot():/boot/shifted.bin\n', Font(data=font_shifted())),
                           ('term_font: boot():/boot/f8.bin\nterm_font_size: 8x8\n', Font(data=font8(), height=8)),
                           ('term_font: boot():/boot/f8.bin\nterm_font_size: 9x8\n', Font()),
+                          ('term_font: boot():/boot/shifted.bin\nterm_font_size: 4294967304x16\n', Font()),
+                          ('term_font: boot():/boot/shifted.bin\nterm_font_size: 8x16x32\n', Font()),
+                          ('term_font: boot():/boot/shifted.bin\nterm_font_size: 8x16px\n', Font()),
+                          ('term_font: boot():/boot/shifted.bin\nterm_font_size: 8+16\n', Font()),
                           ('term_font_size: 8x8\n', Font()),
                           ('term_font: boot():/boot/missing.bin\n', Font()),
                           ('term_font: boot():/boot/f8.bin\n', Font())):
@@ -208,6 +212,16 @@ def gterm_resolution(t):
     t.wait_text(m, 'ARROWS')
     img = m.screendump()
     t.check((img.width, img.height) != (1234, 777), f'[spec] another resolution: {img.width}x{img.height}')
+    m.stop()
+
+    # A bad suffix does not select the mode named by the prefix.
+    other = '640x480' if img.width == 800 else '800x600'
+    for bad in (other + 'x32x8', other + 'x', other + 'px'):
+        m = boot_menu(t, menu(f'interface_resolution: {bad}\n'))
+        t.wait_text(m, 'ARROWS')
+        actual = m.screendump()
+        t.expect_eq((actual.width, actual.height), (img.width, img.height), f'[intent] automatic mode for {bad}')
+        m.stop()
 
 
 @check(ports=['bios'], tags=['gterm'])

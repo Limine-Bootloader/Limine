@@ -155,28 +155,33 @@ bool is_efi_serial_present(void) {
 
 bool parse_resolution(size_t *width, size_t *height, size_t *bpp, const char *buf) {
     size_t res[3] = {0};
-
+    size_t count = bpp != NULL ? 3 : 2;
     const char *first = buf;
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < count; i++) {
         const char *last;
-        size_t x = strtoui(first, &last, 10);
-        if (first == last)
-            break;
+        uint64_t x = strtoui(first, &last, 10);
+        if (first == last || x > SIZE_MAX) {
+            return false;
+        }
         res[i] = x;
-        if (*last == 0)
+        if (*last == '\0') {
             break;
+        }
+        if (i + 1 == count || (*last != 'x' && *last != 'X')) {
+            return false;
+        }
         first = last + 1;
     }
 
-    if (res[0] == 0 || res[1] == 0)
+    if (res[0] == 0 || res[1] == 0) {
         return false;
+    }
 
-    if (res[2] == 0)
-        res[2] = 32;
-
-    *width = res[0], *height = res[1];
-    if (bpp != NULL)
-        *bpp = res[2];
+    *width = res[0];
+    *height = res[1];
+    if (bpp != NULL) {
+        *bpp = res[2] != 0 ? res[2] : 32;
+    }
 
     return true;
 }
