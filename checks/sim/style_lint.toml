@@ -1,6 +1,7 @@
 [project]
 name = "limine"
 standards = ["gnu11"]
+umbrella_headers = ["efi.h"]
 
 [files]
 include = ["**/*.c", "**/*.h"]

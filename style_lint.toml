@@ -2,7 +2,7 @@
 name = "limine"
 standards = ["gnu11"]
 freestanding = true
-umbrella_headers = ["efi.h", "libfdt.h"]
+umbrella_headers = ["efi.h", "flanterm.h", "flanterm_backends/fb.h", "libfdt.h"]
 entry_points = ["efi_main", "stage3_common"]
 
 [files]

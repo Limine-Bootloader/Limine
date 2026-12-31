@@ -3,9 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <efi/efiapi.h>
-#include <efi/efidef.h>
-#include <efi/efierr.h>
+#include <efi.h>
 #include <lib/tpm_mem.h>
 
 static const struct efi_memory_descriptor reserved = {
