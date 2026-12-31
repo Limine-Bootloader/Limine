@@ -27,6 +27,7 @@ FAKEGOP_EDID_ACTIVE_EMPTY = 0x100
 FAKEGOP_DISPLAY_LAST = 0x200
 FAKEGOP_EDID_BAD_CHECKSUM = 0x400
 FAKEGOP_EDID_BAD_HEADER = 0x800
+FAKEGOP_SHARED_PAGE = 0x1000
 
 
 def boot_fake_gop(t, extra=''):
@@ -79,10 +80,10 @@ def fakegop(flags):
     return f'fakegop:2:{flags:x}'
 
 
-def boot_fake_gop_only(t, flags):
+def boot_fake_gop_only(t, flags, extra=''):
     """The probe's two GOPs alone, the machine having no display of its own."""
     m = probe_then_limine(t, fakegop(flags),
-                          'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x'),
+                          'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf', cmdline='x', extra=extra),
                           {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}, display=False)
     r = t.kernel_report(m)
     check_report_clean(t, r)
@@ -103,6 +104,14 @@ def gop_not_started_or_refusing(t):
     fb = r.get('framebuffer.0', '')
     t.check(r.int('framebuffer.count') == 1 and fb and not fb.startswith('800x600'),
             f'the EDID mode refused, another taken: {fb}')
+
+
+@check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop'])
+def gop_framebuffers_sharing_page(t):
+    """Two framebuffers with a 4KiB page in common, one of them mapped there by
+    a 2MiB page, are both mapped whole."""
+    r = boot_fake_gop_only(t, FAKEGOP_SHARED_PAGE, 'resolution: 1280x800')
+    t.expect_eq([fb.split()[0] for fb in r.indexed('framebuffer')], ['1280x800x32'] * 2, 'the framebuffers')
 
 
 @check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])

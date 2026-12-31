@@ -601,7 +601,9 @@ struct fake_gop {
 // its outputs, and reports what they held. Bit 6: mode 1 is the current mode.
 // Bit 7: the EDID is only the discovered one. Bit 8: there is an active one
 // too, of size 0. Bit 9: the last has a device path, and the EDID in place of
-// the first. Bit 10: the EDID's checksum is wrong. Bit 11: its header is.
+// the first. Bit 10: the EDID's checksum is wrong. Bit 11: its header is. Bit
+// 12: in the largest mode, the framebuffer of the first ends in the last 4KiB
+// of a 2MiB page, and that of the others starts there.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -614,8 +616,10 @@ struct fake_gop {
 #define FAKEGOP_DISPLAY_LAST 512
 #define FAKEGOP_EDID_BAD_CHECKSUM 1024
 #define FAKEGOP_EDID_BAD_HEADER 2048
+#define FAKEGOP_SHARED_PAGE 4096
 static uint64_t fakegop_flags;
 static efi_physical_address fake_fb;
+static efi_physical_address first_fake_fb;
 static uint8_t fake_edid[128];
 
 static void fake_info(struct efi_graphics_output_mode_information *info, uint32_t n) {
@@ -692,6 +696,13 @@ static void cmd_fakegop(char *arg) {
                 EFI_ALLOCATE_ANY_PAGES, EFI_BOOT_SERVICES_DATA, pages + 1, &fake_fb
             );
             fake_fb += 2048;
+        } else if ((fakegop_flags & FAKEGOP_SHARED_PAGE) != 0) {
+            size_t largest = 1344 * 800 * 4;
+            pages = (2 * largest + 0x200000) / 4096 + 2;
+            bs->allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_RESERVED_MEMORY_TYPE, pages, &fake_fb);
+            uint64_t edge = (fake_fb + 4096 + largest + 0x1fffff) & ~(uint64_t)0x1fffff;
+            first_fake_fb = edge - 3072 - largest;
+            fake_fb = edge - 2048;
         } else {
             bs->allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_RESERVED_MEMORY_TYPE, pages, &fake_fb);
         }
@@ -733,7 +744,7 @@ static void cmd_fakegop(char *arg) {
         f->mode.max_mode = FAKE_MODES;
         f->mode.info = &f->info;
         f->mode.size_of_info = sizeof(f->info);
-        f->mode.frame_buffer_base = fake_fb;
+        f->mode.frame_buffer_base = i == 0 && first_fake_fb != 0 ? first_fake_fb : fake_fb;
         fake_set_mode(&f->gop, (fakegop_flags & FAKEGOP_MODE1_CURRENT) != 0 ? 1 : 0);
         f->started = (fakegop_flags & FAKEGOP_NOT_STARTED) == 0;
         if ((fakegop_flags & FAKEGOP_NO_MODES) != 0) {
