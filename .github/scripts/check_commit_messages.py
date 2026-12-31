@@ -42,6 +42,8 @@ SCOPED_TYPE = re.compile(r'[A-Za-z]+\([^)]*\)!?:')
 BANG_TYPE = re.compile(r'[A-Za-z0-9_./-]+!:')
 REVERT = re.compile(r'(Revert|Reapply) ".+"')
 TRAILER = re.compile(r'([A-Za-z][A-Za-z0-9-]*): (\S.*)')
+# What git cherry-pick -x puts among the trailers.
+CHERRY_PICKED = re.compile(r'\(cherry picked from commit [0-9a-f]{40,64}\)')
 GENERATED = re.compile(r'(?i)\bgenerated (with|by)\b.*\b(ai|antigravity|chatgpt|claude|codex'
                        r'|copilot|cursor|gemini|windsurf)\b')
 URL_HOST = re.compile(r'(?i)\bhttps?://([a-z0-9.-]+)')
@@ -71,6 +73,9 @@ AGENT_MODEL = re.compile(r'(?i)(antigravity|chatgpt|claude|codex|copilot|cursor|
                          r'[\w .-]*:\S')
 
 WIDTH = 72
+BODY_LINES = 3
+# A cherry-picked commit may have a note of what differs besides its own body.
+CHERRY_PICKED_BODY_LINES = 6
 
 
 def tracked_names():
@@ -89,8 +94,10 @@ def parse(text):
     rest = '\n'.join(lines[1:]).strip('\n')
     paragraphs = [p.split('\n') for p in re.split(r'\n\n+', rest) if p != '']
     trailers = []
-    if paragraphs and all(TRAILER.fullmatch(line) for line in paragraphs[-1]):
-        trailers = [TRAILER.fullmatch(line).groups() for line in paragraphs.pop()]
+    if paragraphs and all(TRAILER.fullmatch(line) or CHERRY_PICKED.fullmatch(line)
+                          for line in paragraphs[-1]):
+        matches = [TRAILER.fullmatch(line) for line in paragraphs.pop()]
+        trailers = [match.groups() for match in matches if match is not None]
     body = [line for p in paragraphs for line in p]
     return lines, body, trailers
 
@@ -216,8 +223,10 @@ def check_message(text, names):
     check_subject(lines[0], names, errors, warnings)
     if len(lines) > 1 and lines[1] != '':
         errors.append('no blank line follows the subject')
-    if len(body) > 3:
-        errors.append(f'the body is {len(body)} lines long, past the 3 it may be')
+    picked = any(CHERRY_PICKED.fullmatch(line) for line in lines)
+    limit = CHERRY_PICKED_BODY_LINES if picked else BODY_LINES
+    if len(body) > limit:
+        errors.append(f'the body is {len(body)} lines long, past the {limit} it may be')
     if not all(line.isascii() for line in [lines[0]] + body):
         errors.append('the subject or body has a non-ASCII character')
     check_ai(lines, trailers, errors)

@@ -13,6 +13,9 @@ CHECKER = os.path.join(SRCDIR, '.github', 'scripts', 'check_commit_messages.py')
 
 TRAILER = '\n\nSigned-off-by: A Person <person@example.org>\n'
 
+CHERRY_PICKED = (TRAILER + '(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n'
+                 'Signed-off-by: Another Person <another@example.org>\n')
+
 LATIN1 = ('lib/pe: Verify the image\'s hash\n\n'
           'Signed-off-by: Andr\xe9 Person <person@example.org>\n').encode('latin-1')
 
@@ -22,6 +25,13 @@ FOLLOW = [
     'protos/linux: Stop claiming framebuffer quirks can be skipped\n\n'
     'The flag asserts screen_info was not filled from firmware data, so\n'
     'Linux skips its DMI framebuffer fixups. Ours comes from GOP.' + TRAILER,
+    # Backports, one with a body of its own and a note of what differs.
+    'lib/pe: Verify the image\'s hash before loading it' + CHERRY_PICKED,
+    'protos/linux: Stop claiming framebuffer quirks can be skipped\n\n'
+    'The flag asserts screen_info was not filled from firmware data, so\n'
+    'Linux skips its DMI framebuffer fixups. Ours comes from GOP.\n\n'
+    'This branch sets the flag in linux_x86.c, and has no other place that\n'
+    'needs the change.' + CHERRY_PICKED,
     'sys/smp, sys/lapic: Enable AMD 8-bit APIC IDs\n',
     'checks: Cover revoked certificates\n',
     'docs/CONFIG.md: Say that global options must precede the first entry\n',
@@ -76,6 +86,11 @@ BREAK = [
     ('lib/pe: Verify the image\'s hash before loading it\nIt was not.\n', 'no blank line'),
     ('lib/pe: Verify the image\'s hash\n\nOne.\nTwo.\nThree.\nFour.' + TRAILER,
      'the body is 4 lines long'),
+    ('lib/pe: Verify the image\'s hash\n\nOne.\nTwo.\nThree.\nFour.\nFive.\nSix.\nSeven.' + CHERRY_PICKED,
+     'the body is 7 lines long'),
+    ('lib/pe: Verify the image\'s hash' + TRAILER
+     + 'Assisted-by: Claude:claude-opus-5-5\n'
+     '(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)\n', 'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nAssisted-by: Claude:claude-opus-5-5\n',
      'credits an AI assistant'),
     ('lib/pe: Verify the image\'s hash\n\nAssisted-By: Antigravity:gemini-4-argon\n',
