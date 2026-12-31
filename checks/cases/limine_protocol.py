@@ -195,6 +195,20 @@ def elf_entry_point(t):
     t.expect_eq(report['entry'], 'elf', 'entry')
 
 
+@check(ports=ALL_PORTS, tags=['limine-protocol', 'memory'])
+def executable_file_not_requested(t):
+    """The executable's file is in executable and modules memory, like its
+    image, even if the executable does not ask for it [intent]."""
+    m, _ = boot_variant(t, 'noexecfile')
+    report = expect_report(t, m, 'noexecfile')
+    kernel = ElfFile(read(kernel_file(t, 'noexecfile')))
+    loads = [kernel.phdrs[i] for i in kernel.loads()]
+    image = max(p['p_vaddr'] + p['p_memsz'] for p in loads) - min(p['p_vaddr'] for p in loads)
+    regions = [e.split() for e in report.indexed('memmap')]
+    kept = sum(int(size, 16) for _, size, kind in regions if kind == 'executable_and_modules')
+    t.check(kept >= image + len(kernel.data), f'{kept:#x} bytes kept, {image:#x} of them the image')
+
+
 @check(ports=ALL_PORTS, tags=['limine-protocol'])
 def no_mp_request(t):
     """Without an MP request there is no MP response."""
