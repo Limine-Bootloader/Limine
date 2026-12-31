@@ -342,7 +342,7 @@ WC_PAT = 'wrmsr:277:7010600070406'
 
 
 @check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
-       each={'commands': ('nothing', 'unmaphigh', 'unmaphigh-wcpat', 'unmapfree', 'unmapfree:x', 'unmaphigh-unmaptables')})
+       each={'commands': ('nothing', 'unmaphigh', 'unmaphigh-wcpat', 'unmapfree', 'unmapfree-x', 'unmaphigh-unmaptables')})
 @check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
        each={'commands': ('unmaphigh', 'unmaphigh-unmaptables'), 'cpu': ('qemu64',)})
 @check(ports=['uefi-x86-64'], tags=['uefi', 'memory', 'paging'],
@@ -363,7 +363,7 @@ def uefi_page_tables(t, commands, cpu='max', levels=4):
     entries.append((15, UNACCEPTED_PAGE, 1, 0xf))
     maps = ' '.join('mapentry:' + ':'.join(f'{field:x}' for field in fields) for fields in entries)
     probe_commands = commands.replace('nothing', '').replace('wcpat', WC_PAT).replace('unmaphigh', UNMAP_HIGH)
-    probe_commands = probe_commands.replace('-', ' ')
+    probe_commands = probe_commands.replace('unmapfree-x', 'unmapfree:x').replace('-', ' ')
     m = probe_then_limine(t, f'{"la57 " if levels == 5 else ""}{maps} unmap:a0000000:a0400000 {probe_commands} '
                              'pagetables name:outer', config,
                           {'/probe.efi': probe(t)}, memory='6G', cpu=cpu, display=False)
@@ -418,7 +418,7 @@ def uefi_page_tables(t, commands, cpu='max', levels=4):
 
     # This firmware maps what is allocated by itself, in one case just as
     # Limine does.
-    if commands == 'unmapfree:x':
+    if commands == 'unmapfree-x':
         return
     left = [hex(base) for base, (top, value) in leaves.items()
             if base not in {address for _, address in present['before']} and not value >> 63
