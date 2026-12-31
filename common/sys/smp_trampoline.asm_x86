@@ -10,6 +10,31 @@ smp_trampoline_start:
     mov ebx, cs
     shl ebx, 4
 
+    ; Until the answer, this processor may have been given up on, and must use
+    ; nothing but this page, for NMIs too.
+    mov ax, cs
+    mov ss, ax
+    mov sp, 0x1000
+    mov [cs:(waiting_ivt.nmi_segment - smp_trampoline_start)], ax
+    lea eax, [ebx + (waiting_ivt - smp_trampoline_start)]
+    mov [cs:(waiting_idt.base - smp_trampoline_start)], eax
+    o32 lidt [cs:(waiting_idt - smp_trampoline_start)]
+
+    mov byte [cs:(passed_info.reported_in - smp_trampoline_start)], 1
+  .wait:
+    pause
+    mov al, [cs:(passed_info.answer - smp_trampoline_start)]
+    test al, al
+    jz .wait
+    cmp al, 1
+    je .go
+  .stay:
+    hlt
+    jmp .stay
+  .nmi:
+    o16 iret
+  .go:
+
     o32 lidt [cs:(invalid_idt - smp_trampoline_start)]
     o32 lgdt [cs:(passed_info.gdtr - smp_trampoline_start)]
 
@@ -268,8 +293,20 @@ parking64:
 invalid_idt:
     times 2 dq 0
 
+waiting_idt:
+    dw 11
+    .base dd 0
+
+; The first three vectors
+waiting_ivt:
+    times 2 dd 0
+    dw smp_trampoline_start.nmi - smp_trampoline_start
+    .nmi_segment dw 0
+
 align 16
 passed_info:
+    .reported_in db 0
+    .answer db 0
     .booted_flag db 0
     .target_mode db 0
     .pagemap dd 0

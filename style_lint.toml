@@ -2,7 +2,7 @@
 name = "limine"
 standards = ["gnu11"]
 freestanding = true
-umbrella_headers = ["efi.h"]
+umbrella_headers = ["efi.h", "libfdt.h"]
 entry_points = ["efi_main", "stage3_common"]
 
 [files]
@@ -57,6 +57,11 @@ reason = "The .s2 and .s3 tell which stage of the BIOS bootloader takes the file
 files = ["common/**/*.asm_*", "common/lib/macros.*_asm.h"]
 rule = "asmfile.extension"
 reason = "The extension tells the architecture that the file is for, and the makefiles go by it."
+
+[[exception]]
+files = ["common/sys/smp_trampoline.asm_loongarch64", "common/sys/smp_trampoline.asm_riscv64"]
+rule = "asmfile.columns"
+reason = "The files are older than the rule, and new lines take the indentation of those around them."
 
 [[exception]]
 file = "common/lib/config.c"

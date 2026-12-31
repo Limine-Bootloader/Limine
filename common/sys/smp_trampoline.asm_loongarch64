@@ -1,36 +1,61 @@
 .section .text
 
-.set tpl_booted_flag,   0
-.set tpl_info_struct,   8
-.set tpl_pgd_low,       16
-.set tpl_pgd_high,      24
-.set tpl_hhdm_offset,   32
-.set tpl_temp_stack,    40
+// The parameter block starts the page that a copy of this code is in.
+.set tpl_reported_in,   0
+.set tpl_answer,        8
+.set tpl_booted_flag,   16
+.set tpl_info_struct,   24
+.set tpl_pgd_low,       32
+.set tpl_pgd_high,      40
+.set tpl_hhdm_offset,   48
+.set tpl_temp_stack,    56
+.set tpl_spinup,        64
+.set tpl_resume,        72
 
 #define CSR_CRMD 0x00
 
 .global smp_trampoline_start
-.extern loongarch_spinup
-.extern loongarch_smp_passed_info
 
 smp_trampoline_start:
+        // Another core wrote the code that this one is about to fetch.
+        ibar    0
+
         // CRMD.DATM may be uncached, and such loads would miss the BSP's
         // cached writes to the parameter block, so make it coherent cached.
         li.d    $t0, (1 << 7)
         li.d    $t1, (3 << 7)
         csrxchg $t0, $t1, CSR_CRMD
 
+        pcaddi  $t0, 0
+        bstrins.d $t0, $zero, 11, 0
+
+        li.d    $t1, 1
+        st.d    $t1, $t0, tpl_reported_in
+.Lwait_for_answer:
+        ld.d    $t2, $t0, tpl_answer
+        dbar    0
+        beqz    $t2, .Lwait_for_answer
+        beq     $t2, $t1, .Lgo
+.Lstay:
+        idle    0
+        b       .Lstay
+
+.Lgo:
         // Load trampoline state and switch to the kernel page tables.
-        la.local $t0, loongarch_smp_passed_info
-        la.local $a0, 1f
+        ld.d    $a0, $t0, tpl_resume
         ld.d    $a1, $t0, tpl_temp_stack
         ld.d    $a2, $t0, tpl_pgd_low
         ld.d    $a3, $t0, tpl_pgd_high
-        b       loongarch_spinup
+        ld.d    $t1, $t0, tpl_spinup
+        jirl    $zero, $t1, 0
 
-1:
+.globl smp_trampoline_resume
+.type smp_trampoline_resume, %function
+smp_trampoline_resume:
+        // loongarch_spinup leaves this address in $t0.
+        bstrins.d $t0, $zero, 11, 0
+
         // Relocate the MP info pointer to the higher-half direct map.
-        la.local $t0, loongarch_smp_passed_info
         ld.d    $t1, $t0, tpl_info_struct
         ld.d    $t2, $t0, tpl_hhdm_offset
         add.d   $t1, $t1, $t2
@@ -84,3 +109,15 @@ smp_trampoline_start:
         move    $s8, $zero
 
         jirl    $zero, $t0, 0
+.size smp_trampoline_resume, . - smp_trampoline_resume
+
+smp_trampoline_end:
+
+.section .rodata
+
+.balign 8
+.globl smp_trampoline_size
+.type smp_trampoline_size, %object
+smp_trampoline_size:
+.quad smp_trampoline_end - smp_trampoline_start
+.size smp_trampoline_size, . - smp_trampoline_size

@@ -2058,6 +2058,7 @@ FEAT_END
     pagemap_t pagemap = {0};
     pagemap = build_pagemap(base_revision, nx_available, ranges, ranges_count,
                             physical_base, virtual_base, direct_map_offset);
+    pmm_kept_memory_type = base_revision >= 4 ? MEMMAP_RESERVED_MAPPED : MEMMAP_RESERVED;
 
     // MP
 FEAT_START

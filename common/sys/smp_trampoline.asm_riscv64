@@ -11,15 +11,30 @@ smp_trampoline_start:
         //
         // All other registers are undefined.
 
-#define smp_tpl_booted_flag     0
-#define smp_tpl_satp            8
-#define smp_tpl_info_struct     16
-#define smp_tpl_hhdm_offset     24
+#define smp_tpl_reported_in     0
+#define smp_tpl_answer          8
+#define smp_tpl_booted_flag     16
+#define smp_tpl_satp            24
+#define smp_tpl_info_struct     32
+#define smp_tpl_hhdm_offset     40
 
         // The code this hart is about to fetch was written by another one, and
         // `fence.i` orders only the fetches of the hart that executes it.
         fence.i
 
+        li      t1, 1
+        sd      t1, smp_tpl_reported_in(a1)
+.Lwait_for_answer:
+        // This is pause, which not every assembler takes.
+        .long   0x0100000f
+        ld      t0, smp_tpl_answer(a1)
+        beqz    t0, .Lwait_for_answer
+        beq     t0, t1, .Lgo
+.Lstay:
+        wfi
+        j       .Lstay
+
+.Lgo:
         ld      a0, smp_tpl_info_struct(a1)
         ld      t1, smp_tpl_hhdm_offset(a1)
 
@@ -44,7 +59,7 @@ smp_trampoline_start:
         // Tell the BSP we've started.
         li      t0, 1
         fence   rw, w
-        sd      t0, (a1)
+        sd      t0, smp_tpl_booted_flag(a1)
 
         // Zero all the things.
         // Preserve a0
@@ -95,3 +110,14 @@ smp_trampoline_start:
         fence.i
 
         jr      t0
+
+smp_trampoline_end:
+
+.section .rodata
+
+.balign 8
+.globl smp_trampoline_size
+.type smp_trampoline_size, %object
+smp_trampoline_size:
+.quad smp_trampoline_end - smp_trampoline_start
+.size smp_trampoline_size, . - smp_trampoline_size

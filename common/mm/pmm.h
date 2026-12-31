@@ -45,6 +45,10 @@ extern size_t untouched_memmap_entries;
 
 extern bool allocations_disallowed;
 
+// Memory that a kernel must not get, though its page tables map it already,
+// becomes of this type.
+extern uint32_t pmm_kept_memory_type;
+
 #if defined(BIOS)
 void init_memmap(bool booted_from_pxe);
 #elif defined(UEFI)
