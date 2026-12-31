@@ -64,6 +64,13 @@ bool memmap_alloc_range_in(struct memmap_entry *m, size_t *_count,
 bool memmap_alloc_range(uint64_t base, uint64_t length, uint32_t type, uint32_t overlay_type, bool panic, bool simulation, bool new_entry);
 void pmm_randomise_memory(void);
 
+// Keeps a range from allocations and from kernels. What of it is allocated
+// already is reserved once it is freed.
+void pmm_reserve_range(uint64_t base, uint64_t top);
+
+// Gives what is still allocated in such ranges the type pmm_kept_memory_type.
+void pmm_retype_reserved_ranges(void);
+
 void *ext_mem_alloc_size_t(size_t count);
 void *ext_mem_alloc(uint64_t count);
 void *ext_mem_alloc_counted(uint64_t count, uint64_t elem_size);

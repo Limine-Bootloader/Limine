@@ -620,6 +620,19 @@ noreturn void limine_load(char *config, char *cmdline) {
     }
 #endif
 
+    // Nothing goes where the device tree reserves memory. The tree also serves
+    // init_smp(), which could no longer open a file once boot services are
+    // gone. One that cannot be read is no reason to stop a boot that does not
+    // ask for it.
+    void *device_tree = get_device_tree_blob(config, 0, false, false);
+    if (device_tree != NULL) {
+        fdt_reserve_memory(device_tree);
+        // The caller's copy may be in memory that is reserved now.
+        if (cmdline != NULL) {
+            cmdline = strdup(cmdline);
+        }
+    }
+
     char *kernel_path = config_get_value(config, 0, "PATH");
     if (kernel_path == NULL) {
         kernel_path = config_get_value(config, 0, "KERNEL_PATH");
@@ -1996,16 +2009,6 @@ FEAT_START
     tpm_event_log_request->response = reported_addr(tpm_event_log_response);
 FEAT_END
 
-#if defined(__aarch64__) || defined(__loongarch64)
-    // init_smp() runs once boot services are gone, where its device tree
-    // fallback could no longer open a file for itself. ACPI answers first, so a
-    // dtb_path this boot never reads must cost it the tree rather than the boot.
-    void *smp_dtb = NULL;
-    if (have_request(LIMINE_MP_REQUEST_ID)) {
-        smp_dtb = get_device_tree_blob(config, 0, false, false);
-    }
-#endif
-
     efi_leave_boot_services();
 
     // ExitBootServices() measures into PCR 5, and only the final events table
@@ -2026,7 +2029,11 @@ FEAT_START
     struct limine_efi_memmap_response *efi_memmap_response =
         ext_mem_alloc(sizeof(struct limine_efi_memmap_response));
 
-    efi_memmap_response->memmap = reported_addr(efi_mmap);
+    // The firmware may have put its own where the device tree reserves memory.
+    void *reported_efi_mmap = ext_mem_alloc(efi_mmap_size);
+    memcpy(reported_efi_mmap, efi_mmap, efi_mmap_size);
+
+    efi_memmap_response->memmap = reported_addr(reported_efi_mmap);
     efi_memmap_response->memmap_size = efi_mmap_size;
     efi_memmap_response->desc_size = efi_desc_size;
     efi_memmap_response->desc_version = efi_desc_ver;
@@ -2062,10 +2069,25 @@ FEAT_END
         pmm_sanitise_entries(memmap, &memmap_entries, true);
     }
 
+#if defined(UEFI) && defined(__i386__)
+    // limine_spinup_32 still runs on the firmware's stack once these page
+    // tables are in use, within 256 bytes of the stack pointer here.
+    if (device_tree != NULL) {
+        uintptr_t stack_pointer;
+        asm volatile ("movl %%esp, %[value]" : [value] "=r"(stack_pointer) :: "memory");
+        uintptr_t stack_base = ALIGN_DOWN(stack_pointer - 256, 4096);
+        uintptr_t stack_top = ALIGN_DOWN(stack_pointer + 256, 4096) + 4096;
+        memmap_alloc_range(
+            stack_base, stack_top - stack_base, MEMMAP_BOOTLOADER_RECLAIMABLE, 0, true, false, true
+        );
+    }
+#endif
+
     pagemap_t pagemap = {0};
     pagemap = build_pagemap(base_revision, nx_available, ranges, ranges_count,
                             physical_base, virtual_base, direct_map_offset);
     pmm_kept_memory_type = base_revision >= 4 ? MEMMAP_RESERVED_MAPPED : MEMMAP_RESERVED;
+    pmm_retype_reserved_ranges();
 
     // MP
 FEAT_START
@@ -2088,15 +2110,15 @@ FEAT_START
 #elif defined(__aarch64__)
     uint64_t bsp_mpidr;
 
-    mp_info = init_smp(smp_dtb, &cpu_count, &bsp_mpidr,
-                        pagemap, LIMINE_MAIR(fb_attr), LIMINE_TCR(tsz, pa, ds), LIMINE_SCTLR,
-                        direct_map_offset, drop_to_el1);
+    mp_info = init_smp(
+        device_tree, &cpu_count, &bsp_mpidr, pagemap, LIMINE_MAIR(fb_attr),
+        LIMINE_TCR(tsz, pa, ds), LIMINE_SCTLR, direct_map_offset, drop_to_el1
+    );
 #elif defined(__riscv)
     mp_info = init_smp(&cpu_count, pagemap, direct_map_offset);
 #elif defined(__loongarch64)
     uint32_t bsp_phys_id;
-    mp_info = init_smp(smp_dtb, &cpu_count, &bsp_phys_id, pagemap,
-                        direct_map_offset);
+    mp_info = init_smp(device_tree, &cpu_count, &bsp_phys_id, pagemap, direct_map_offset);
 #else
 #error Unknown architecture
 #endif
@@ -2185,12 +2207,6 @@ FEAT_START
 
     mp_request->response = reported_addr(mp_response);
 FEAT_END
-
-#if defined(__aarch64__) || defined(__loongarch64)
-    if (smp_dtb != NULL) {
-        pmm_free(smp_dtb, fdt_totalsize(smp_dtb));
-    }
-#endif
 
 #if defined(__x86_64__) || defined(__i386__)
     // If there was no MP request, the kernel has no way to tell us it supports
