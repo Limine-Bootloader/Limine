@@ -479,6 +479,20 @@ def linux_x86_64bit_entry(t):
 
 
 @check(ports=['uefi-x86-64'], tags=['linux', 'memory'])
+def linux_x86_above_taken_memory(t):
+    """A relocatable kernel whose pref_address is taken goes to the next free
+    memory above it [spec], also where that is above 4GiB."""
+    from cases.chainload import probe_then_limine
+    config = 'timeout: 0\n' + entry('Linux', protocol='linux', path='boot():/bzImage')
+    m = probe_then_limine(t, f'memattr:f:0:{1 << 32:x}', config, {'/bzImage': bzimage(t, 'above4g')}, memory='6G')
+    r = x86_report(t, m)
+    t.require(f'K memattr={1 << 32:x} 40000' in m.stream('debugcon').text(), 'the EFI probe holds the pages')
+    alignment = hexint(r, 'bp.kernel_alignment')
+    t.expect_eq(hexint(r, 'load_address'), (1 << 32) + alignment, 'the address that it was loaded at')
+    t.check('K mode=64' in r.raw, 'entered through the 64-bit entry point')
+
+
+@check(ports=['uefi-x86-64'], tags=['linux', 'memory'])
 def linux_x86_unaccepted_memory_reserved(t):
     """Memory that the firmware leaves unaccepted (UEFI 2.11 section 7.2), on a
     machine that has no way to accept it, is reserved in the E820 map, and no
