@@ -99,6 +99,9 @@ The native measurements follow the GRUB convention from the
   `EFI_DTB_TABLE_GUID` table) before Limine's `/chosen` and memory-node
   fixups.
 
+The Limine boot protocol consumes a device tree whether or not the executable
+asks for it, as Limine keeps off the memory that the tree reserves.
+
 Limine uses event type `EV_IPL` (`0x0000000d`). Each event's payload
 in the TCG log is the NUL-terminated description identifying what was
 measured: `cmdline: <cmdline>` for command lines, `path: <kernel_path>` for

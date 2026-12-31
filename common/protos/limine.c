@@ -1619,6 +1619,15 @@ FEAT_END
 FEAT_START
     struct limine_dtb_request *dtb_request = get_request(dtb_request, LIMINE_DTB_REQUEST_ID);
     if (dtb_request == NULL) {
+#if defined(UEFI)
+        // Limine keeps off what the tree reserves all the same.
+        if (measured_boot) {
+            void *unrequested_dtb = get_device_tree_blob(config, 0, true, false);
+            if (unrequested_dtb != NULL) {
+                pmm_free(unrequested_dtb, fdt_totalsize(unrequested_dtb));
+            }
+        }
+#endif
         break; // next feature
     }
 
