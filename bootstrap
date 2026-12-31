@@ -71,7 +71,7 @@ if ! test -f version; then
     clone_repo_commit \
         https://github.com/Limine-Bootloader/limine-protocol.git \
         limine-protocol \
-        877c2d4c50e170575f8b8e7fbf7b8fa89b1dc157
+        509d88368e72cd76b6e334a293640d51dc34e253
 
     clone_repo_commit \
         https://github.com/PicoEFI/PicoEFI.git \
