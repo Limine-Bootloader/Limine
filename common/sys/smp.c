@@ -665,6 +665,14 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
     bool ext_apic_id = !x2apic && max_apic_id >= 0xf && (rdmsr(0x1b) >> 32) == 0
                     && lapic_enable_ext_apic_id();
 
+    // The APs get to their local APICs by these page tables, which map devices
+    // below 4GiB alone. The kernel is entered without the lower half.
+    uintptr_t lapic_base = (uintptr_t)(rdmsr(0x1b) & 0xfffffffffffff000);
+    if (smp_configure_apic && !x2apic && lapic_base > UINT32_MAX) {
+        uint64_t flags = VMM_FLAG_WRITE | VMM_FLAG_UNCACHEABLE;
+        map_page(pagemap, lapic_base, lapic_base, flags, VMM_PAGE_SIZE_4KIB);
+    }
+
     // Try to start all APs
     mtrr_save();
 #if defined(UEFI) && defined(__x86_64__)
