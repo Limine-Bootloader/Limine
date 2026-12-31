@@ -161,3 +161,20 @@ asked to clean it up. The message of the squashed commit follows the commit
 conventions.
 
 No other way of merging is allowed, "Rebase and merge" included.
+
+## Stable branches
+
+Everything new lands on `trunk`, whether it is meant for a stable branch (e.g.
+`v12.x`) or for `trunk` alone. Once a new stable release is wanted, what is to
+go into it is backported from `trunk` to the stable branch:
+
+- Commits are picked with `git cherry-pick -x -s`. It adds the line that says
+  which commit each was cherry picked from, and the sign-off of whoever picks
+  it.
+- Only proper commits are picked, never merge commits, and in the order that
+  they have on `trunk`.
+- What has to differ on the stable branch, such as where a commit conflicts
+  with it, is changed as part of the picked commit. Its body then always says
+  what differs from the commit on `trunk`, unless that is only the simple,
+  mechanical resolution of a conflict. This note takes at most three lines,
+  besides those of the body that the commit already has.

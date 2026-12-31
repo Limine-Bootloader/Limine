@@ -39,7 +39,8 @@ Breaking any of these gets a contribution rejected.
    ```
 
 3. **No commit message body unless `GIT_STYLE.md`'s test for one is met, and
-   then at most three lines.**
+   then at most three lines.** A backport's note of what differs (see "Stable
+   branches" in `CONTRIBUTING.md`) comes on top of that.
 4. **A commit message credits no AI assistant.** It carries no trailer that
    credits, names, or links to one: no `Assisted-by:`, no `Co-authored-by:`
    naming you or your tool, no `Session:` linking to your session, and none
