@@ -174,6 +174,9 @@ go into it is backported from `trunk` to the stable branch:
   it.
 - Only proper commits are picked, never merge commits, and in the order that
   they have on `trunk`.
+- A commit that a later one on `trunk` reverts is not picked, and neither is
+  its revert, unless the stable branch already has the commit, which then takes
+  the revert too.
 - What has to differ on the stable branch, such as where a commit conflicts
   with it, is changed as part of the picked commit. Its body then always says
   what differs from the commit on `trunk`, unless that is only the simple,
