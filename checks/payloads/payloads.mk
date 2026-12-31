@@ -73,6 +73,7 @@ override LIMINE_VARIANTS := \
     noentry:static:-DTEST_ENTRY_REQUEST=0 \
     nomp:static:-DTEST_MP_FLAGS=-1 \
     noflanterm:static:-DTEST_FLANTERM_REQUEST=0 \
+    noexecfile:static:-DTEST_NO_EXECUTABLE_FILE_REQUEST=1 \
     nokeepiommu:static:-DTEST_KEEP_IOMMU_REQUEST=0 \
     x2apic:static:-DTEST_MP_FLAGS=1 \
     nopaging:static:-DTEST_PAGING_REV=-1 \

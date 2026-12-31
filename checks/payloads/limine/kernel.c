@@ -105,9 +105,11 @@ REQ static volatile struct limine_memmap_request memmap_request = {
     .id = LIMINE_MEMMAP_REQUEST_ID, .revision = 0, .response = NULL
 };
 
+#if !defined(TEST_NO_EXECUTABLE_FILE_REQUEST)
 REQ static volatile struct limine_executable_file_request executable_file_request = {
     .id = LIMINE_EXECUTABLE_FILE_REQUEST_ID, .revision = 0, .response = NULL
 };
+#endif
 
 #if TEST_INTERNAL_MODULES == 1
 static struct limine_internal_module im_required = {
@@ -1110,17 +1112,27 @@ static void check_misc_features(void) {
         fact_str("cmdline", cl->cmdline);
     }
 
+#if !defined(TEST_NO_EXECUTABLE_FILE_REQUEST)
     struct limine_executable_file_response *ef = executable_file_request.response;
     fact("executable_file.response", "%d", ef != NULL);
     if (ef != NULL) {
         check_resp_ptr("executable_file.response_ptr", ef, sizeof(*ef));
         report_file("executable_file", ef->executable_file);
+        if (have_hhdm && memmap != NULL) {
+            uint64_t phys = (uint64_t)(uintptr_t)ef->executable_file->address - hhdm_offset;
+            bool type_ok = range_of_type(
+                phys, ef->executable_file->size, LIMINE_MEMMAP_EXECUTABLE_AND_MODULES
+            );
+            const char *type = memmap_type_name(region_type(phys));
+            check(type_ok, "executable_file.memmap", "in %s memory", type);
+        }
         if (cl != NULL) {
             check(cl->cmdline == ef->executable_file->string, "cmdline.same_memory",
                   "cmdline %p, executable_file string %p", cl->cmdline,
                   ef->executable_file->string);
         }
     }
+#endif
 
 #if !TEST_REQUEST_OUTSIDE_MARKERS
     struct limine_firmware_type_response *ft = firmware_type_request.response;

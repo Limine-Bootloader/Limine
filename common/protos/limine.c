@@ -691,12 +691,14 @@ noreturn void limine_load(char *config, char *cmdline) {
     }
 
     struct file_handle *kernel_file;
-    if ((kernel_file = uri_open(kernel_path, MEMMAP_BOOTLOADER_RECLAIMABLE, false
 #if defined(__i386__)
-        , NULL, NULL
+    kernel_file = uri_open(kernel_path, MEMMAP_KERNEL_AND_MODULES, false, NULL, NULL);
+#else
+    kernel_file = uri_open(kernel_path, MEMMAP_KERNEL_AND_MODULES, false);
 #endif
-    )) == NULL)
+    if (kernel_file == NULL) {
         panic(true, "limine: Failed to open executable with path `%#`. Is the path correct?", kernel_path);
+    }
 
     char *k_path_copy = ext_mem_alloc(strlen(kernel_path) + 1);
     strcpy(k_path_copy, kernel_path);
