@@ -169,9 +169,10 @@ Everything new lands on `trunk`, whether it is meant for a stable branch (e.g.
 `v12.x`) or for `trunk` alone. Once a new stable release is wanted, what is to
 go into it is backported from `trunk` to the stable branch:
 
-- Commits are picked with `git cherry-pick -x -s`. It adds the line that says
-  which commit each was cherry picked from, and the sign-off of whoever picks
-  it.
+- Commits are picked with `git cherry-pick -x`, which adds the line that says
+  which commit each was cherry picked from. Whoever picks a commit also signs
+  off on it, with `-s`, unless it already has their sign-off: no commit has the
+  same sign-off twice.
 - Only proper commits are picked, never merge commits, and in the order that
   they have on `trunk`.
 - A commit that a later one on `trunk` reverts is not picked, and neither is
