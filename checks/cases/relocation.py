@@ -2,7 +2,7 @@ import os
 
 from harness.api import check
 from harness.ports import ALL_PORTS
-from harness.elf import ElfFile
+from harness.elf import ET_DYN, ElfFile
 from cases._common import boot_kernel, check_report_clean, entry, kernel_file, read
 
 # Relocatable executables, as PROTOCOL.md's "Memory Layout at Entry" has them,
@@ -66,6 +66,22 @@ def kaslr_needs_relocatable(t):
     runs = layouts(t, 2, variant='full', options='kaslr: yes')
     t.expect_eq(runs[0][0], runs[1][0], '[spec] not slid')
     t.expect_eq(runs[0][0], HIGHER_HALF, '[spec] at its link address')
+
+
+@check(ports=ALL_PORTS, tags=['limine', 'relocation'], each={'kaslr': ('no', 'yes')})
+def relocatable_alignment(t, kaslr):
+    """An executable whose first segment is less aligned than another one keeps
+    that one's alignment when it is slid (ELF gABI 4.3, p_align) [spec], also in
+    physical memory [intent]."""
+    # GNU ld makes a PIE linked at an address other than 0 an ET_EXEC.
+    kernel = ElfFile(read(kernel_file(t, 'piealigned'))).patched(e_type=ET_DYN)
+    r, m, _ = boot_kernel(t, files={'/boot/kernel.elf': kernel},
+                          entry_text=entry('Test', path='boot():/boot/kernel.elf', extra=f'kaslr: {kaslr}'))
+    check_report_clean(t, r)
+    virtual, physical = (r.hex(f'executable_address.{space}_base') for space in ('virtual', 'physical'))
+    t.check(virtual >= HIGHER_HALF, f'[spec] slid into the higher half: {virtual:#x}')
+    data = r.hex('aligned_data')
+    t.expect_eq((data % 0x10000, (data - virtual + physical) % 0x10000), (0, 0), 'the alignment of the data')
 
 
 @check(ports=ALL_PORTS, tags=['limine', 'relocation'])

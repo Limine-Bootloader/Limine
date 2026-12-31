@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdalign.h>
 #include <limine.h>
 #include "common.h"
 #include "state.h"
@@ -307,7 +308,7 @@ __attribute__((noreturn)) void halt(void) {
 
 // The executable image's own extent, from the linker script. Its ELF header,
 // which the linker places at its start, begins the text segment too.
-extern char __ehdr_start[], text_end[], rodata_start[], data_start[], data_end[];
+extern char __ehdr_start[], text_end[], rodata_start[], rodata_end[], data_start[], data_end[];
 
 __attribute__((unused)) static const char *memmap_type_name(uint64_t type) {
     static const char *names[] = {
@@ -526,6 +527,11 @@ static void check_segment(
 }
 #endif
 
+#if defined(TEST_ALIGNED_DATA)
+// No other object is as aligned.
+static alignas(TEST_ALIGNED_DATA) volatile uint8_t aligned_data = 1;
+#endif
+
 __attribute__((unused)) static void check_kernel_mapping(void) {
 #if !TEST_MINIMAL
     struct limine_executable_address_response *r = executable_address_request.response;
@@ -536,6 +542,9 @@ __attribute__((unused)) static void check_kernel_mapping(void) {
     check_resp_ptr("executable_address.response_ptr", r, sizeof(*r));
     fact("executable_address.physical_base", "%lx", r->physical_base);
     fact("executable_address.virtual_base", "%lx", r->virtual_base);
+#if defined(TEST_ALIGNED_DATA)
+    fact("aligned_data", "%lx", (uint64_t)(uintptr_t)&aligned_data);
+#endif
     check(r->virtual_base == (uint64_t)(uintptr_t)__ehdr_start,
           "executable_address.virtual_base_matches", "virtual base %lx, image starts at %p",
           r->virtual_base, __ehdr_start);
@@ -558,7 +567,7 @@ __attribute__((unused)) static void check_kernel_mapping(void) {
     }
     struct mapping mapping = { true, true, true };
     check_segment("text", __ehdr_start, text_end, false, true, &mapping);
-    check_segment("rodata", rodata_start, data_start, false, false, &mapping);
+    check_segment("rodata", rodata_start, rodata_end, false, false, &mapping);
     check_segment("data", data_start, data_end, true, false, &mapping);
     check(mapping.contiguous, "executable.uniform_offset", "see above");
     check(mapping.perms, "executable.segment_permissions", "see above");
