@@ -54,6 +54,8 @@
         - UEFI/x86-64: Map the memory, page tables, and framebuffer that the
           firmware leaves unmapped or not executable, which crashed Limine or
           what it boots.
+        - UEFI/x86-64: Chainload EFI images that do not fit below 4GiB, rather
+          than panicking for lack of memory.
         - BIOS: Boot on BIOSes that destroy the upper halves of registers, as a
           Samsung NF110's does, or that clear CX in disk calls, as an HP
           Pavilion dv6's does.
@@ -116,7 +118,7 @@
 
     Miscellaneous:
         - UEFI/x86-64: Load modules and other files above 4GiB first rather
-          than below it. EFI images still go below.
+          than below it. EFI images still go below where they fit.
         - Require nasm 2.13.02 or later, and mtools 4.0.18 or later for
           limine-uefi-cd.bin, and build the AArch64 port with GNU as 2.25 and
           later.
