@@ -59,9 +59,8 @@ size_t tpm_append_final_events(void);
 // return false.
 void tpm_release_event_log(void);
 
-// Size in bytes of the events the firmware's final events table already held
-// when the event log was captured, which the captured log holds as well. 0 if
-// that is unknown, or if no log has been captured.
+// Size in bytes of all events in the final events table when the event log was
+// captured, in the log or not, so it can exceed the log's size. 0 if unknown.
 size_t tpm_get_final_events_preboot_size(void);
 
 // Locate the final events table of the protocol measured through, both kinds

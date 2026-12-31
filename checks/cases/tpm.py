@@ -307,7 +307,8 @@ def tpm_cc_event_log(t):
 def tpm_event_log_truncated(t):
     """A log that the firmware had no room in for all events is not passed on by
     the Limine protocol, whose log covers all measurements [spec]. Linux gets
-    what there is of it [intent]."""
+    what there is of it, and the size of all events that the final events table
+    holds, as with a log that has room for them [intent]."""
     from cases.linux import bzimage, stub, stub_report, x86_report
     path = 'boot():/kernel'
     config = 'timeout: 0\nmeasured_boot: yes\n'
@@ -316,10 +317,17 @@ def tpm_event_log_truncated(t):
     t.require('K cc.event_log=' in m.stream(t.kernel_channel).text(), 'Limine asked for the log')
     t.expect_eq(r.flag('tpm_event_log.response'), False, '[spec] an event log passed on')
     m.stop()
-    m = cc_boot(t, 0x208, config + entry('Linux', protocol='linux', path=path),
-                {'/kernel': bzimage(t) if t.port.is_x86 else stub(t)})
-    r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
-    t.check('tpm_log.size' in r, 'the TPM event log table installed for Linux')
+    sizes = []
+    for flags in (0x200, 0x208):
+        m = cc_boot(t, flags, config + entry('Linux', protocol='linux', path=path),
+                    {'/kernel': bzimage(t) if t.port.is_x86 else stub(t)})
+        r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+        t.require('tpm_log.size' in r, f'flags {flags:x}: the TPM event log table installed for Linux')
+        sizes.append((int(r['tpm_log.size'], 16), int(r['tpm_log.final_events_preboot_size'], 16)))
+        m.stop()
+    (_, whole), (size, preboot) = sizes
+    t.expect_eq(preboot, whole, 'the final events preboot size, as with a log that is not truncated')
+    t.check(0 < size < preboot, f'truncated log size {size}, final events preboot size {preboot}')
 
 
 @check(ports=UEFI_PORTS, tags=['tpm'])

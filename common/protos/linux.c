@@ -87,8 +87,10 @@ void linux_install_efi_tpm_event_log(void) {
         printv("linux: TPM event log is empty, not passing it on\n");
         goto out;
     }
-    // The pre-boot events are part of the log, so both sizes fit the fields.
-    if (log_size > UINT32_MAX - sizeof(*table) || preboot_size > log_size) {
+    // A truncated log can be smaller than the pre-boot events, so neither size
+    // bounds the other.
+    if (log_size > UINT32_MAX - sizeof(struct linux_efi_tpm_event_log)
+     || preboot_size > UINT32_MAX) {
         printv("linux: TPM event log is too large to pass on\n");
         goto out;
     }
