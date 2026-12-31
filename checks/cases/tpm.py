@@ -284,6 +284,25 @@ def tpm_cc_event_log(t):
                 '[spec] the header, and the size of what the final events table does not repeat')
 
 
+@check(ports=UEFI_PORTS, tags=['tpm', 'linux'])
+def tpm_event_log_truncated(t):
+    """A log that the firmware had no room in for all events is not passed on by
+    the Limine protocol, whose log covers all measurements [spec]. Linux gets
+    what there is of it [intent]."""
+    from cases.linux import bzimage, stub, stub_report, x86_report
+    path = 'boot():/kernel'
+    config = 'timeout: 0\nmeasured_boot: yes\n'
+    m = cc_boot(t, 0x208, config + entry('Test', path=path), {'/kernel': HostFile(kernel_file(t, 'full'))})
+    r = t.kernel_report(m)
+    t.require('K cc.event_log=' in m.stream(t.kernel_channel).text(), 'Limine asked for the log')
+    t.expect_eq(r.flag('tpm_event_log.response'), False, '[spec] an event log passed on')
+    m.stop()
+    m = cc_boot(t, 0x208, config + entry('Linux', protocol='linux', path=path),
+                {'/kernel': bzimage(t) if t.port.is_x86 else stub(t)})
+    r = x86_report(t, m) if t.port.is_x86 else stub_report(t, m)
+    t.check('tpm_log.size' in r, 'the TPM event log table installed for Linux')
+
+
 @check(ports=UEFI_PORTS, tags=['tpm'])
 def tpm_cc_yields_to_tcg2(t):
     """Where firmware offers both a TPM and a CC measurement protocol, which

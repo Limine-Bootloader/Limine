@@ -500,6 +500,7 @@ static void *event_log_copy;
 static size_t event_log_size;
 static size_t event_log_capacity;
 static size_t event_log_preboot_size;
+static bool event_log_truncated;
 
 // Set where the log is known to end with the first event_log_preboot_count
 // events of the final events table, which take event_log_preboot_size bytes.
@@ -581,6 +582,7 @@ static bool event_log_capture(void) {
     event_log_size = size;
     event_log_capacity = capacity;
     event_log_preboot_size = preboot_size;
+    event_log_truncated = truncated;
     event_log_appendable = appendable;
     event_log_preboot_count = preboot_count;
     event_log_digest_sizes = sizes;
@@ -603,6 +605,10 @@ bool tpm_get_event_log(uint32_t *format, void **address, size_t *size) {
     *address = event_log_copy;
     *size = event_log_size;
     return true;
+}
+
+bool tpm_event_log_is_truncated(void) {
+    return event_log_state == EVENT_LOG_CAPTURED && event_log_truncated;
 }
 
 size_t tpm_append_final_events(void) {

@@ -1981,6 +1981,12 @@ FEAT_START
         break; // no TPM or capture failed
     }
 
+    // PROTOCOL.md promises a log of all measurements.
+    if (tpm_event_log_is_truncated()) {
+        tpm_release_event_log();
+        break;
+    }
+
     tpm_event_log_response = ext_mem_alloc(sizeof(struct limine_tpm_event_log_response));
 
     tpm_event_log_response->format = tpm_event_log_format;

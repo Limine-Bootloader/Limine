@@ -99,7 +99,8 @@ of this section applies unchanged.
 
 The captured TCG event log is published to the operating system via the
 `LINUX_EFI_TPM_EVENT_LOG` configuration table (for the Linux protocol), or
-via the TPM Event Log feature (for the Limine boot protocol).
+via the TPM Event Log feature (for the Limine boot protocol). The latter
+does not pass on a log that the firmware truncated for lack of room.
 
 The following additional behaviours also apply, so that the PCR state at
 handoff is consistent across attempts:
