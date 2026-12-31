@@ -79,6 +79,10 @@ Run `make lint LINT_SINCE=<revision>`, in a tree configured with
 with no findings, as CI fails on any. It never makes up for reading the guides,
 as it cannot check all that they ask.
 
+A finding can also be wrong. Never add an include that the code does not need,
+nor restyle code that your change leaves alone, only to silence one. Where the
+code is right as it is, correct the linter's configuration instead.
+
 ## Running the checks
 
 Run the checks with `make check`, never by calling `checks/run-checks`
