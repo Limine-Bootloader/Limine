@@ -4,9 +4,11 @@
 These are `defined(X)` with no space before its parenthesis, include guards
 shaped after their headers' paths, no `enum`s, `s0` for the RISC-V frame
 pointer, never `fp`, and in nasm sources, returns sized by prefixes rather than
-suffixes and no comparisons outside the preprocessor. The files git tracks in
-the work tree DIR are checked as they are on disk. The exit status is 1 when a
-file breaks a rule.
+suffixes and no comparisons outside the preprocessor. Nor does Limine's code
+include the headers that common/libc-compat has for the libraries, or parts of a
+library rather than its public headers. The files git tracks in the work tree
+DIR are checked as they are on disk. The exit status is 1 when a file breaks a
+rule.
 """
 
 import argparse
@@ -23,6 +25,17 @@ C_FILE = re.compile(r'.*\.(c|h|h\.in)')
 HEADER = re.compile(r'.*\.(h|h\.in)')
 PREPROCESSED = re.compile(r'.*\.(c|h|h\.in|S|ld\.in|asm_(uefi_)?(aarch64|loongarch64|riscv64))')
 
+LIBC_COMPAT = 'common/libc-compat/'
+# It defines what the headers there declare.
+LIBC = 'common/lib/libc.c'
+# The parts of libraries, and the public headers that include them.
+LIBRARY_PARTS = (
+    (re.compile(r'efi/.+'), 'efi.h'),
+    (re.compile(r'libfdt_(env|internal)\.h'), 'libfdt.h'),
+    (re.compile(r'flanterm_private\.h'), 'flanterm.h'),
+    (re.compile(r'flanterm_backends/fb_private\.h'), 'flanterm_backends/fb.h'),
+)
+
 COMMENT_OR_LITERAL = re.compile(
     r'//[^\n]*|/\*.*?(\*/|\Z)|"(\\.|[^"\\\n])*"?|\'(\\.|[^\'\\\n])*\'?', re.S)
 DEFINED_SPACE = re.compile(r'\bdefined\s+\(')
@@ -34,6 +47,8 @@ NASM = re.compile(r'.*\.asm(_(bios_|uefi_)?(ia32|x86_64|x86))?')
 NASM_COMMENT_OR_LITERAL = re.compile(r";[^\n]*|'[^'\n]*'?|\"[^\"\n]*\"?|`(\\.|[^`\\\n])*`?")
 NASM_SIZED_RETURN = re.compile(r'\b(retf?[wdq])\b', re.I)
 NASM_COMPARISON = re.compile(r'(?<![<>=!])(<=?|>=?|==|!=|<>)(?![<>=])')
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include\b', re.M)
+INCLUDED = re.compile(r'[ \t]*([<"]([^>"\n]+)[>"])')
 PRAGMA_ONCE = re.compile(r'#\s*pragma\s+once\b')
 
 
@@ -103,6 +118,25 @@ def check_nasm(path, text, errors):
                                         'before 2.15 does not take'))
 
 
+def check_includes(path, text, code, compat, errors):
+    """Report includes of headers that are not for Limine's own code, compat
+    being the names of those in LIBC_COMPAT."""
+    for m in INCLUDE.finditer(code):
+        included = INCLUDED.match(text, m.end())
+        if included is None:
+            continue
+        spelling, name = included.groups()
+        line = code.count('\n', 0, m.end()) + 1
+        if (name in compat and path.startswith('common/') and path != LIBC
+                and not path.startswith(LIBC_COMPAT)):
+            errors.append((path, line, f'`{spelling}`, which is for the libraries that Limine '
+                                       'builds, where its own code includes `<lib/libc.h>`'))
+        for part, public in LIBRARY_PARTS:
+            if part.fullmatch(name):
+                errors.append((path, line, f'`{spelling}`, a part of a library, where '
+                                           f'`<{public}>` is included'))
+
+
 def check_guard(path, text, code, errors):
     name = guard_name(path)
     lines = [(i, line.strip()) for i, line in enumerate(code.split('\n')) if line.strip() != '']
@@ -118,7 +152,7 @@ def check_guard(path, text, code, errors):
         errors.append((path, last + 1, 'the include guard does not end with a bare `#endif`'))
 
 
-def check_file(path, text):
+def check_file(path, text, compat):
     """The errors of one file, as (path, line, message), line 0 for none."""
     errors = []
     code = blank(text)
@@ -126,6 +160,7 @@ def check_file(path, text):
         for m in DEFINED_SPACE.finditer(code):
             errors.append((path, code.count('\n', 0, m.start()) + 1,
                            '`defined (`, where `defined(` has no space'))
+        check_includes(path, text, code, compat, errors)
     if C_FILE.fullmatch(path):
         for m in ENUM.finditer(code):
             errors.append((path, code.count('\n', 0, m.start()) + 1,
@@ -165,7 +200,8 @@ def main():
         print(f'cannot read the files to check: {e}', file=sys.stderr)
         return 2
 
-    errors = sorted(e for name in files for e in check_file(name, files[name]))
+    compat = {name[len(LIBC_COMPAT):] for name in files if name.startswith(LIBC_COMPAT)}
+    errors = sorted(e for name in files for e in check_file(name, files[name], compat))
     for path, line, msg in errors:
         print(f'{path}:{line}: {msg}' if line != 0 else f'{path}: {msg}')
 

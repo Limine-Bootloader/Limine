@@ -28,6 +28,14 @@ FOLLOW = {
                              '#define LIB__LICENSED_H\n\n#endif\n',
     'common/libc-compat/stdio.h': '#ifndef STDIO_H\n#define STDIO_H\n\n#endif\n',
     'checks/sim/stubs/sys/stub.h': '#ifndef SYS__STUB_H\n#define SYS__STUB_H\n\n#endif\n',
+    'common/lib/libc.c': '#include <stdio.h>\n#include <lib/libc.h>\n',
+    'common/libraries.c': '#include <efi.h>\n'
+                          '#include <flanterm_backends/fb.h>\n'
+                          '#include <libfdt.h>\n'
+                          '#include <lib/libc.h>\n'
+                          '/*\n#include <stdio.h>\n*/\n'
+                          'const char *header = "#include <stdio.h>";\n',
+    'host/tool.c': '#include <stdio.h>\n',
     'host/tool.h': '#ifndef TOOL_H\n#define TOOL_H\n\n#endif\n',
     'config.h.in': '#ifndef CONFIG_H\n#define CONFIG_H\n\n#define X "@X@"\n\n#endif\n',
     'common/lib/macros.aarch64_asm.h': '#ifndef LIB__MACROS_AARCH64_ASM_H\n'
@@ -93,6 +101,18 @@ BREAK = {
                                'a bare `#endif`'),
     'test/test.h': ('#ifndef TEST__TEST_H\n#define TEST__TEST_H\n\n#endif\n',
                     'test/test.h: the include guard is not `#ifndef TEST_H`'),
+    'common/compat.c': ('#include <stddef.h>\n#include <stdio.h>\n',
+                        'common/compat.c:2: `<stdio.h>`'),
+    'common/quoted.c': ('#if defined(A)\n#   include "stdio.h"\n#endif\n',
+                        'common/quoted.c:2: `"stdio.h"`'),
+    'checks/part.c': ('#include <efi/efierr.h>\n',
+                      'checks/part.c:1: `<efi/efierr.h>`'),
+    'common/env.c': ('#include <libfdt.h>\n#include <libfdt_env.h>\n',
+                     'common/env.c:2: `<libfdt_env.h>`'),
+    'common/private.c': ('#include <flanterm_private.h>\n',
+                         'common/private.c:1: `<flanterm_private.h>`'),
+    'common/backend.c': ('#include <flanterm_backends/fb_private.h>\n',
+                         'common/backend.c:1: `<flanterm_backends/fb_private.h>`'),
     'common/frame.asm_uefi_riscv64': ('        mv      fp, zero\n',
                                       'common/frame.asm_uefi_riscv64:1: `fp`'),
     'checks/frame_riscv64.S': ('_start:\n    mv fp, zero // Clears s0.\n',

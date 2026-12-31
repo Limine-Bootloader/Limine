@@ -1,7 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
-#include <string.h>
 #if defined(UEFI)
 #   include <efi.h>
 #endif

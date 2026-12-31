@@ -4,9 +4,7 @@
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <efi/efiapi.h>
-#include <efi/efidef.h>
-#include <efi/efierr.h>
+#include <efi.h>
 
 static inline uint64_t tpm_mem_descriptor_end(const struct efi_memory_descriptor *entry) {
     switch (entry->type) {

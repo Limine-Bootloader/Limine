@@ -57,6 +57,12 @@ What is particular to Limine:
 
 - The bootloader's sources and headers are in `common/`, on the include path,
   rather than in a `src/`.
+- The headers in `common/libc-compat/` are for the libraries that Limine
+  builds, such as libfdt. Limine's own code includes `<lib/libc.h>` instead,
+  but for `common/lib/libc.c`, which defines what they declare.
+- A library is included by its public headers alone, never by those that they
+  include in turn: `<efi.h>`, not `<efi/efierr.h>`, `<libfdt.h>`, not
+  `<libfdt_env.h>`, and `<flanterm.h>`, not `<flanterm_private.h>`.
 - GNU assembler sources are named after what they are built for, as in
   `spinup.asm_aarch64`, rather than `.S`.
 - Do not add per-file license headers.

@@ -10,7 +10,7 @@
 #include <lib/libc.h>
 #include <lib/config.h>
 #if defined(UEFI)
-#   include <efi/efierr.h>
+#   include <efi.h>
 #  include <lib/tpm.h>
 #endif
 #include <lib/term.h>
