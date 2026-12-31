@@ -17,7 +17,7 @@ jobs:
     if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository }}
     container: archlinux:latest
     env:
-      NEPHRITE_VERSION: 0.7.2
+      NEPHRITE_VERSION: 0.7.3
       GCC_VERSION: 16.2.0
       GCC_B2SUM_x86_64: 32d9a249b32456a2051e75206d393ebf94b14febca6be5eb80c3e7cbaae2ff5b29cd98fab175a31f85cb6055c5680f61fd802400bc3a557b0d6737e618611580
       GCC_B2SUM_aarch64: 96c5c213e1173e727e1661112616cc21ed47f6153cc66cc3075847e9951373087a26c5a02d84164e1dd55d6ced5f3bdc8cb583fc726a28af2b0b92ed3f0c933c
