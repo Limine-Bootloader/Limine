@@ -387,6 +387,29 @@ static void hand_over_unaccepted_memory(struct linux_efi_unaccepted_memory *tabl
 }
 #endif
 
+// Moves *address up to the lowest aligned one, no higher than max, that has
+// size bytes of free memory.
+static bool find_kernel_room(uintptr_t *address, uint64_t size, uint64_t align, uint64_t max) {
+    uint64_t lowest = UINT64_MAX;
+
+    for (size_t i = 0; i < memmap_entries; i++) {
+        if (memmap[i].type != MEMMAP_USABLE) {
+            continue;
+        }
+        uint64_t top = CHECKED_ADD(memmap[i].base, memmap[i].length, continue);
+        uint64_t base = ALIGN_UP(MAX(memmap[i].base, (uint64_t)*address), align, continue);
+        if (base < top && top - base >= size) {
+            lowest = MIN(lowest, base);
+        }
+    }
+
+    if (lowest > max) {
+        return false;
+    }
+    *address = (uintptr_t)lowest;
+    return true;
+}
+
 noreturn void linux_load(char *config, char *cmdline) {
     struct file_handle *kernel_file;
 
@@ -580,26 +603,30 @@ noreturn void linux_load(char *config, char *cmdline) {
     if ((uint64_t)kernel_load_addr > kernel_addr_max) {
         panic(true, "linux: Failed to allocate memory for kernel");
     }
+    uint64_t kernel_pages_size = ALIGN_UP(
+        kernel_alloc_size, 4096, panic(true, "linux: Alignment overflow")
+    );
     for (;;) {
-        if (memmap_alloc_range(kernel_load_addr,
-                ALIGN_UP(kernel_alloc_size, 4096, panic(true, "linux: Alignment overflow")),
-                MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE, false, false, false))
+        bool allocated = memmap_alloc_range(
+            kernel_load_addr, kernel_pages_size, MEMMAP_BOOTLOADER_RECLAIMABLE, MEMMAP_USABLE,
+            false, false, false
+        );
+        if (allocated) {
             break;
+        }
 
         if (!relocatable_kernel) {
             panic(true, "linux: Non-relocatable kernel could not be loaded at required address %X", (uint64_t)kernel_load_addr);
         }
 
-        // The first bound is not a multiple of the alignment, so the step can
-        // pass it rather than land on it; the second is what the handoff can
-        // express, and passing that is what truncates the address to zero.
-        if (kernel_load_addr >= 0xfff00000
-         || (uint64_t)kernel_load_addr + kernel_align > kernel_addr_max) {
+        // A refusal from the firmware leaves the map saying what it holds, so
+        // the search goes on from the same address.
+        bool found = find_kernel_room(
+            &kernel_load_addr, kernel_pages_size, kernel_align, kernel_addr_max
+        );
+        if (!found) {
             panic(true, "linux: Failed to allocate memory for kernel");
         }
-
-        kernel_load_addr = CHECKED_ADD(kernel_load_addr, kernel_align,
-                panic(true, "linux: Failed to allocate memory for kernel"));
     }
 
 #if defined(UEFI) && defined(__x86_64__)
