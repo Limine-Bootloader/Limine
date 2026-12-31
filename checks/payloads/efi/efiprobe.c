@@ -604,7 +604,9 @@ struct fake_gop {
 // too, of size 0. Bit 9: the last has a device path, and the EDID in place of
 // the first. Bit 10: the EDID's checksum is wrong. Bit 11: its header is. Bit
 // 12: in the largest mode, the framebuffer of the first ends in the last 4KiB
-// of a 2MiB page, and that of the others starts there.
+// of a 2MiB page, and that of the others starts there. Bit 13: the size given
+// for the EDID is one that no EDID has. Bit 14: it ends within the second
+// block.
 #define FAKEGOP_NOT_STARTED 1
 #define FAKEGOP_MODE1_FAILS 2
 #define FAKEGOP_BS_DATA 4
@@ -618,10 +620,13 @@ struct fake_gop {
 #define FAKEGOP_EDID_BAD_CHECKSUM 1024
 #define FAKEGOP_EDID_BAD_HEADER 2048
 #define FAKEGOP_SHARED_PAGE 4096
+#define FAKEGOP_EDID_HUGE 8192
+#define FAKEGOP_EDID_TORN 16384
 static uint64_t fakegop_flags;
 static efi_physical_address fake_fb;
 static efi_physical_address first_fake_fb;
-static uint8_t fake_edid[128];
+// The second block is an extension of the CEA 861 series.
+static uint8_t fake_edid[256] = { [126] = 1, [128] = 2, [129] = 3, [130] = 4, [255] = 0xf7 };
 
 static void fake_info(struct efi_graphics_output_mode_information *info, uint32_t n) {
     info->version = 0;
@@ -760,6 +765,11 @@ static void cmd_fakegop(char *arg) {
             f->no_display = true;
         }
         f->edid.size_of_edid = sizeof(fake_edid);
+        if ((fakegop_flags & FAKEGOP_EDID_HUGE) != 0) {
+            f->edid.size_of_edid = 0x80000000;
+        } else if ((fakegop_flags & FAKEGOP_EDID_TORN) != 0) {
+            f->edid.size_of_edid = 200;
+        }
         f->edid.edid = fake_edid;
         efi_handle h = NULL;
         efi_status s = bs->install_protocol_interface(&h, &gg, EFI_NATIVE_INTERFACE, &f->gop);

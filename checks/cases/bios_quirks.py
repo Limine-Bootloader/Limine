@@ -240,13 +240,24 @@ def bios_serial_port_unnamed(t):
 @check(ports=['bios'], tags=['limine-protocol', 'vbe'])
 def vbe_edid_checksum_wrong(t):
     """The display's preferred mode is taken from its EDID, which is passed
-    on, though its checksum is wrong [intent]."""
+    on, though its checksum is wrong [intent]. An extension block with a wrong
+    checksum is left out [intent]."""
     display = 'VGA,xres=800,yres=600'
     good = boot_with_quirk(t, 'halves', display_dev=display)
     r = boot_with_quirk(t, 'badedid', display_dev=display)
     t.expect_eq(r['framebuffer.0'].split()[0], '800x600x32', "the EDID's mode")
     t.expect_eq(r.int('framebuffer.edid_size'), 128, 'the EDID passed on')
     t.check(r.get('framebuffer.edid_hash') != good['framebuffer.edid_hash'], 'the EDID passed on as it is')
+
+
+@check(ports=['bios'], tags=['limine-protocol', 'vbe'])
+def vbe_edid_extension(t):
+    """The EDID is passed on with the extension block that it says it has [spec],
+    but for a BIOS that gives the base block in its place."""
+    for quirk, blocks in (('halves', 2), ('baseedid', 1)):
+        r = boot_with_quirk(t, quirk, display_dev='VGA')
+        t.expect_eq(r['framebuffer.edid_extensions'], '1', f'{quirk}: extension blocks announced')
+        t.expect_eq(r.int('framebuffer.edid_size'), 128 * blocks, f'{quirk}: size of the EDID passed on')
 
 
 @check(ports=['bios'], tags=['limine-protocol', 'vbe', 'menu'])

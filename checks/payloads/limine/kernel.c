@@ -780,6 +780,7 @@ static void check_framebuffers(void) {
             check_resp_ptr("framebuffer.edid_ptr", fb->edid, fb->edid_size);
             fact("framebuffer.edid_hash", "%016lx", fnv1a(fb->edid, fb->edid_size));
             const uint8_t *edid = fb->edid;
+            fact("framebuffer.edid_extensions", "%u", (unsigned int)edid[126]);
             static const uint8_t edid_magic[8] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
             check(fb->edid_size >= 128 && memcmp(edid, edid_magic, 8) == 0, "framebuffer.edid_header",
                   "bad EDID header");

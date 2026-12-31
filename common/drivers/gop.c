@@ -391,7 +391,7 @@ void init_gop(struct fb_info **ret, size_t *_fbs_count,
             preset_modes[i] = gop->mode->mode;
         }
 
-        fb->edid = get_edid_info(handles[i]);
+        fb->edid = edid_get(handles[i], &fb->edid_size);
 
         size_t modes_count = gop->mode->max_mode;
 
@@ -448,7 +448,7 @@ fallback:
         }
 
         if (fb->edid != NULL) {
-            pmm_free(fb->edid, sizeof(struct edid_info_struct));
+            pmm_free(fb->edid, fb->edid_size);
             fb->edid = NULL;
         }
 

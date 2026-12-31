@@ -28,6 +28,7 @@ struct fb_info {
     uint64_t framebuffer_addr;
 
     struct edid_info_struct *edid;
+    size_t edid_size;
 
     uint64_t mode_count;
     struct fb_info *mode_list;

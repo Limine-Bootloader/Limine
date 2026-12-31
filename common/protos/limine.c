@@ -32,7 +32,6 @@
 #include <mm/pmm.h>
 #include <mm/vmm.h>
 #include <pxe/tftp.h>
-#include <drivers/edid.h>
 #include <drivers/vga_textmode.h>
 #include <lib/rand.h>
 #define LIMINE_NO_POINTERS
@@ -1759,7 +1758,7 @@ FEAT_START
         fbp[i].mode_count = fbs[i].mode_count;
 
         if (fbs[i].edid != NULL) {
-            fbp[i].edid_size = sizeof(struct edid_info_struct);
+            fbp[i].edid_size = fbs[i].edid_size;
             fbp[i].edid = reported_addr(fbs[i].edid);
         }
 

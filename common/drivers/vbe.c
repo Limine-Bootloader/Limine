@@ -344,12 +344,14 @@ fallback:
     if (current_fallback == 0) {
         current_fallback++;
 
-        struct edid_info_struct *edid_info = get_edid_info();
+        size_t edid_size;
+        struct edid_info_struct *edid_info = edid_get(&edid_size);
         if (edid_info != NULL) {
             int edid_width   = (int)edid_info->det_timing_desc1[2];
                 edid_width  += ((int)edid_info->det_timing_desc1[4] & 0xf0) << 4;
             int edid_height  = (int)edid_info->det_timing_desc1[5];
                 edid_height += ((int)edid_info->det_timing_desc1[7] & 0xf0) << 4;
+            pmm_free(edid_info, edid_size);
             if (edid_width && edid_height) {
                 target_width  = edid_width;
                 target_height = edid_height;
