@@ -62,6 +62,10 @@ def check(ports=None, tags=(), timeout=180, name=None, each=None):
             args = dict(zip(params, values))
             words = [value if isinstance(value, str) else f'{param}{value}' for param, value in args.items()]
             run_name = '.'.join([name or func.__name__, *words])
+            # A check's results go in a directory of its name, and GitHub's
+            # upload-artifact refuses paths with a colon and the like.
+            if re.fullmatch(r'[A-Za-z0-9_.-]+', run_name) is None:
+                raise ValueError(f'{run_name!r} has characters that a check cannot be named with')
             REGISTRY.append(CheckDef(func, args, list(ports or PORTS), list(tags), timeout, run_name))
         return func
     return wrap
