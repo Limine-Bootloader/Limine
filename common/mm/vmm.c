@@ -734,6 +734,12 @@ static pt_entry_t *get_next_level(
             uint64_t old_phys = pte_addr(current_level[entry]);
             uint64_t old_virt = virt & ~(old_page_size - 1);
 
+#if defined(__x86_64__) || defined(__i386__)
+            // A large page has its PAT bit where a small one has the lowest
+            // bit of its address.
+            old_phys &= ~((uint64_t)1 << 12);
+#endif
+
             if (old_phys & (old_page_size - 1))
                 panic(false, "Unexpected page table entry address in get_next_level");
 
