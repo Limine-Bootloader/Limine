@@ -1,3 +1,140 @@
+2026-12-31  Mintsuki  <mintsuki@protonmail.com>
+
+    *** Release 12.13.0 ***
+
+    Noteworthy changes compared to the previous release, 12.12.0:
+
+    New features:
+        - UEFI: Support confidential computing guests: AMD SEV, SEV-ES, and
+          SEV-SNP guests and Intel TDX trust domains on x86-64, and Arm CCA
+          Realms on AArch64. Linux and EFI chainloading work in them, while the
+          Limine protocol and Multiboot 1 and 2 are refused. USAGE.md describes
+          the details and limits.
+        - UEFI: Measure the boot through EFI_CC_MEASUREMENT_PROTOCOL in
+          confidential computing guests that have no TPM.
+
+    Bug fixes:
+        - Keep a processor that starts only after Limine has given up on it in
+          reserved memory. It ran in memory that the kernel had by then.
+        - Reserve the memory that the device tree reserves where the firmware
+          does not list it as in use.
+        - Never truncate option values, which were cut at 4095 characters. With
+          measured boot, PCR 8 changes for command lines longer than that.
+        - Fall back to the default for malformed values of the resolution
+          options, `term_font_size`, `term_font_scale`, `serial_baudrate`, and
+          `interface_rotation`.
+        - Measure the names of menu entries in screen cells rather than bytes,
+          which cut short or misplaced those with accents, wide characters, or
+          escape codes.
+        - Give each menu entry a boot loader entry identifier of its own, and
+          stop cutting long entry paths short, either of which could have
+          `remember_last_entry` or systemd's tools select another entry.
+        - Do without a wallpaper or font whose gzip file is damaged, rather
+          than halting.
+        - Find the partitions of a disk with an MBR written over an old
+          filesystem.
+        - Take any drive with 2048-byte sectors for an optical drive.
+        - Read the intact sectors of a block that has a bad one.
+        - FAT: Read FAT32 volumes with few clusters, files that use the last
+          six cluster numbers, and files whose names take more than 260 bytes
+          in UTF-8.
+        - ISO 9660: Accept directories whose length is not a whole number of
+          sectors, and 255-byte Rock Ridge names.
+        - FAT and ISO 9660: Take a directory opened as a file for not found.
+        - UEFI: Read keys from both of the console's input protocols, and from
+          keyboards that the firmware leaves detached from its console, such as
+          the Lenovo Yoga C930's.
+        - UEFI: Stop waiting for input for ever where the firmware's timer
+          fails, and take a key that follows Esc at once as that key.
+        - UEFI: Leave alone the memory that is only set aside for the firmware,
+          which Limine cleared, and crashed where it is not mapped.
+        - UEFI: Use the discovered EDID where the firmware gives no active one.
+        - UEFI: Leave the editor and the UEFI Shell key on where Secure Boot is
+          active, no config checksum is enrolled, and no config is found.
+        - UEFI/x86-64: Map the memory, page tables, and framebuffer that the
+          firmware leaves unmapped or not executable, which crashed Limine or
+          what it boots.
+        - BIOS: Boot on BIOSes that destroy the upper halves of registers, as a
+          Samsung NF110's does, or that clear CX in disk calls, as an HP
+          Pavilion dv6's does.
+        - BIOS: Retry disk and CD reads that fail.
+        - BIOS: Keep to the low memory that option ROMs and PXE stacks leave
+          free. Limine used what they had taken, and gave it to kernels.
+        - BIOS: Boot over PXE where the DHCP server names no next server or no
+          boot server replies, and stop running out of low memory when loading
+          many files.
+        - BIOS: Honour `graphics: no` where `keyboard_layout` is set too, and
+          have `serial: yes` find a UART at port 0x3f8 that nothing names.
+        - BIOS: Show panics that come after a boot protocol has taken the
+          terminal down.
+        - BIOS: Chainload by `mbr_id` from whole hard disks only.
+        - TPM: Read no further than the memory that holds the firmware's event
+          log, whatever sizes its events give, and stop Linux from listing
+          final events twice where the firmware truncated the log.
+        - TPM: Keep to `quiet` after the warning that the event log is full.
+        - Linux protocol: Hold modules in memory once, as an initrd larger than
+          about half of the free memory failed to load.
+        - Linux protocol: Tell Linux nothing of Secure Boot, rather than that
+          it is disabled, where it is active but no config checksum is
+          enrolled.
+        - Linux protocol: Make room in the device tree for command lines of
+          about 4KiB and longer.
+        - Linux protocol/x86-64: Load relocatable kernels above 4GiB where
+          there is no room below it.
+        - Linux protocol/loongarch64: Enter kernels where the firmware does not
+          map them as executable.
+        - Limine boot protocol: Keep the alignment of every segment of an ELF
+          executable when it is slid.
+        - Limine boot protocol: Keep the executable's file in executable and
+          modules memory rather than in reclaimable memory.
+        - Limine boot protocol: Pass on the extension blocks of an EDID.
+        - Limine boot protocol: Give no TPM event log where the firmware
+          truncated it.
+        - Limine boot protocol: Leave `part_uuid` unset for files on whole
+          disks.
+        - Limine boot protocol/x86: Start the application processors where the
+          local APIC is above 4GiB, and stop panicking on framebuffers that
+          share a page.
+        - Limine boot protocol/x86-64: Map framebuffers as they need to be in
+          VMs that Hyper-V isolates by itself.
+        - Multiboot 1 and 2: Keep modules and the information structure off
+          memory that Limine still uses, and zero what a load range takes in
+          past the end of the file, rather than refusing the kernel.
+        - Multiboot 2: Pass over a required EFI boot services tag on BIOS.
+        - AArch64: Disable the MMU before enabling VHE at EL2, and set EL1 up
+          before dropping an application processor to it, as executables could
+          crash at entry otherwise.
+        - RISC-V: Start with an unusable `global_dtb`, and boot EFI entries
+          whatever the device tree options give.
+        - x86: Restore the LVT entries of a local APIC taken out of x2APIC
+          mode, and acknowledge pending interrupts where it cannot be.
+        - Host tool: Leave the partition table alone when uninstalling, rather
+          than putting back the one from the time of installation.
+        - Host tool: Refuse to `bios-install` over an exFAT volume without
+          `--force`, and access devices in whole blocks only.
+        - Miscellaneous bug fixes.
+
+    Miscellaneous:
+        - UEFI/x86-64: Load modules and other files above 4GiB first rather
+          than below it. EFI images still go below.
+        - Require nasm 2.13.02 or later, and mtools 4.0.18 or later for
+          limine-uefi-cd.bin, and build the AArch64 port with GNU as 2.25 and
+          later.
+        - Make only aligned accesses on LoongArch where the compiler has
+          `-mstrict-align`.
+        - `configure` refuses source, build, and install paths that make or
+          Autoconf would misread.
+        - `make check` needs a tree configured with `--enable-tests`, which
+          looks for the tools that the checks need, and takes its Python from
+          PYTHON rather than PYTHON3.
+        - Add `make lint`, which holds changed code to the style guides that
+          CONTRIBUTING.md now points to.
+        - CONTRIBUTING.md says how pull requests are merged and how commits are
+          backported to stable branches.
+        - Update autoconf-toolchain-helper and the Limine boot protocol's
+          specification.
+        - Miscellaneous improvements.
+
 2026-12-16  Mintsuki  <mintsuki@protonmail.com>
 
     *** Release 12.12.0 ***
