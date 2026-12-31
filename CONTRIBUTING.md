@@ -182,3 +182,6 @@ go into it is backported from `trunk` to the stable branch:
   what differs from the commit on `trunk`, unless that is only the simple,
   mechanical resolution of a conflict. This note takes at most three lines,
   besides those of the body that the commit already has.
+- Where the picked commit no longer does what its subject says, such as where
+  only a part of it is taken, the subject is reworded to say what it does on
+  the stable branch.
