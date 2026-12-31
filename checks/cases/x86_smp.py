@@ -170,6 +170,27 @@ def amd_apic_ids_past_15(t):
             t.check(int(fields['ext'], 16) & 4 != 0, f'{who}: 8-bit APIC IDs not enabled ({fields["ext"]})')
 
 
+@check(ports=['uefi-x86-64'], tags=['cc', 'limine-protocol', 'smp'])
+def local_apic_above_4g(t):
+    """A processor whose local APIC is above 4GiB (Intel SDM 325462-093 Vol. 3A,
+    13.4.5), in xAPIC mode, is started and gets that APIC set up. The machine is
+    a guest whose processor hides that from Limine, as only QEMU for guests can
+    have the APIC there."""
+    from cases.chainload import probe_then_limine
+    config = 'timeout: 0\n' + entry('Test', path='boot():/boot/kernel.elf')
+    m = probe_then_limine(t, f'wrmsr:1b:{1 << 39 | 0x900:x}', config,
+                          {'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))}, smp=2, cc='paravisor-snp',
+                          cpu='SapphireRapids,hypervisor=off,phys-bits=46')
+    r = t.kernel_report(m)
+    # EFER.SVME stays set in such a guest.
+    t.expect_eq([failure for failure in r.failures if '.efer_exact: ' not in failure], [], 'payload checks failed')
+    base = int(r['x86.entry'].split('apic_base ')[1], 16)
+    t.expect_eq(base, 1 << 39 | 0x900, 'IA32_APIC_BASE')
+    t.expect_eq((r.int('mp.cpu_count'), r.int('mp.aps_started')), (2, 1), 'the processors listed, and started')
+    lapics = ap_lapics(r)
+    t.expect_eq(len(lapics), 1, 'local APIC states reported')
+
+
 @check(ports=['uefi-ia32', 'uefi-x86-64'], tags=['limine-protocol', 'smp'])
 def nmi_lvt_edge_triggered(t):
     """The LVT entry a MADT NMI structure names takes the structure's

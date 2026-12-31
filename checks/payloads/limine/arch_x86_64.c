@@ -431,7 +431,7 @@ static volatile bool ap_x2apic[MAX_APS];
 
 void arch_prepare_aps(void) {
     if (have_hhdm && !x2apic_mode() && xapic == NULL) {
-        xapic = map_phys(bsp_state[ST_APIC_BASE] & 0xfffff000, 4096);
+        xapic = map_phys(bsp_state[ST_APIC_BASE] & ~(uint64_t)0xfff, 4096);
     }
 }
 
@@ -564,7 +564,7 @@ static void check_lapic(int base_rev) {
     uint64_t base = bsp_state[ST_APIC_BASE];
     fact("x86.apic_mode", "%s", x2apic_mode() ? "x2apic" : "xapic");
     if (!x2apic_mode()) {
-        xapic = map_phys(base & 0xfffff000, 4096);
+        xapic = map_phys(base & ~(uint64_t)0xfff, 4096);
         if (xapic == NULL) {
             check(false, "x86.lapic_map", "could not map the local APIC");
             return;
