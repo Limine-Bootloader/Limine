@@ -285,6 +285,7 @@ override BIOS_IMAGES := \
     a20off:a20off: \
     a20off-noint15:a20off:BREAK_INT15 \
     quirk-badedid:quirks:BAD_EDID \
+    quirk-baseedid:quirks:BASE_EDID \
     quirk-busydate:quirks:CLOCK_BUSY=1,CLOCK_BUSY_CALLS=2 \
     quirk-busytime:quirks:CLOCK_BUSY=2,CLOCK_BUSY_CALLS=2 \
     quirk-busydateagain:quirks:CLOCK_BUSY=3,CLOCK_BUSY_CALLS=2 \

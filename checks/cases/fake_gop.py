@@ -28,6 +28,8 @@ FAKEGOP_DISPLAY_LAST = 0x200
 FAKEGOP_EDID_BAD_CHECKSUM = 0x400
 FAKEGOP_EDID_BAD_HEADER = 0x800
 FAKEGOP_SHARED_PAGE = 0x1000
+FAKEGOP_EDID_HUGE = 0x2000
+FAKEGOP_EDID_TORN = 0x4000
 
 
 def boot_fake_gop(t, extra=''):
@@ -41,19 +43,20 @@ def boot_fake_gop(t, extra=''):
 
 
 def fake_edid():
-    """The probe's EDID: a header, version 1.3, and a first detailed timing
-    of 800x600."""
+    """The probe's EDID: a header, version 1.3, a first detailed timing of
+    800x600, and an extension block."""
     edid = bytearray(128)
     edid[0:8] = b'\0\xff\xff\xff\xff\xff\xff\0'
     edid[18:20] = b'\x01\x03'
     edid[54:62] = bytes((0x64, 0x19, 0x20, 0x00, 0x30, 0x58, 0x00, 0x20))
+    edid[126] = 1
     edid[127] = -sum(edid) & 0xff
-    return bytes(edid)
+    return bytes(edid) + b'\x02\x03\x04' + bytes(124) + b'\xf7'
 
 
 def fake_framebuffer(t, r):
     sizes, hashes = r.multi.get('framebuffer.edid_size', []), r.multi.get('framebuffer.edid_hash', [])
-    t.check(len(sizes) == 2 and sizes[1] == '128' and fnv1a(fake_edid()) in hashes,
+    t.check(len(sizes) == 2 and sizes[1] == '256' and fnv1a(fake_edid()) in hashes,
             f'[spec] the fake framebuffer\'s EDID passed on: sizes {sizes}')
     t.expect_eq(r.int('framebuffer.count'), 2, "the firmware's framebuffer and one fake: the second fake, "
                                                'over the same memory, left out')
@@ -137,6 +140,17 @@ def gop_edid_spoilt(t):
     r = boot_fake_gop_only(t, FAKEGOP_EDID_BAD_HEADER)
     t.expect_eq(r['framebuffer.0'].split()[0], '640x480x16', 'wrong header: the current mode')
     t.expect_eq(r.int('framebuffer.edid_size'), 0, 'wrong header: no EDID passed on')
+
+
+@check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'],
+       each={'size': ('huge', 'torn')})
+def gop_edid_size_wrong(t, size):
+    """[intent] Of an EDID with a size that none has, too large or no whole number
+    of blocks, the base block is used, and passed on."""
+    r = boot_fake_gop_only(t, FAKEGOP_EDID_HUGE if size == 'huge' else FAKEGOP_EDID_TORN)
+    t.expect_eq(r['framebuffer.0'], '800x600x32 pitch=3200 model=1 r=8:0 g=8:8 b=8:16', 'the EDID mode')
+    t.expect_eq((r.int('framebuffer.edid_size'), r['framebuffer.edid_hash']), (128, fnv1a(fake_edid()[:128])),
+                'the EDID passed on')
 
 
 @check(ports=UEFI_PORTS, tags=['limine-protocol', 'gop', 'hostile'])

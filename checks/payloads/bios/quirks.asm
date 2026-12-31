@@ -2,6 +2,7 @@
 ; the first CD's boot image, after giving the BIOS the quirk that one of these
 ; defines picks:
 ;   BAD_EDID: the EDID that VBE/DDC gives has a wrong checksum.
+;   BASE_EDID: VBE/DDC gives the base EDID block whichever is asked for.
 ;   CLEAR_CX: INT 13h clears CX on return from the function given in AH.
 ;   CLOCK_BUSY: of the calls of INT 1Ah AH=02h and AH=04h, CLOCK_BUSY_CALLS in
 ;     a row fail, from that one on, as while the clock is being updated.
@@ -128,6 +129,9 @@ relocated:
     hook 0x10, int10
 %endif
 %ifdef BAD_EDID
+    hook 0x10, int10
+%endif
+%ifdef BASE_EDID
     hook 0x10, int10
 %endif
 %ifdef ODD_PITCH
@@ -410,6 +414,15 @@ int10:
     call far [cs:old_int]
     inc byte [es:di + 127]
     iret
+%endif
+
+%ifdef BASE_EDID
+int10:
+    cmp ax, 0x4f15
+    jne .pass
+    xor dx, dx
+.pass:
+    jmp far [cs:old_int]
 %endif
 
 old_int: dd 0

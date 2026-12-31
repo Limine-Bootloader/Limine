@@ -4,6 +4,7 @@
 #include <lib/fb.h>
 #include <lib/fb_quirks.h>
 #include <lib/misc.h>
+#include <drivers/edid.h>
 #include <drivers/vbe.h>
 #include <drivers/gop.h>
 #include <mm/pmm.h>
@@ -27,7 +28,7 @@ void fb_init(struct fb_info **ret, size_t *_fbs_count,
     if (init_vbe(*ret, target_width, target_height, target_bpp)) {
         *_fbs_count = 1;
 
-        (*ret)->edid = get_edid_info();
+        (*ret)->edid = edid_get(&(*ret)->edid_size);
         size_t mode_count;
         (*ret)->mode_list = vbe_get_mode_list(&mode_count);
         (*ret)->mode_count = mode_count;
