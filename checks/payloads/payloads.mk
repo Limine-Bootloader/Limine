@@ -33,6 +33,8 @@ override LAYOUT_CFLAGS_static_x86_64 := -mcmodel=kernel
 override LAYOUT_LDFLAGS_static := -static
 override LAYOUT_CFLAGS_pie := -fPIE
 override LAYOUT_LDFLAGS_pie := -pie -z text
+override LAYOUT_CFLAGS_pielow := -fPIE
+override LAYOUT_LDFLAGS_pielow := -pie -z text
 override LAYOUT_CFLAGS_pierelr := -fPIE
 override LAYOUT_LDFLAGS_pierelr := -pie -z text
 override LAYOUT_LDFLAGS_pierelr_x86_64 := $(TEST_X86_64_RELR_LDFLAGS)
@@ -54,8 +56,8 @@ override PAGING_TOP_aarch64 := 1
 override PAGING_TOP_riscv64 := 2
 override PAGING_TOP_loongarch64 := 0
 
-# Variant name, layout (static, pie, pierelr or shared), extra defines. Paging
-# values below that use $(ARCH) are expanded per architecture.
+# Variant name, layout (static, pie, pielow, pierelr, or shared), extra
+# defines. Paging values below that use $(ARCH) are expanded per architecture.
 override LIMINE_VARIANTS := \
     full:static: \
     pie:pie: \
@@ -97,6 +99,7 @@ override LIMINE_VARIANTS := \
     reqs1:static:-DTEST_BASE_REVISION=1,-DTEST_REQS_SECTION=1 \
     reqsmax:static:-DTEST_BASE_REVISION=0,-DTEST_REQS_SECTION=2 \
     piereqs0:pie:-DTEST_BASE_REVISION=0,-DTEST_REQS_SECTION=1,-DTEST_DUPLICATE_REQUEST=1 \
+    piealigned:pielow:-DTEST_ALIGNED_DATA=0x10000 \
     pierelr:pierelr: \
     shared:shared:-DTEST_SYMBOLS=1
 
@@ -167,14 +170,15 @@ endef
 
 $(OUT)/limine/static.ld: override LAYOUT_MACROS := -DBASE=0xffffffff80000000 -DPIE=0
 $(OUT)/limine/pie.ld: override LAYOUT_MACROS := -DBASE=0 -DPIE=1
-$(OUT)/limine/static.ld $(OUT)/limine/pie.ld: $(PAYLOADS)/limine/linker.ld.in \
-    $(call VARSFILES,CC_FOR_TARGET)
+$(OUT)/limine/pielow.ld: override LAYOUT_MACROS := -DBASE=0x3000 -DPIE=1
+$(OUT)/limine/static.ld $(OUT)/limine/pie.ld $(OUT)/limine/pielow.ld: \
+    $(PAYLOADS)/limine/linker.ld.in $(call VARSFILES,CC_FOR_TARGET)
 	$(MKDIR_P) $(SH_OUT)/limine
 	$(CC_FOR_TARGET) -E -P -x c -undef $(LAYOUT_MACROS) $< -o '$(call SHESCAPE,$@)'
 
 # $(1) arch, $(2) name, $(3) layout, $(4) defines
 override limine_variant = $(eval $(call program,limine/$(1)/$(2).elf,limine/$(1)/$(2),TEST_$(NAME_$(1)), \
-    $$(OUT)/limine/$(if $(filter static,$(3)),static,pie).ld, \
+    $$(OUT)/limine/$(if $(filter static pielow,$(3)),$(3),pie).ld, \
     $(addprefix $(PAYLOADS)/limine/,kernel.c lib.c fdt.c tpm.c arch_$(1).c entry_$(1).S), \
     -DTEST_VARIANT='"$(2)"' $(subst TOP,$(PAGING_TOP_$(1)),$(subst $(COMMA), ,$(4))), \
     $(LAYOUT_CFLAGS_$(3)) $(LAYOUT_CFLAGS_$(3)_$(1)) -I limine-protocol/include, \

@@ -44,6 +44,7 @@ SECTIONS
     .rela.dyn : { *(.rela.*) } :rodata
     .rela.plt : { *(.rela.plt) } :rodata
     .relr.dyn : { *(.relr.dyn) } :rodata
+    rodata_end = .;
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
