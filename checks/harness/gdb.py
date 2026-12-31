@@ -1,6 +1,7 @@
 import os
 import re
 import socket
+import time
 
 
 class HeldProcessors:
@@ -19,6 +20,13 @@ class HeldProcessors:
         count = len(re.findall('CPU #', machine.hmp('info cpus')))
         running = [n for n in range(count) if n not in held]
         self._send(b'vCont' + b''.join(b';c:p1.%x' % (n + 1) for n in running))
+        # A machine that is stopped drops the keys pressed, and the stub does not
+        # answer once it runs.
+        deadline = time.monotonic() + 30 * machine.timeout_scale
+        while 'running' not in machine.hmp('info status'):
+            if time.monotonic() > deadline:
+                raise TimeoutError('the machine stays stopped')
+            time.sleep(0.05)
 
     def _send(self, packet):
         self.sock.sendall(b'$%s#%02x' % (packet, sum(packet) & 0xff))
