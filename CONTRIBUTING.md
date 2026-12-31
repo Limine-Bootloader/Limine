@@ -148,3 +148,16 @@ In Limine, the `<area>` of a commit message is:
 - For the test suite and nothing else, `checks:`. The checks that come with a
   change are never named: a fix to `drivers/gop` with checks for it is
   `drivers/gop:`, not `drivers/gop, checks:`.
+
+## Merging pull requests
+
+Pull requests are to be merged by a merge commit ("Create a merge commit" on
+GitHub), with the message that GitHub gives it by default, to which the commit
+conventions do not apply.
+
+"Squash and merge" is allowed if and only if the history of the pull request is
+judged to be too messy to be merged as it is, ideally after its author has been
+asked to clean it up. The message of the squashed commit follows the commit
+conventions.
+
+No other way of merging is allowed, "Rebase and merge" included.
