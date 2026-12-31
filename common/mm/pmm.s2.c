@@ -22,6 +22,8 @@ extern symbol bss_end;
 
 bool allocations_disallowed = true;
 
+uint32_t pmm_kept_memory_type = MEMMAP_RESERVED;
+
 #if defined(BIOS)
 static uint64_t rom_memory_base = 0;
 static uint64_t rom_memory_length = 0;

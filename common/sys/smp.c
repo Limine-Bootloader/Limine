@@ -16,6 +16,9 @@
 #if defined(__x86_64__) || defined(__i386__)
 #   include <sys/idt.h>
 #endif
+#if defined(__loongarch__)
+#   include <lib/fb.h>
+#endif
 #include <mm/vmm.h>
 #include <mm/pmm.h>
 #include <mm/mtrr.h>
@@ -40,14 +43,57 @@ extern size_t smp_gate_tdx;
 extern size_t smp_gate_tdx_32;
 #endif
 
-#if defined(UEFI) && !defined(__i386__)
 #define AP_START_TIMEOUT_US 5000000
 #define AP_START_STALL_US 100
+
+// Answers to a processor that has reported in
+#define AP_ANSWER_GO ((uint8_t)1)
+#define AP_ANSWER_STAY ((uint8_t)2)
+
+// A processor can still report in long after it was given up on, and stays in
+// its copy of the start code then, so the kernel must never get that.
+static void keep_start_code(const void *copy, uint64_t size) {
+    uint64_t length = ALIGN_UP(size, 4096, return);
+    memmap_alloc_range(
+        (uintptr_t)copy, length, pmm_kept_memory_type, MEMMAP_BOOTLOADER_RECLAIMABLE, true, false,
+        false
+    );
+}
+
+#if !defined(__x86_64__) && !defined(__i386__)
+static bool wait_for_flag(uint64_t *flag) {
+    for (size_t i = 0; i < AP_START_TIMEOUT_US / AP_START_STALL_US; i++) {
+#if defined(__aarch64__)
+        // The processor reports in with its caches off.
+        asm volatile (
+            "dc civac, %[flag]\n\t"
+            "dsb sy"
+            :
+            : [flag] "r"(flag)
+            : "memory"
+        );
+#endif
+        if (locked_read(flag) != 0) {
+            return true;
+        }
+        stall(AP_START_STALL_US);
+    }
+    return false;
+}
+
+static void answer_ap(uint64_t *answer, uint64_t value) {
+    *(volatile uint64_t *)answer = value;
+#if defined(__aarch64__)
+    clean_dcache_poc((uintptr_t)answer, (uintptr_t)answer + sizeof(uint64_t));
+#endif
+}
 #endif
 
 #if defined(__x86_64__) || defined(__i386__)
 
 struct trampoline_passed_info {
+    uint8_t smp_tpl_reported_in;
+    uint8_t smp_tpl_answer;
     uint8_t  smp_tpl_booted_flag;
     uint8_t  smp_tpl_target_mode;
     uint32_t smp_tpl_pagemap;
@@ -64,6 +110,18 @@ bool smp_configure_apic = false;
 
 static void *trampoline = NULL;
 static struct trampoline_passed_info *passed_info = NULL;
+
+#define SIPI_TIMEOUT_US 1000000
+
+static bool wait_for_flag(uint8_t *flag) {
+    for (size_t i = 0; i < SIPI_TIMEOUT_US / AP_START_STALL_US; i++) {
+        if (locked_read(flag) != 0) {
+            return true;
+        }
+        stall(AP_START_STALL_US);
+    }
+    return false;
+}
 
 // Intel SDM 325462-093 Vol. 3A, 11.4.4.1
 static void send_init_and_sipis(uint32_t lapic_id, bool x2apic) {
@@ -383,6 +441,8 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
         trampoline = conv_mem_alloc(smp_trampoline_size);
 
         memcpy(trampoline, smp_trampoline_start, smp_trampoline_size);
+        uintptr_t end = (uintptr_t)trampoline + smp_trampoline_size;
+        passed_info = (void *)(end - sizeof(struct trampoline_passed_info));
     }
 
     static void *temp_stack = NULL;
@@ -390,11 +450,8 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
         temp_stack = ext_mem_alloc(8192);
     }
 
-    if (passed_info == NULL) {
-        passed_info = (void *)(((uintptr_t)trampoline + smp_trampoline_size)
-                               - sizeof(struct trampoline_passed_info));
-    }
-
+    passed_info->smp_tpl_reported_in = 0;
+    passed_info->smp_tpl_answer = 0;
     passed_info->smp_tpl_info_struct = (uint32_t)(uintptr_t)info_struct;
     passed_info->smp_tpl_booted_flag = 0;
     passed_info->smp_tpl_pagemap     = pagemap;
@@ -411,6 +468,8 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
         ? (uint64_t)(uintptr_t)lapic_configure_handoff_state : 0;
 #if defined(UEFI) && defined(__x86_64__)
     if (cc_state_protected()) {
+        // The gate only lets through the processor that is waited for.
+        passed_info->smp_tpl_answer = AP_ANSWER_GO;
         passed_info->smp_tpl_target_mode |= 1 << 7;
         passed_info->smp_tpl_mtrr_restore = (uintptr_t)init_protected_ap;
         passed_info->smp_tpl_lapic_setup = 0;
@@ -436,14 +495,18 @@ static bool smp_start_ap(uint32_t lapic_id, struct gdtr *gdtr,
 
     send_init_and_sipis(lapic_id, x2apic);
 
-    for (int i = 0; i < 100; i++) {
-        if (locked_read(&passed_info->smp_tpl_booted_flag) == 1) {
-            return true;
-        }
-        stall(10000);
+    if (!wait_for_flag(&passed_info->smp_tpl_reported_in)) {
+        locked_write(&passed_info->smp_tpl_answer, AP_ANSWER_STAY);
+        keep_start_code(trampoline, smp_trampoline_size);
+        trampoline = NULL;
+        return false;
     }
 
-    return false;
+    locked_write(&passed_info->smp_tpl_answer, AP_ANSWER_GO);
+    if (!wait_for_flag(&passed_info->smp_tpl_booted_flag)) {
+        panic(false, "smp: The AP with LAPIC ID %u stopped responding as it started", lapic_id);
+    }
+    return true;
 }
 
 // A processor described by both structures is one CPU, and the x2APIC one is
@@ -746,6 +809,9 @@ struct limine_mp_info *init_smp(size_t   *cpu_count,
 #elif defined(__aarch64__)
 
 struct trampoline_passed_info {
+    uint64_t smp_tpl_reported_in;
+    uint64_t smp_tpl_answer;
+
     uint64_t smp_tpl_drop_to_el1;
 
     uint64_t smp_tpl_ap_el;
@@ -786,18 +852,17 @@ static bool try_start_ap(int boot_method, uint64_t method_ptr,
                          uint64_t hhdm_offset, bool drop_to_el1) {
     // Prepare the trampoline
     static void *trampoline = NULL;
+    static struct trampoline_passed_info *passed_info = NULL;
     if (trampoline == NULL) {
         trampoline = ext_mem_alloc(smp_trampoline_size);
 
         memcpy(trampoline, smp_trampoline_start, smp_trampoline_size);
+        uintptr_t end = (uintptr_t)trampoline + 0x1000;
+        passed_info = (void *)(end - sizeof(struct trampoline_passed_info));
     }
 
-    static struct trampoline_passed_info *passed_info = NULL;
-    if (passed_info == NULL) {
-        passed_info = (void *)(((uintptr_t)trampoline + 0x1000)
-                               - sizeof(struct trampoline_passed_info));
-    }
-
+    passed_info->smp_tpl_reported_in = 0;
+    passed_info->smp_tpl_answer = 0;
     passed_info->smp_tpl_info_struct = (uint64_t)(uintptr_t)info_struct;
     passed_info->smp_tpl_booted_flag = 0;
     passed_info->smp_tpl_ap_el       = 0;
@@ -889,32 +954,38 @@ static bool try_start_ap(int boot_method, uint64_t method_ptr,
             panic(false, "Invalid boot method specified");
     }
 
-    for (int i = 0; i < AP_START_TIMEOUT_US / AP_START_STALL_US; i++) {
-        // We do not need cache invalidation here as by the time the AP gets to
-        // set this flag, it has enabled its caches
-
-        if (locked_read(&passed_info->smp_tpl_booted_flag) == 1) {
-            uint64_t ap_el = locked_read(&passed_info->smp_tpl_ap_el);
-            uint64_t target_el = drop_to_el1 ? 1 : (uint64_t)current_el();
-            if (ap_el != target_el) {
-                panic(false, "smp: AP settled at EL%u but the kernel is entered at EL%u",
-                      (uint32_t)ap_el, (uint32_t)target_el);
-            }
-            return true;
+    if (!wait_for_flag(&passed_info->smp_tpl_reported_in)) {
+        // A Realm's host may only run the processor once the kernel runs.
+        if (boot_method == BOOT_WITH_PSCI_SMC && cc_guest_name() != NULL) {
+            panic(
+                false, "smp: The Realm's host does not run the processor with MPIDR %X",
+                info_struct->mpidr
+            );
         }
-        stall(AP_START_STALL_US);
+
+        answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_STAY);
+        keep_start_code(trampoline, smp_trampoline_size);
+        trampoline = NULL;
+        return false;
     }
 
-    // A Realm's host may only run the processor once the kernel has this
-    // memory.
-    if (boot_method == BOOT_WITH_PSCI_SMC && cc_guest_name() != NULL) {
+    answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_GO);
+    if (!wait_for_flag(&passed_info->smp_tpl_booted_flag)) {
         panic(
-            false, "smp: The Realm's host does not run the processor with MPIDR %X",
+            false, "smp: The AP with MPIDR %X stopped responding as it started",
             info_struct->mpidr
         );
     }
 
-    return false;
+    uint64_t ap_el = locked_read(&passed_info->smp_tpl_ap_el);
+    uint64_t target_el = drop_to_el1 ? 1 : (uint64_t)current_el();
+    if (ap_el != target_el) {
+        panic(
+            false, "smp: AP settled at EL%u but the kernel is entered at EL%u",
+            (uint32_t)ap_el, (uint32_t)target_el
+        );
+    }
+    return true;
 }
 
 static struct limine_mp_info *try_acpi_smp(size_t   *cpu_count,
@@ -1318,35 +1389,55 @@ struct limine_mp_info *init_smp(void     *dtb,
 #elif defined(__riscv)
 
 struct trampoline_passed_info {
+    uint64_t smp_tpl_reported_in;
+    uint64_t smp_tpl_answer;
     uint64_t smp_tpl_booted_flag;
     uint64_t smp_tpl_satp;
     uint64_t smp_tpl_info_struct;
     uint64_t smp_tpl_hhdm_offset;
 };
 
+// The trampoline follows it, and holds what stvec points to.
+_Static_assert(
+    sizeof(struct trampoline_passed_info) % 16 == 0, "The trampoline would lose its alignment."
+);
+
 static bool smp_start_ap(size_t hartid, size_t satp, struct limine_mp_info *info_struct,
                          uint64_t hhdm_offset) {
-    static struct trampoline_passed_info passed_info;
+    static struct trampoline_passed_info *passed_info = NULL;
+    size_t size = sizeof(struct trampoline_passed_info) + smp_trampoline_size;
+    if (passed_info == NULL) {
+        passed_info = ext_mem_alloc(size);
+        memcpy(passed_info + 1, smp_trampoline_start, smp_trampoline_size);
+    }
 
-    passed_info.smp_tpl_booted_flag = 0;
-    passed_info.smp_tpl_satp        = satp;
-    passed_info.smp_tpl_info_struct = (uint64_t)info_struct;
-    passed_info.smp_tpl_hhdm_offset = hhdm_offset;
+    passed_info->smp_tpl_reported_in = 0;
+    passed_info->smp_tpl_answer = 0;
+    passed_info->smp_tpl_booted_flag = 0;
+    passed_info->smp_tpl_satp = satp;
+    passed_info->smp_tpl_info_struct = (uintptr_t)info_struct;
+    passed_info->smp_tpl_hhdm_offset = hhdm_offset;
 
     asm volatile ("fence w,w" ::: "memory");
 
-    struct sbiret ret = sbi_hart_start(hartid, (size_t)smp_trampoline_start, (size_t)&passed_info);
+    uintptr_t trampoline = (uintptr_t)(passed_info + 1);
+    struct sbiret ret = sbi_hart_start(hartid, trampoline, (uintptr_t)passed_info);
     if (ret.error != SBI_SUCCESS)
         return false;
 
-    for (int i = 0; i < AP_START_TIMEOUT_US / AP_START_STALL_US; i++) {
-        if (locked_read(&passed_info.smp_tpl_booted_flag) == 1)
-            return true;
-
-        stall(AP_START_STALL_US);
+    if (!wait_for_flag(&passed_info->smp_tpl_reported_in)) {
+        answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_STAY);
+        keep_start_code(passed_info, size);
+        passed_info = NULL;
+        return false;
     }
 
-    return false;
+    answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_GO);
+    if (!wait_for_flag(&passed_info->smp_tpl_booted_flag)) {
+        uint64_t id = hartid;
+        panic(false, "smp: The AP with hart ID %U stopped responding as it started", id);
+    }
+    return true;
 }
 
 struct limine_mp_info *init_smp(size_t *cpu_count, pagemap_t pagemap, uint64_t hhdm_offset) {
@@ -1403,15 +1494,19 @@ struct limine_mp_info *init_smp(size_t *cpu_count, pagemap_t pagemap, uint64_t h
 #define MADT_ENTRY_CORE_PIC 17
 
 struct trampoline_passed_info {
+    uint64_t smp_tpl_reported_in;
+    uint64_t smp_tpl_answer;
     uint64_t smp_tpl_booted_flag;
     uint64_t smp_tpl_info_struct;
     uint64_t smp_tpl_pgd_low;
     uint64_t smp_tpl_pgd_high;
     uint64_t smp_tpl_hhdm_offset;
     uint64_t smp_tpl_temp_stack;
+    uint64_t smp_tpl_spinup;
+    uint64_t smp_tpl_resume;
 };
 
-struct trampoline_passed_info loongarch_smp_passed_info;
+extern symbol smp_trampoline_resume;
 
 static inline uint32_t loongarch_phys_id(void) {
     return csr_read32(LOONGARCH_CSR_CPUID);
@@ -1476,30 +1571,50 @@ static bool smp_start_ap(uint32_t phys_id, struct limine_mp_info *info_struct,
         temp_stack = ext_mem_alloc(8192);
     }
 
-    loongarch_smp_passed_info.smp_tpl_booted_flag = 0;
-    loongarch_smp_passed_info.smp_tpl_info_struct = (uint64_t)(uintptr_t)info_struct;
-    loongarch_smp_passed_info.smp_tpl_pgd_low     = pgd_low;
-    loongarch_smp_passed_info.smp_tpl_pgd_high    = pgd_high;
-    loongarch_smp_passed_info.smp_tpl_hhdm_offset = hhdm_offset;
-    loongarch_smp_passed_info.smp_tpl_temp_stack  = (uint64_t)(uintptr_t)temp_stack + 8192;
+    static struct trampoline_passed_info *passed_info = NULL;
+    size_t size = sizeof(struct trampoline_passed_info) + smp_trampoline_size;
+    if (passed_info == NULL) {
+        passed_info = ext_mem_alloc(size);
+        memcpy(passed_info + 1, smp_trampoline_start, smp_trampoline_size);
+        // A parked processor may fetch uncached, which goes to memory alone
+        // (LoongArch Vol. 1 v1.11, 2.1.7).
+        (void)fb_flush(passed_info, size);
+    }
+
+    uintptr_t trampoline = (uintptr_t)(passed_info + 1);
+    uintptr_t resume_offset = (uintptr_t)smp_trampoline_resume - (uintptr_t)smp_trampoline_start;
+
+    passed_info->smp_tpl_reported_in = 0;
+    passed_info->smp_tpl_answer = 0;
+    passed_info->smp_tpl_booted_flag = 0;
+    passed_info->smp_tpl_info_struct = (uintptr_t)info_struct;
+    passed_info->smp_tpl_pgd_low = pgd_low;
+    passed_info->smp_tpl_pgd_high = pgd_high;
+    passed_info->smp_tpl_hhdm_offset = hhdm_offset;
+    passed_info->smp_tpl_temp_stack = (uintptr_t)temp_stack + 8192;
+    passed_info->smp_tpl_spinup = (uintptr_t)loongarch_spinup;
+    passed_info->smp_tpl_resume = trampoline + resume_offset;
 
     // IOCSR writes count as stores (LoongArch Vol. 1 7.4.4), so DBAR 0 keeps
     // the release below behind these stores becoming visible (2.2.8.1).
     asm volatile ("dbar 0" ::: "memory");
 
-    uint64_t trampoline_entry = (uint64_t)(uintptr_t)smp_trampoline_start;
-
-    if (!release_parked_ap(phys_id, trampoline_entry)) {
+    if (!release_parked_ap(phys_id, trampoline)) {
         return false;
     }
 
-    for (int i = 0; i < AP_START_TIMEOUT_US / AP_START_STALL_US; i++) {
-        if (locked_read(&loongarch_smp_passed_info.smp_tpl_booted_flag) == 1)
-            return true;
-        stall(AP_START_STALL_US);
+    if (!wait_for_flag(&passed_info->smp_tpl_reported_in)) {
+        answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_STAY);
+        keep_start_code(passed_info, size);
+        passed_info = NULL;
+        return false;
     }
 
-    return false;
+    answer_ap(&passed_info->smp_tpl_answer, AP_ANSWER_GO);
+    if (!wait_for_flag(&passed_info->smp_tpl_booted_flag)) {
+        panic(false, "smp: The AP with core ID %u stopped responding as it started", phys_id);
+    }
+    return true;
 }
 
 static struct limine_mp_info *try_acpi_smp(size_t *cpu_count, uint32_t *bsp_phys_id,

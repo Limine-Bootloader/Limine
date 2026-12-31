@@ -1,5 +1,7 @@
 #include <lib/macros.aarch64_asm.h>
 
+.set tpl_reported_in, -96
+.set tpl_answer, -88
 .set tpl_drop_to_el1, -80
 .set tpl_ap_el, -72
 .set tpl_booted_flag, -64
@@ -22,6 +24,20 @@ smp_trampoline_start:
 
     // Address to next page (since our offsets into the boot data are negative)
     add x1, x30, #0xFFC
+
+    mov x0, #1
+    str x0, [x1, tpl_reported_in]
+    dsb sy
+.Lwait:
+    yield
+    ldr x0, [x1, tpl_answer]
+    cbz x0, .Lwait
+    cmp x0, #1
+    b.eq .Lgo
+.Lstay:
+    wfi
+    b .Lstay
+.Lgo:
 
     ldr x0, [x1, tpl_info_struct]
     ldr x2, [x1, tpl_sctlr]
