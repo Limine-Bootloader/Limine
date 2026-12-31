@@ -276,6 +276,44 @@ size_t get_trailing_zeros(uint64_t val) {
     return 64;
 }
 
+// Gives a copy of the file, which is only read once, so that a tree that is
+// asked for again, such as to be measured, is the one that was used.
+static void *load_device_tree(char *path, size_t *size) {
+    static char *loaded_path = NULL;
+    static void *loaded = NULL;
+    static size_t loaded_size = 0;
+
+    if (loaded_path == NULL || strcmp(loaded_path, path) != 0) {
+        // A URI the parser refuses panics whatever required says, since
+        // ignoring one would silently drop a hash the config asked for.
+        struct file_handle *file;
+#if defined(__i386__)
+        file = uri_open(path, MEMMAP_BOOTLOADER_RECLAIMABLE, false, NULL, NULL);
+#else
+        file = uri_open(path, MEMMAP_BOOTLOADER_RECLAIMABLE, false);
+#endif
+        if (file == NULL) {
+            return NULL;
+        }
+
+        if (loaded_path != NULL) {
+            pmm_free(loaded_path, strlen(loaded_path) + 1);
+            pmm_free(loaded, loaded_size);
+        }
+        loaded_path = strdup(path);
+        loaded = file->fd;
+        loaded_size = file->size;
+        fclose(file);
+
+        printv("dtb: loaded dtb from file `%#`\n", path);
+    }
+
+    void *copy = ext_mem_alloc(loaded_size);
+    memcpy(copy, loaded, loaded_size);
+    *size = loaded_size;
+    return copy;
+}
+
 void *get_device_tree_blob(const char *config, size_t extra_size,
                            bool measure, bool required) {
     int ret;
@@ -295,23 +333,13 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
             }
         }
         if (dtb_path != NULL) {
-            // A URI the parser refuses panics whatever required says, since
-            // ignoring one would silently drop a hash the config asked for.
-            struct file_handle *dtb_file = uri_open(dtb_path, MEMMAP_BOOTLOADER_RECLAIMABLE, false
-#if defined(__i386__)
-                , NULL, NULL
-#endif
-            );
+            dtb = load_device_tree(dtb_path, &size);
 
-            if (dtb_file == NULL && required) {
+            if (dtb == NULL && required) {
                 panic(soft_panic, "dtb: Failed to open device tree blob with path `%#`. Is the path correct?", dtb_path);
             }
 
-            if (dtb_file != NULL) {
-                dtb = dtb_file->fd;
-                size = dtb_file->size;
-                fclose(dtb_file);
-
+            if (dtb != NULL) {
                 ret = fdt_check_full(dtb, size);
                 if (ret != 0) {
                     if (required) {
@@ -331,8 +359,6 @@ void *get_device_tree_blob(const char *config, size_t extra_size,
                                 dtb, size, "dtb_path: ", dtb_path);
                 }
 #endif
-
-                printv("dtb: loaded dtb at %p from file `%#`\n", dtb, dtb_path);
             }
         }
     }

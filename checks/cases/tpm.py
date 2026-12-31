@@ -255,6 +255,24 @@ def tpm_cc_measurements(t):
     t.expect_eq(msg, 'tpm: refusing to boot with an unmeasured component', 'any other key panics')
 
 
+@check(ports=UEFI_PORTS, tags=['tpm', 'dtb'], each={'variant': ('full',)})
+def tpm_device_tree(t, variant):
+    """The tree of dtb_path is measured into PCR 8 and 9 (USAGE.md) [spec]. Its
+    file is read once, so that no other tree is measured [intent]."""
+    from cases.dtb import tree
+    path, dtb = 'boot():/t.dtb', tree(t, 'measured')
+    config = 'timeout: 0\nserial: yes\nverbose: yes\nmeasured_boot: yes\n' + entry(
+        'Test', path='boot():/kernel.elf', extra=f'dtb_path: {path}')
+    m = cc_boot(t, 0, config, {'/kernel.elf': HostFile(kernel_file(t, variant)), '/t.dtb': dtb})
+    t.kernel_report(m)
+    evs = [e for e in cc_extends(m.stream(t.kernel_channel).text()) if e[-1].startswith('dtb_path: ')]
+    want = [(pcr, 3, EV_IPL, int(fnv1a(data), 16), len(data), f'dtb_path: {path}')
+            for pcr, data in ((8, path.encode()), (9, dtb))]
+    t.expect_eq(evs, want, '[spec] the events of the device tree')
+    log = ESCAPES.sub('', m.stream('serial').text())
+    t.expect_eq(log.count('loaded dtb from file'), 1, 'reads of the file')
+
+
 @check(ports=UEFI_PORTS, tags=['tpm', 'linux'])
 def tpm_cc_event_log(t):
     """A kernel gets the event log of a CC measurement protocol, with what

@@ -7,6 +7,7 @@
 #include <sys/cpu.h>
 #include <sys/e820.h>
 #include <lib/acpi.h>
+#include <lib/fdt.h>
 #include <lib/misc.h>
 #include <lib/libc.h>
 #include <lib/print.h>
@@ -23,6 +24,18 @@ extern symbol bss_end;
 bool allocations_disallowed = true;
 
 uint32_t pmm_kept_memory_type = MEMMAP_RESERVED;
+
+struct reserved_range {
+    uint64_t base;
+    uint64_t top;
+};
+
+#define RESERVED_RANGES_PER_PAGE ((size_t)(4096 / sizeof(struct reserved_range)))
+
+static struct reserved_range *reserved_ranges = NULL;
+static size_t reserved_ranges_count = 0;
+
+static void reserve_again(uint64_t base, uint64_t top);
 
 #if defined(BIOS)
 static uint64_t rom_memory_base = 0;
@@ -94,6 +107,7 @@ void *conv_mem_alloc(uint64_t count) {
                     rom_memory_base, rom_memory_length, MEMMAP_USABLE, MEMMAP_RESERVED, true,
                     false, false
                 );
+                reserve_again(rom_memory_base, rom_memory_base + rom_memory_length);
                 base = rom_memory_base;
                 rom_memory_length = 0;
                 continue;
@@ -942,6 +956,11 @@ void init_memmap(void) {
     }
 #endif
 
+    // Without no-map, firmware lists it as boot services data (Devicetree
+    // Specification v0.4, 3.5.4), which kernels get, and not all firmware
+    // lists it.
+    fdt_reserve_firmware_memory();
+
     // Page 0 sits at the null pointer and must never be handed out. Left to
     // the firmware, it still reaches kernels, typed by the final EFI memory map.
     memmap_alloc_range(0, PAGE_SIZE, MEMMAP_EFI_RECLAIMABLE, MEMMAP_USABLE, false, false, false);
@@ -1231,6 +1250,7 @@ void pmm_free(void *ptr, uint64_t count) {
     if (allocations_disallowed)
         panic(false, "Memory allocations disallowed");
     memmap_alloc_range((uintptr_t)ptr, count, MEMMAP_USABLE, 0, false, false, true);
+    reserve_again((uintptr_t)ptr, (uintptr_t)ptr + count);
 }
 
 void *pmm_realloc(void *old_ptr, uint64_t old_size, uint64_t new_size) {
@@ -1639,4 +1659,67 @@ bool memmap_alloc_range(uint64_t base, uint64_t length, uint32_t type, uint32_t 
 #endif
 
     return memmap_alloc_range_in(memmap, &memmap_entries, base, length, type, overlay_type, do_panic, simulation, new_entry);
+}
+
+// Reserves what is free of a range, and gives what is allocated the type
+// used_type.
+static void retype_range(uint64_t base, uint64_t top, uint32_t used_type) {
+    for (size_t i = 0; i < memmap_entries; i++) {
+        uint32_t type = memmap[i].type;
+        uint32_t new_type;
+        if (type == MEMMAP_USABLE || type == MEMMAP_EFI_RECLAIMABLE) {
+            new_type = MEMMAP_RESERVED;
+        } else if (type == MEMMAP_BOOTLOADER_RECLAIMABLE && used_type != type) {
+            new_type = used_type;
+        } else {
+            continue;
+        }
+
+        uint64_t entry_top = CHECKED_ADD(memmap[i].base, memmap[i].length, continue);
+        uint64_t piece_base = MAX(memmap[i].base, base);
+        uint64_t piece_top = MIN(entry_top, top);
+        if (piece_base >= piece_top) {
+            continue;
+        }
+
+        // Not through memmap_alloc_range(), which would claim it.
+        uint64_t length = piece_top - piece_base;
+        memmap_alloc_range_in(
+            memmap, &memmap_entries, piece_base, length, new_type, type, true, false, false
+        );
+        // This moves entries, so start over.
+        i = (size_t)-1;
+    }
+}
+
+// For memory that was just made usable.
+static void reserve_again(uint64_t base, uint64_t top) {
+    for (size_t i = 0; i < reserved_ranges_count; i++) {
+        const struct reserved_range *range = &reserved_ranges[i];
+        if (range->base < top && range->top > base) {
+            retype_range(range->base, range->top, MEMMAP_BOOTLOADER_RECLAIMABLE);
+        }
+    }
+}
+
+void pmm_reserve_range(uint64_t base, uint64_t top) {
+    base = ALIGN_DOWN(base, (uint64_t)PAGE_SIZE);
+    top = ALIGN_UP(top, (uint64_t)PAGE_SIZE, return);
+    retype_range(base, top, MEMMAP_BOOTLOADER_RECLAIMABLE);
+
+    // Nothing that init_memmap() reserves is allocated, to be freed later.
+    if (allocations_disallowed) {
+        return;
+    }
+    if (reserved_ranges_count % RESERVED_RANGES_PER_PAGE == 0) {
+        size_t size = reserved_ranges_count * sizeof(struct reserved_range);
+        reserved_ranges = pmm_realloc(reserved_ranges, size, size + PAGE_SIZE);
+    }
+    reserved_ranges[reserved_ranges_count++] = (struct reserved_range){ base, top };
+}
+
+void pmm_retype_reserved_ranges(void) {
+    for (size_t i = 0; i < reserved_ranges_count; i++) {
+        retype_range(reserved_ranges[i].base, reserved_ranges[i].top, pmm_kept_memory_type);
+    }
 }

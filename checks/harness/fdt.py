@@ -25,7 +25,9 @@ def _pad(b):
     return b + bytes(-len(b) % 4)
 
 
-def blob(root, boot_cpuid=0):
+def blob(root, boot_cpuid=0, reservations=()):
+    """The tree of root. reservations holds the (address, size) of each entry
+    of its memory reservation block."""
     strings = bytearray()
     offsets = {}
 
@@ -47,7 +49,7 @@ def blob(root, boot_cpuid=0):
         return out + struct.pack('>I', END_NODE)
 
     structure = node('', root) + struct.pack('>I', END)
-    rsvmap = bytes(16)
+    rsvmap = b''.join(struct.pack('>QQ', *entry) for entry in reservations) + bytes(16)
     off_rsvmap = 40
     off_struct = off_rsvmap + len(rsvmap)
     off_strings = off_struct + len(structure)

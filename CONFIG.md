@@ -319,7 +319,8 @@ Editor control options:
   * `paging_mode` - Equivalent to setting both `max_paging_mode` and
     `min_paging_mode` to the same value.
   * `dtb_path` - A device tree blob to pass instead of the one provided by the
-    firmware.
+    firmware. The memory that it reserves is reserved in the memory map,
+    whether or not the executable asks for the blob.
 
 * multiboot1 and multiboot2 protocols:
   * `path` - The path of the executable.

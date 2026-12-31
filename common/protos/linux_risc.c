@@ -722,6 +722,12 @@ noreturn void linux_load(char *config, char *cmdline) {
                     cmdline, strlen(cmdline), "cmdline: ", cmdline);
     }
 
+    // Nothing goes where the tree that the kernel gets reserves memory.
+    const void *device_tree = get_device_tree_blob(config, 0, false, false);
+    if (device_tree != NULL) {
+        fdt_reserve_memory(device_tree);
+    }
+
     struct file_handle *kernel_file;
 
     char *kernel_path = config_get_value(config, 0, "PATH");

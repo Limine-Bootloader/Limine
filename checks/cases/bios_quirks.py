@@ -39,9 +39,9 @@ def record_disk(t, record, free_kib=0):
     return Drive(path, bootindex=1)
 
 
-def quirk_machine(t, quirk, cd=False, free_kib=0, timeout='0', globals_='', extra_entry='', **machine):
+def quirk_machine(t, quirk, cd=False, free_kib=0, timeout='0', globals_='', extra_entry='', files=None, **machine):
     """Boot the check executable from the second disk, or from a CD."""
-    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full'))})
+    tree = Tree({'/boot/kernel.elf': HostFile(kernel_file(t, 'full')), **(files or {})})
     t.limine_files(f'timeout: {timeout}\n{globals_}'
                    + entry('Test', path='boot():/boot/kernel.elf', cmdline='x', extra=extra_entry), tree)
     if cd:
