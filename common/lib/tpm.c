@@ -419,12 +419,11 @@ static bool final_events_reader(struct log_reader *r, uint64_t *count) {
     return true;
 }
 
-// The final events table repeats every event logged since the first
-// GetEventLog call (TCG EFI Protocol Specification Level 00 Revision 00.13,
-// section 7; UEFI 2.11 section 38.3), so the events it holds at capture are
-// the newest ones of the captured log. Gives their number and size, unless
-// that cannot be established: an OS then replays them all, and a duplicated
-// event does less harm than a lost one.
+// The final events table holds every event since the first GetEventLog call
+// (TCG EFI Protocol Specification Level 00 Revision 00.13, section 7; UEFI
+// 2.11 section 38.3). Gives the count and size of all events in it at capture,
+// in the log or not, as Linux's EFI stub counts them. Both stay 0 if the table
+// cannot be read. Returns whether the log ends with these events.
 static bool tcg_final_events_preboot(const uint8_t *log_data, size_t log_size,
     const struct tcg_digest_sizes *sizes, uint64_t *count, size_t *total_size) {
     struct log_reader r;
@@ -433,8 +432,7 @@ static bool tcg_final_events_preboot(const uint8_t *log_data, size_t log_size,
         return false;
     }
     const uint8_t *events = r.data + r.pos;
-    size_t limit = log_size - tcg_pcr_event_size(log_data, log_size);
-    limit = MIN(limit, r.size - r.pos);
+    size_t limit = MIN((size_t)TCG_LOG_MAX_SIZE, r.size - r.pos);
     size_t total = 0;
 
     for (size_t i = 0; i < entries; i++) {
@@ -445,13 +443,11 @@ static bool tcg_final_events_preboot(const uint8_t *log_data, size_t log_size,
         total += size;
     }
 
-    if (memcmp(events, log_data + log_size - total, total) != 0) {
-        return false;
-    }
-
     *count = entries;
     *total_size = total;
-    return true;
+
+    size_t log_events_size = log_size - tcg_pcr_event_size(log_data, log_size);
+    return total <= log_events_size && memcmp(events, log_data + log_size - total, total) == 0;
 }
 
 static bool tcg2_get_event_log(uint32_t *format, efi_physical_address *location,
@@ -502,8 +498,8 @@ static size_t event_log_capacity;
 static size_t event_log_preboot_size;
 static bool event_log_truncated;
 
-// Set where the log is known to end with the first event_log_preboot_count
-// events of the final events table, which take event_log_preboot_size bytes.
+// Set where the log is not truncated and ends with the first
+// event_log_preboot_count events of the final events table.
 static bool event_log_appendable;
 static uint64_t event_log_preboot_count;
 static struct tcg_digest_sizes event_log_digest_sizes;
@@ -566,15 +562,15 @@ static bool event_log_capture(void) {
         memcpy(copy, log_data, size);
     }
 
-    // A truncated log can lack events that the final events table holds.
     size_t preboot_size = 0;
     uint64_t preboot_count = 0;
     bool appendable = false;
     if (truncated) {
         printv("tpm: firmware event log is truncated\n");
-    } else if (format == EFI_TCG2_EVENT_LOG_FORMAT_TCG_2 && size != 0) {
-        appendable = tcg_final_events_preboot(copy, size, &sizes,
-            &preboot_count, &preboot_size);
+    }
+    if (format == EFI_TCG2_EVENT_LOG_FORMAT_TCG_2 && size != 0) {
+        bool in_log = tcg_final_events_preboot(copy, size, &sizes, &preboot_count, &preboot_size);
+        appendable = in_log && !truncated;
     }
 
     event_log_format = format;
