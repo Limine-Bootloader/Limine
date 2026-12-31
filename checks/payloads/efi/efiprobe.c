@@ -1136,8 +1136,9 @@ static void install_faketcg2(void) {
 // A CC measurement protocol over no hardware, reporting each call, that maps
 // PCRs to MRs as Intel TDX does. Flags: 1 has MapPcrToMrIndex() fail, 2
 // HashLogExtendEvent(), 4 GetEventLog(); 8 has HashLogExtendEvent() report the
-// event log full; 10 no SHA-2, 20 no TCG 2.0 log, 100 failed query, 200 keeps
-// an event log, 800 old protocol.
+// event log full, and GetEventLog() a truncated log; 10 no SHA-2, 20 no TCG
+// 2.0 log, 100 failed query, 200 keeps an event log and a final events table,
+// only the latter getting events with 8, 800 old protocol.
 static uint32_t fakecc_flags;
 
 #define FAKECC_KEEPS_LOG 0x200
@@ -1254,7 +1255,7 @@ EFI_API static efi_status fakecc_event_log(
     }
     *location = (uintptr_t)fakecc_log;
     *last = (uintptr_t)fakecc_log_last;
-    *truncated = false;
+    *truncated = (fakecc_flags & 8) != 0;
     return EFI_SUCCESS;
 }
 
@@ -1275,8 +1276,9 @@ EFI_API static efi_status fakecc_extend(
     if ((fakecc_flags & 2) != 0) {
         return EFI_DEVICE_ERROR;
     }
+    efi_status status = (fakecc_flags & 8) != 0 ? EFI_VOLUME_FULL : EFI_SUCCESS;
     if (fakecc_log == NULL) {
-        return (fakecc_flags & 8) != 0 ? EFI_VOLUME_FULL : EFI_SUCCESS;
+        return status;
     }
 
     uint32_t mr_index = event->header.mr_index;
@@ -1287,13 +1289,17 @@ EFI_API static efi_status fakecc_extend(
     if (size > (size_t)(final_top - fakecc_final_end)) {
         return EFI_VOLUME_FULL;
     }
-    fakecc_log_last = fakecc_log_end;
-    fakecc_log_end = fakecc_write_record(fakecc_log_end, mr_index, event_type, event->event, size);
+    if (status == EFI_SUCCESS) {
+        fakecc_log_last = fakecc_log_end;
+        fakecc_log_end = fakecc_write_record(
+            fakecc_log_end, mr_index, event_type, event->event, size
+        );
+    }
     fakecc_final_end = fakecc_write_record(
         fakecc_final_end, mr_index, event_type, event->event, size
     );
     fakecc_final->number_of_events++;
-    return EFI_SUCCESS;
+    return status;
 }
 
 EFI_API static efi_status fakecc_map(

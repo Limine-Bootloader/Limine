@@ -45,6 +45,10 @@ void tpm_measure_path(uint32_t pcr, uint32_t event_type,
 // Returns false if there is neither or capture failed.
 bool tpm_get_event_log(uint32_t *format, void **address, size_t *size);
 
+// Whether the firmware had no room for all events in the log that
+// tpm_get_event_log() gave.
+bool tpm_event_log_is_truncated(void);
+
 // Append to the captured crypto-agile log the events the final events table
 // has gained since, those ExitBootServices() logs among them, and return the
 // log's size. None are appended unless all of them fit in the room the capture
