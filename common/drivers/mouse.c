@@ -837,63 +837,114 @@ void mouse_flush(void) {
 #define MM_PER_CELL_X 2
 #define MM_PER_CELL_Y 4
 
-static struct efi_simple_pointer_protocol *rel_pointers[MAX_POINTERS];
-static size_t rel_pointer_count;
-static struct efi_absolute_pointer_protocol *abs_pointers[MAX_POINTERS];
-static size_t abs_pointer_count;
+struct pointer_source {
+    struct efi_guid guid;
+    void *console;
+    bool poll;
+};
 
-static size_t locate_pointers(struct efi_guid *guid, void **out, size_t max) {
-    void *iface;
+static struct pointer_source relative = { .guid = EFI_SIMPLE_POINTER_PROTOCOL_GUID };
+static struct pointer_source absolute = { .guid = EFI_ABSOLUTE_POINTER_PROTOCOL_GUID };
+static const struct pointer_source *left_source;
+static uintptr_t left_device;
 
-    // Prefer the console splitter aggregate
-    if (gST->console_in_handle != NULL
-     && gBS->handle_protocol(gST->console_in_handle, guid, &iface) == EFI_SUCCESS) {
-        out[0] = iface;
+// A driver can close WaitForInput and free its interface in WaitForEvent().
+// Only wait on the console splitter. Find and read individual pointers at
+// TPL_CALLBACK to defer disconnection until the read finishes.
+static size_t locate_pointers(struct pointer_source *source, void *out[static MAX_POINTERS]) {
+    if (source->console != NULL) {
+        out[0] = source->console;
         return 1;
     }
 
-    size_t count = 0;
-    efi_handle *handles = NULL;
-    if (gBS->locate_handle_buffer(EFI_BY_PROTOCOL, guid, NULL, &count, &handles) != EFI_SUCCESS) {
-        return 0;
+    struct efi_guid *guid = &source->guid;
+    efi_handle local[MAX_POINTERS], *handles = local;
+    size_t size = sizeof(local);
+    efi_status status = gBS->locate_handle(EFI_BY_PROTOCOL, guid, NULL, &size, handles);
+    size_t count = size / sizeof(efi_handle);
+    if (status == EFI_BUFFER_TOO_SMALL) {
+        status = gBS->locate_handle_buffer(EFI_BY_PROTOCOL, guid, NULL, &count, &handles);
+    }
+    if (status != EFI_SUCCESS) {
+        count = 0;
     }
 
+    bool left_present = false;
     size_t n = 0;
-    for (size_t i = 0; i < count && n < max; i++) {
-        if (gBS->handle_protocol(handles[i], guid, &iface) == EFI_SUCCESS) {
-            out[n++] = iface;
+    for (size_t i = 0; i < count && n < MAX_POINTERS; i++) {
+        if (gBS->handle_protocol(handles[i], guid, &out[n]) == EFI_SUCCESS) {
+            if ((uintptr_t)out[n] == left_device) {
+                left_present = true;
+            }
+            n++;
         }
     }
-    gBS->free_pool(handles);
+    if (status == EFI_SUCCESS && handles != local) {
+        gBS->free_pool(handles);
+    }
+    if (left_down && source == left_source && !left_present) {
+        left_down = false;
+        press_seen = false;
+    }
     return n;
 }
 
-bool mouse_init(void) {
-    struct efi_guid rel_guid = EFI_SIMPLE_POINTER_PROTOCOL_GUID;
-    struct efi_guid abs_guid = EFI_ABSOLUTE_POINTER_PROTOCOL_GUID;
+static size_t drain_pointers(struct pointer_source *source, bool reset) {
+    if (reset) {
+        void *iface;
+        source->console = NULL;
+        if (gST->console_in_handle != NULL
+         && gBS->handle_protocol(gST->console_in_handle, &source->guid, &iface) == EFI_SUCCESS) {
+            source->console = iface;
+        }
+    }
 
+    void *pointers[MAX_POINTERS];
+    efi_tpl tpl = EFI_TPL_APPLICATION;
+    if (source->console == NULL) {
+        tpl = gBS->raise_tpl(EFI_TPL_CALLBACK);
+    }
+    size_t count = locate_pointers(source, pointers);
+    for (size_t i = 0; i < count; i++) {
+        if (source == &relative) {
+            struct efi_simple_pointer_protocol *p = pointers[i];
+            if (reset) {
+                p->reset(p, false);
+            }
+            // GetState() reports motion since its last call (UEFI 2.11 section
+            // 12.5.3), which Reset() is not said to clear.
+            struct efi_simple_pointer_state state;
+            p->get_state(p, &state);
+        } else {
+            struct efi_absolute_pointer_protocol *p = pointers[i];
+            if (reset) {
+                p->reset(p, false);
+            } else {
+                struct efi_absolute_pointer_state state;
+                p->get_state(p, &state);
+            }
+        }
+    }
+    if (source->console == NULL) {
+        gBS->restore_tpl(tpl);
+    }
+    if (reset) {
+        source->poll = source->console == NULL && count != 0;
+    }
+    return count;
+}
+
+bool mouse_init(void) {
     mouse_deinit();
 
     if (mouse_config_disabled() || terms_i == 0 || efi_boot_services_exited) {
         return false;
     }
 
-    rel_pointer_count = locate_pointers(&rel_guid, (void **)rel_pointers, MAX_POINTERS);
-    abs_pointer_count = locate_pointers(&abs_guid, (void **)abs_pointers, MAX_POINTERS);
-
-    if (rel_pointer_count + abs_pointer_count == 0) {
+    size_t rel_count = drain_pointers(&relative, true);
+    size_t abs_count = drain_pointers(&absolute, true);
+    if (rel_count + abs_count == 0) {
         return false;
-    }
-
-    for (size_t i = 0; i < rel_pointer_count; i++) {
-        rel_pointers[i]->reset(rel_pointers[i], false);
-        // GetState() reports the motion since its last call (UEFI 2.11 section
-        // 12.5.3), which Reset() is not said to clear: drop what came before.
-        struct efi_simple_pointer_state state;
-        rel_pointers[i]->get_state(rel_pointers[i], &state);
-    }
-    for (size_t i = 0; i < abs_pointer_count; i++) {
-        abs_pointers[i]->reset(abs_pointers[i], false);
     }
 
     left_down = false;
@@ -912,25 +963,18 @@ void mouse_deinit(void) {
         mouse_erase_pointer();
     }
     mouse_active = false;
-    rel_pointer_count = 0;
-    abs_pointer_count = 0;
     free_backings();
 }
 
-size_t mouse_get_efi_events(efi_event *events, size_t max) {
-    size_t n = 0;
-
+bool mouse_get_efi_events(efi_event events[static 2]) {
     if (!mouse_active) {
-        return 0;
+        return false;
     }
-
-    for (size_t i = 0; i < rel_pointer_count && n < max; i++) {
-        events[n++] = rel_pointers[i]->wait_for_input;
-    }
-    for (size_t i = 0; i < abs_pointer_count && n < max; i++) {
-        events[n++] = abs_pointers[i]->wait_for_input;
-    }
-    return n;
+    struct efi_simple_pointer_protocol *rel = relative.console;
+    struct efi_absolute_pointer_protocol *tablet = absolute.console;
+    events[0] = rel != NULL ? rel->wait_for_input : NULL;
+    events[1] = tablet != NULL ? tablet->wait_for_input : NULL;
+    return relative.poll || absolute.poll;
 }
 
 // The inverse of pointer_phys(): physical coordinates in, logical out.
@@ -998,13 +1042,11 @@ static int set_absolute_position(struct efi_absolute_pointer_mode *mode,
     return move_by(new_x - pos_x, new_y - pos_y);
 }
 
-int mouse_handle_efi_event(size_t index) {
-    if (!mouse_active) {
-        return 0;
-    }
-
-    if (index < rel_pointer_count) {
-        struct efi_simple_pointer_protocol *p = rel_pointers[index];
+static int read_pointer(const struct pointer_source *source, void *iface) {
+    int ev;
+    bool left, right;
+    if (source == &relative) {
+        struct efi_simple_pointer_protocol *p = iface;
         struct efi_simple_pointer_state state;
         if (p->get_state(p, &state) != EFI_SUCCESS) {
             return 0;
@@ -1012,8 +1054,10 @@ int mouse_handle_efi_event(size_t index) {
 
         int64_t res_x = p->mode->resolution_x != 0 ? p->mode->resolution_x : 4;
         int64_t res_y = p->mode->resolution_y != 0 ? p->mode->resolution_y : 4;
-        int ev = move_by((int64_t)state.relative_movement_x * 256 / (res_x * MM_PER_CELL_X),
-                         (int64_t)state.relative_movement_y * 256 / (res_y * MM_PER_CELL_Y));
+        ev = move_by(
+            (int64_t)state.relative_movement_x * 256 / (res_x * MM_PER_CELL_X),
+            (int64_t)state.relative_movement_y * 256 / (res_y * MM_PER_CELL_Y)
+        );
 
         if (p->mode->resolution_z != 0 && state.relative_movement_z != 0) {
             int steps = state.relative_movement_z / (int64_t)p->mode->resolution_z;
@@ -1025,39 +1069,69 @@ int mouse_handle_efi_event(size_t index) {
             ev |= wheel_by(-steps);
         }
 
-        ev |= update_buttons(state.left_button, state.right_button);
-        return ev;
-    }
-    index -= rel_pointer_count;
-
-    if (index < abs_pointer_count) {
-        struct efi_absolute_pointer_protocol *p = abs_pointers[index];
+        left = state.left_button != 0;
+        right = state.right_button != 0;
+    } else {
+        struct efi_absolute_pointer_protocol *p = iface;
         struct efi_absolute_pointer_state state;
         if (p->get_state(p, &state) != EFI_SUCCESS) {
             return 0;
         }
 
-        int ev = set_absolute_position(p->mode, &state);
-        ev |= update_buttons((state.active_buttons & EFI_ABSP_TOUCH_ACTIVE) != 0,
-                             (state.active_buttons & EFI_ABS_ALT_ACTIVE) != 0);
-        return ev;
+        ev = set_absolute_position(p->mode, &state);
+        left = (state.active_buttons & EFI_ABSP_TOUCH_ACTIVE) != 0;
+        right = (state.active_buttons & EFI_ABS_ALT_ACTIVE) != 0;
     }
 
-    return 0;
+    // A release from another pointer must not complete a click.
+    if (left_down && left_device != (uintptr_t)iface) {
+        left_down = false;
+        press_seen = false;
+    }
+    if (left) {
+        left_source = source;
+        left_device = (uintptr_t)iface;
+    }
+    return ev | update_buttons(left, right);
+}
+
+int mouse_handle_efi_event(size_t index) {
+    struct pointer_source *source = index == 0 ? &relative : &absolute;
+    if (!mouse_active || index >= 2 || source->console == NULL) {
+        return 0;
+    }
+    return read_pointer(source, source->console);
+}
+
+static int poll_pointers(struct pointer_source *source) {
+    if (!source->poll) {
+        return 0;
+    }
+    void *pointers[MAX_POINTERS];
+    efi_tpl tpl = gBS->raise_tpl(EFI_TPL_CALLBACK);
+    size_t count = locate_pointers(source, pointers);
+    int ev = 0;
+    for (size_t i = 0; i < count && ev == 0; i++) {
+        ev = read_pointer(source, pointers[i]);
+    }
+    gBS->restore_tpl(tpl);
+    return ev;
+}
+
+int mouse_poll_efi(void) {
+    if (!mouse_active) {
+        return 0;
+    }
+    int ev = poll_pointers(&relative);
+    return ev != 0 ? ev : poll_pointers(&absolute);
 }
 
 void mouse_flush(void) {
     if (!mouse_active) {
         return;
     }
-    for (size_t i = 0; i < rel_pointer_count; i++) {
-        struct efi_simple_pointer_state state;
-        rel_pointers[i]->get_state(rel_pointers[i], &state);
-    }
-    for (size_t i = 0; i < abs_pointer_count; i++) {
-        struct efi_absolute_pointer_state state;
-        abs_pointers[i]->get_state(abs_pointers[i], &state);
-    }
+    drain_pointers(&relative, false);
+    drain_pointers(&absolute, false);
     reset_transient_state();
     seen_released = false;
 }

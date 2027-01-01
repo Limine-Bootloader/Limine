@@ -426,7 +426,7 @@ int pit_sleep_and_quit_on_keypress(int seconds) {
 #if defined(UEFI)
 // Each keyboard can expose both SimpleTextInputEx and SimpleTextInput.
 #define MAX_INPUT_SOURCES 32
-#define MAX_MOUSE_EVENTS 16
+#define MOUSE_POLL_MS 10
 
 struct input_source {
     struct efi_simple_text_input_ex_protocol *exproto;
@@ -573,14 +573,14 @@ static struct input_source *read_input_event(
     return NULL;
 }
 
-static efi_event start_input_timer(uint64_t milliseconds) {
+static efi_event start_input_timer(uint64_t milliseconds, uint32_t type) {
     efi_event timer;
     efi_status status = gBS->create_event(EFI_EVT_TIMER, EFI_TPL_CALLBACK, NULL, NULL, &timer);
     if (status != EFI_SUCCESS) {
         return NULL;
     }
     uint64_t ticks = milliseconds > UINT64_MAX / 10000 ? UINT64_MAX : milliseconds * 10000;
-    if (gBS->set_timer(timer, EFI_TIMER_RELATIVE, ticks) != EFI_SUCCESS) {
+    if (gBS->set_timer(timer, type, ticks) != EFI_SUCCESS) {
         gBS->close_event(timer);
         return NULL;
     }
@@ -591,7 +591,7 @@ static efi_event start_input_timer(uint64_t milliseconds) {
 // several of its polls of the serial line, so the next key of a sequence is
 // waited for rather than taken to be missing. EFI_TIMEOUT if none comes.
 static efi_status read_sequence_key(const struct input_source *src, struct efi_key_data *kd) {
-    efi_event events[] = { src->event, start_input_timer(100) };
+    efi_event events[] = { src->event, start_input_timer(100, EFI_TIMER_RELATIVE) };
     if (events[1] == NULL) {
         return EFI_TIMEOUT;
     }
@@ -630,12 +630,13 @@ static int input_sequence(bool ss3, const struct input_source *src) {
     }
 }
 
-// If the timer or WaitForEvent fails, keep accepting input and bound the wait
-// even when no events fire.
+// If a timer or WaitForEvent fails, keep accepting input and bound the wait
+// even when no events fire. The mouse timer would be at index count.
 static size_t poll_input_events(
     const efi_event *events,
     size_t count,
     size_t timer_idx,
+    bool poll_mouse,
     uint64_t *milliseconds
 ) {
     while (*milliseconds != 0) {
@@ -645,6 +646,9 @@ static size_t poll_input_events(
             if (events[i] != NULL && gBS->check_event(events[i]) == EFI_SUCCESS) {
                 return i;
             }
+        }
+        if (poll_mouse && *milliseconds % MOUSE_POLL_MS == 0) {
+            return count;
         }
     }
     return timer_idx;
@@ -659,31 +663,38 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
 
     struct input_source sources[MAX_INPUT_SOURCES];
     size_t source_count = collect_input_sources(sources);
-    efi_event pointers[MAX_MOUSE_EVENTS];
-    size_t pointer_count = deliver_mouse ? mouse_get_efi_events(pointers, MAX_MOUSE_EVENTS) : 0;
-    efi_event timer = start_input_timer(milliseconds);
-    bool poll = timer == NULL;
+    efi_event pointers[2] = { 0 };
+    bool poll_mouse = deliver_mouse && mouse_get_efi_events(pointers);
+    efi_event timer = start_input_timer(milliseconds, EFI_TIMER_RELATIVE);
+    efi_event mouse_timer = poll_mouse
+                          ? start_input_timer(MOUSE_POLL_MS, EFI_TIMER_PERIODIC)
+                          : NULL;
+    bool poll = timer == NULL || (poll_mouse && mouse_timer == NULL);
     int ret = 0;
 
     // Check the original timer on retries too. A stream of ignored keys can
     // otherwise keep winning over it in WaitForEvent.
     do {
-        efi_event events[MAX_INPUT_SOURCES + 1 + MAX_MOUSE_EVENTS];
+        efi_event events[MAX_INPUT_SOURCES + 2 + SIZEOF_ARRAY(pointers)];
         size_t timer_idx = prepare_input_events(sources, source_count, events);
         size_t count = timer_idx;
         events[count++] = timer;
-        for (size_t i = 0; i < pointer_count; i++) {
+        for (size_t i = 0; i < SIZEOF_ARRAY(pointers); i++) {
             if (pointers[i] != NULL) {
                 events[count++] = pointers[i];
             }
         }
 
         size_t which = SIZE_MAX;
+        size_t mouse_idx = count;
         if (poll) {
-            which = poll_input_events(events, count, timer_idx, &milliseconds);
+            which = poll_input_events(events, count, timer_idx, poll_mouse, &milliseconds);
         } else {
+            if (poll_mouse) {
+                events[count++] = mouse_timer;
+            }
             efi_status status = gBS->wait_for_event(count, events, &which);
-            if (status == EFI_INVALID_PARAMETER && which < count && which != timer_idx) {
+            if (status == EFI_INVALID_PARAMETER && which < mouse_idx && which != timer_idx) {
                 // UEFI 2.11 section 7.1.5 identifies the offending event.
                 efi_event bad = events[which];
                 for (size_t i = 0; i < source_count; i++) {
@@ -691,7 +702,7 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
                         sources[i].event = NULL;
                     }
                 }
-                for (size_t i = 0; i < pointer_count; i++) {
+                for (size_t i = 0; i < SIZEOF_ARRAY(pointers); i++) {
                     if (pointers[i] == bad) {
                         pointers[i] = NULL;
                     }
@@ -707,8 +718,15 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
         if (which == timer_idx) {
             break;
         }
+        if (which == mouse_idx) {
+            if (mouse_poll_efi() != 0) {
+                ret = GETCHAR_MOUSE;
+                break;
+            }
+            continue;
+        }
         if (which > timer_idx) {
-            for (size_t i = 0; i < pointer_count; i++) {
+            for (size_t i = 0; i < SIZEOF_ARRAY(pointers); i++) {
                 if (pointers[i] == events[which] && mouse_handle_efi_event(i) != 0) {
                     ret = GETCHAR_MOUSE;
                     goto out;
@@ -756,6 +774,9 @@ static int sleep_ms_core(uint64_t milliseconds, bool deliver_mouse) {
     } while (timer == NULL || gBS->check_event(timer) != EFI_SUCCESS);
 
 out:
+    if (mouse_timer != NULL) {
+        gBS->close_event(mouse_timer);
+    }
     if (timer != NULL) {
         gBS->close_event(timer);
     }

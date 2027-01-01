@@ -145,6 +145,63 @@ def mouse_wheel(t):
     t.wait_text(m, 'an inner comment')
 
 
+@check(ports=['uefi-x86-64'], tags=['mouse'])
+def mouse_unplug(t):
+    """Unplugging a mouse leaves the keyboard and the other mouse working.
+    Plugging it back in makes it usable again."""
+    from cases.chainload import probe
+
+    # Take the console splitter's Simple Pointer away before plugging in
+    # the mice. As in mouse_boot(), leave the boot order unset so edk2
+    # connects the devices. Give it three seconds before starting Limine.
+    pointer = '31878c87-0b75-11d5-9a4f-0090273fc14d'
+    tree = t.limine_files(tree_menu(), efi_path='/limine.efi')
+    tree.add('/EFI/BOOT/' + t.port.efi_name, probe(t))
+    tree.add('/efiprobe.cmd', f'uninstall:{pointer} stall:bb8 pointers:0 chain:\\limine.efi\n')
+    m = t.boot(drives=[Drive(t.boot_disk(tree).path)], machine_opts=['i8042=off'],
+               extra=['-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0,port=1'])
+    m.wait_for(t.kernel_channel, 'K uninstall.0=0', 60)
+    m.qmp.cmd('device_add', driver='usb-mouse', bus='xhci.0', port='2', id='first')
+    first, = m.qmp.cmd('query-mice')
+    m.qmp.cmd('device_add', driver='usb-mouse', bus='xhci.0', port='3', id='second')
+    m.wait_for(t.kernel_channel, 'K chain.load=0', 30)
+    t.require('K pointers.count=2' in m.stream(t.kernel_channel).text().splitlines(), 'both mice connected')
+
+    def select_mouse(device):
+        m.hmp(f"mouse_set {device['index']}")
+        current, = [dev for dev in m.qmp.cmd('query-mice') if dev['current']]
+        t.expect_eq(current['index'], device['index'], 'QEMU sends input to the selected mouse')
+
+    scr = t.wait_text(m, 'the first comment')
+    select_mouse(first)
+    p = Pointer(t, m, scr, 'usb-mouse')
+    p.park(p.point_at(scr, '[+] Collapsed'))
+    t.wait_text(m, 'ENTER Expand')
+    m.mouse_button()
+    time.sleep(0.2)
+
+    m.qmp.cmd('device_del', id='first')
+    # Let the firmware notice the removal while the menu waits for input.
+    time.sleep(2 * t.port.timeout_scale)
+    remaining, = m.qmp.cmd('query-mice')
+    t.require(remaining['index'] != first['index'], 'the first mouse was removed')
+    # Moving the second mouse on the same row must not complete a click.
+    m.mouse_move(-32, 0)
+    time.sleep(0.2)
+    m.press('home')
+    scr = t.wait_text(m, 'the first comment')
+    t.check(not scr.find('Hidden Child'), 'unplugging with the button down did not expand the directory')
+    m.mouse_wheel(2)
+    t.wait_text(m, 'an inner comment')
+
+    m.qmp.cmd('device_add', driver='usb-mouse', bus='xhci.0', port='2', id='replugged')
+    time.sleep(2 * t.port.timeout_scale)
+    new, = [dev for dev in m.qmp.cmd('query-mice') if dev['index'] != remaining['index']]
+    select_mouse(new)
+    m.mouse_wheel(-2)
+    t.wait_text(m, 'the first comment')
+
+
 @check(ports=ALL_PORTS, tags=['mouse'])
 def mouse_stops_countdown(t):
     """Using the mouse stops the countdown, as a key does."""

@@ -41,8 +41,10 @@ void mouse_erase_pointer(void);
 void mouse_stop(void);
 int mouse_process_pending(void);
 #elif defined(UEFI)
-size_t mouse_get_efi_events(efi_event *events, size_t max);
+// Return whether any pointers need polling alongside the console events.
+bool mouse_get_efi_events(efi_event events[static 2]);
 int mouse_handle_efi_event(size_t index);
+int mouse_poll_efi(void);
 #endif
 
 #endif
